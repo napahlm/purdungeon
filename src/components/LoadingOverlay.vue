@@ -53,7 +53,7 @@ const allFailed = computed(
     </div>
 
     <!-- Loading: one bar per file, stage text beside it -->
-    <div v-else class="flex w-96 flex-col gap-5">
+    <div v-else class="flex w-[28rem] flex-col gap-5">
       <!-- Hook for the loading animation: whatever is put in this slot sits
            above the title while a batch is being read. `loading` is false
            once every file has finished (all of them failed). -->

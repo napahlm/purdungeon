@@ -363,11 +363,14 @@ struct SourceRow {
     kind: String,
     started: Option<f64>,
     finished: Option<f64>,
+    /// The times are the source's own, not the date of its file.
+    time_known: bool,
 }
 
 fn source_rows(conn: &Connection) -> Result<Vec<SourceRow>, CoreError> {
-    let mut stmt =
-        conn.prepare("SELECT id, label, kind, started, finished FROM sources ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, label, kind, started, finished, time_known FROM sources ORDER BY id",
+    )?;
     let rows = stmt.query_map([], |row| {
         Ok(SourceRow {
             id: row.get(0)?,
@@ -375,6 +378,7 @@ fn source_rows(conn: &Connection) -> Result<Vec<SourceRow>, CoreError> {
             kind: row.get(2)?,
             started: row.get(3)?,
             finished: row.get(4)?,
+            time_known: row.get::<_, i64>(5)? != 0,
         })
     })?;
     rows.collect::<Result<_, _>>().map_err(CoreError::from)
@@ -422,6 +426,7 @@ fn shared_hosts(conn: &Connection, source: i64) -> Result<i64, CoreError> {
 fn time_gap(source: &SourceRow, all: &[SourceRow]) -> Option<f64> {
     let (from, to) = (source.started?, source.finished.or(source.started)?);
     all.iter()
+        .filter(|other| other.time_known)
         .filter(|other| other.id != source.id && (!movable(&other.kind) || other.id < source.id))
         .filter_map(|other| {
             let (a, b) = (other.started?, other.finished.or(other.started)?);
@@ -448,8 +453,9 @@ fn span_words(seconds: f64) -> String {
 }
 
 /// Whether a file looks like it belongs to another network or another time,
-/// and why. Only scans keep time themselves; a table or inventory is dated
-/// by its file, which says little.
+/// and why. Time only counts between sources that keep it themselves; a
+/// table, an inventory or a CSV export is dated by its file, which says
+/// little.
 fn fit_question(
     conn: &Connection,
     source: &SourceRow,
@@ -470,7 +476,7 @@ fn fit_question(
     let comparable = comparable_hosts(conn, source.id)?.max(mismatches);
     let other_network =
         mismatches >= MIN_MISMATCHES && mismatches as f64 >= MISMATCH_SHARE * comparable as f64;
-    let gap = if source.kind == "scan" && shared_hosts(conn, source.id)? > 0 {
+    let gap = if source.time_known && shared_hosts(conn, source.id)? > 0 {
         time_gap(source, all).filter(|gap| *gap > FAR_APART_SECS)
     } else {
         None

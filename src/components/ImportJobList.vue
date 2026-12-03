@@ -16,11 +16,12 @@ function fileName(path: string): string {
   <ul class="flex flex-col gap-3">
     <li v-for="job in appStore.jobs" :key="job.id" class="flex flex-col gap-1.5">
       <div class="flex items-baseline justify-between gap-3">
+        <!-- The name is what matters: the format label gives way first. -->
         <span class="flex min-w-0 items-baseline gap-2" :title="job.path">
-          <span class="truncate font-mono text-xs text-text-primary">
+          <span class="min-w-0 shrink truncate font-mono text-xs text-text-primary">
             {{ fileName(job.path) }}
           </span>
-          <span v-if="job.formatLabel" class="shrink-0 text-xs text-text-muted">
+          <span v-if="job.formatLabel" class="min-w-0 shrink-[4] truncate text-xs text-text-muted">
             {{ job.formatLabel }}
           </span>
         </span>

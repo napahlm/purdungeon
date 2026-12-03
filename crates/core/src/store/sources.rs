@@ -24,13 +24,17 @@ pub struct NewSource<'a> {
     pub run_key: Option<&'a str>,
     pub started: Option<f64>,
     pub finished: Option<f64>,
+    /// Whether the times come from the source itself rather than from the
+    /// date of its file.
+    pub time_known: bool,
 }
 
 pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreError> {
     conn.prepare_cached(
         "INSERT INTO sources
-            (kind, format, tool, tool_version, label, path, args, run_key, started, finished)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            (kind, format, tool, tool_version, label, path, args, run_key, started, finished,
+             time_known)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?
     .execute(params![
         source.kind.id(),
@@ -43,6 +47,7 @@ pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreErro
         source.run_key,
         source.started,
         source.finished,
+        i64::from(source.time_known),
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -68,6 +73,7 @@ pub fn insert_capture(
             run_key: None,
             started: None,
             finished: None,
+            time_known: true,
         },
     )
 }
@@ -87,6 +93,7 @@ pub fn insert_live(conn: &Connection, interface: &str) -> Result<i64, CoreError>
             run_key: None,
             started: None,
             finished: None,
+            time_known: true,
         },
     )
 }

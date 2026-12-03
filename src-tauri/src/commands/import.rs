@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use purdungeon_core::formats::{self, Format, SourceKind};
+use purdungeon_core::formats::{self, Inputs};
 use purdungeon_core::types::{ImportStage, Imported};
 use purdungeon_core::{CoreError, Session};
 use serde::Serialize;
@@ -151,95 +151,6 @@ pub async fn add_file(
     .await
 }
 
-/// One file the user handed over, and what it is.
-#[derive(Debug, Serialize)]
-pub struct InputFile {
-    pub path: String,
-    /// `Format::id()`, or `None` when the file is not one purdungeon reads.
-    pub format: Option<&'static str>,
-    pub format_label: Option<&'static str>,
-    /// `capture`, `scan`, `table` or `inventory`.
-    pub kind: Option<&'static str>,
-    /// Why it cannot be read, as a sentence for the user.
-    pub problem: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Inputs {
-    pub files: Vec<InputFile>,
-    /// Files inside dropped folders that are not network data and were left
-    /// out without a row of their own.
-    pub ignored: usize,
-}
-
-/// How deep a dropped folder is searched, and how many files it may
-/// contribute: enough for an engagement's working directory, not a disk.
-const MAX_FOLDER_DEPTH: usize = 4;
-const MAX_FOLDER_FILES: usize = 2000;
-
-fn hidden(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with('.'))
-}
-
-/// Every regular file under `dir`, sorted by path so a folder always loads
-/// in the same order. Hidden files and folders are skipped.
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        if out.len() >= MAX_FOLDER_FILES || hidden(&path) {
-            continue;
-        }
-        if path.is_dir() {
-            if depth < MAX_FOLDER_DEPTH {
-                walk(&path, depth + 1, out);
-            }
-        } else if path.is_file() {
-            out.push(path);
-        }
-    }
-}
-
-fn describe(path: &Path, format: Result<Format, CoreError>) -> InputFile {
-    let path = path.to_string_lossy().into_owned();
-    match format {
-        Ok(format) => InputFile {
-            path,
-            format: Some(format.id()),
-            format_label: Some(format.label()),
-            kind: Some(format.kind().id()),
-            problem: None,
-        },
-        Err(error) => InputFile {
-            path,
-            format: None,
-            format_label: None,
-            kind: None,
-            problem: Some(match error {
-                CoreError::Unrecognized(reason) => reason,
-                other => other.to_string(),
-            }),
-        },
-    }
-}
-
-/// Load order within one drop: captures first, since they are what the rest
-/// is matched against, then the richest description of each scan, so a
-/// run's XML is read before its text outputs are recognised as the same
-/// run. The sort is stable: otherwise files keep the order they came in.
-fn load_rank(file: &InputFile) -> (u8, u8) {
-    match file.format.and_then(Format::from_id) {
-        Some(format) if format.kind() == SourceKind::Capture => (0, 0),
-        Some(format) => (1, u8::MAX - format.info().richness),
-        None => (2, 0),
-    }
-}
-
 /// Work out what the user handed over: files are identified by content, and
 /// folders are searched for the files in them that are network data. A file
 /// named outright always gets an answer, even if the answer is that it is
@@ -247,24 +158,8 @@ fn load_rank(file: &InputFile) -> (u8, u8) {
 #[tauri::command]
 pub async fn inspect_paths(paths: Vec<String>) -> Result<Inputs, CoreError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut files = Vec::new();
-        let mut ignored = 0;
-        for path in paths.iter().map(PathBuf::from) {
-            if path.is_dir() {
-                let mut inside = Vec::new();
-                walk(&path, 0, &mut inside);
-                for file in inside {
-                    match formats::detect(&file) {
-                        Ok(format) => files.push(describe(&file, Ok(format))),
-                        Err(_) => ignored += 1,
-                    }
-                }
-            } else {
-                files.push(describe(&path, formats::detect(&path)));
-            }
-        }
-        files.sort_by_key(load_rank);
-        Inputs { files, ignored }
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        formats::inspect(&paths)
     })
     .await
     .map_err(|e| CoreError::Internal(format!("task join: {e}")))

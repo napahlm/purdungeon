@@ -357,10 +357,10 @@ export function useTauri() {
       unlistenStage()
       appStore.freshBatch = false
       // The overlay covered a fresh batch from start to finish, so its finished
-      // rows need no card afterwards, unless one failed and has to be read.
-      if (startedFresh && !appStore.jobs.some((j) => j.status === 'failed')) {
-        appStore.clearFinishedJobs()
-      }
+      // rows need no card afterwards, unless one failed or has something to
+      // say about its file: those are handed to the card to be read.
+      const toRead = appStore.jobs.some((j) => j.status === 'failed' || j.notes.length > 0)
+      if (startedFresh && !toRead) appStore.clearFinishedJobs()
       workerRunning = false
     }
   }

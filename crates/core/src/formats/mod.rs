@@ -6,6 +6,7 @@
 //! [`REGISTRY`], a rule in [`sniff`], and a reader behind [`read`]. Nothing
 //! else in the core or the app names formats.
 
+mod inputs;
 mod inventory;
 mod masscan;
 pub mod model;
@@ -25,6 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+pub use inputs::{inspect, InputFile, Inputs};
 pub use model::{Claim, Device, Hop, Run, Service, SkippedRecords, Survey, Transport};
 
 use crate::CoreError;

@@ -1,0 +1,143 @@
+{
+  "sources": [
+    {
+      "label": "inventory.csv",
+      "format": "inventory",
+      "kind": "inventory",
+      "tool": "inventory",
+      "tool_version": null,
+      "devices": 5,
+      "services": 0,
+      "vantage": null
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "00:1b:1b:44:55:66",
+      "vendor": "Siemens",
+      "hostname": "PLC-LINE1",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listed as \"PLC\" in the inventory",
+      "services": [],
+      "evidence": [
+        "asset-tag=A-0001 (inventory)",
+        "description=Main line controller (inventory)",
+        "device-type=PLC (inventory)",
+        "firmware=3.2.6 (inventory)",
+        "hostname=PLC-LINE1 (inventory)",
+        "location=Line 1, cabinet A3 (inventory)",
+        "mac=00:1b:1b:44:55:66 (inventory)",
+        "model=CPU 315-2 PN/DP (inventory)",
+        "purdue-level=1 (inventory)",
+        "vendor=Siemens (inventory)"
+      ],
+      "seen_by": [
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "00:80:63:01:02:03",
+      "vendor": "Hirschmann",
+      "hostname": "SW-CORE",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "listed as \"Switch\" in the inventory",
+      "services": [],
+      "evidence": [
+        "asset-tag=A-0002 (inventory)",
+        "device-type=Switch (inventory)",
+        "firmware=09.0.04 (inventory)",
+        "hostname=SW-CORE (inventory)",
+        "location=Cabinet A3 (inventory)",
+        "mac=00:80:63:01:02:03 (inventory)",
+        "model=RS20 (inventory)",
+        "vendor=Hirschmann (inventory)"
+      ],
+      "seen_by": [
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.3",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": "Rockwell",
+      "hostname": "PLC-LINE2",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listed as \"PLC\" in the inventory",
+      "services": [],
+      "evidence": [
+        "asset-tag=A-0003 (inventory)",
+        "device-type=PLC (inventory)",
+        "firmware=20.11 (inventory)",
+        "hostname=PLC-LINE2 (inventory)",
+        "location=Line 2 (inventory)",
+        "model=1769-L32E (inventory)",
+        "purdue-level=1 (inventory)",
+        "vendor=Rockwell (inventory)"
+      ],
+      "seen_by": [
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.50",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "HMI-01",
+      "observed": false,
+      "role": "hmi",
+      "level": 2,
+      "why": "listed as \"HMI\" in the inventory",
+      "services": [],
+      "evidence": [
+        "asset-tag=A-0007 (inventory)",
+        "description=Operator station (inventory)",
+        "device-type=HMI (inventory)",
+        "hostname=HMI-01 (inventory)",
+        "location=Control room (inventory)",
+        "purdue-level=2 (inventory)"
+      ],
+      "seen_by": [
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.100",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": "Dell",
+      "hostname": "SCADA01",
+      "observed": false,
+      "role": "scada",
+      "level": 2,
+      "why": "listed as \"SCADA server\" in the inventory",
+      "services": [],
+      "evidence": [
+        "asset-tag=A-0009 (inventory)",
+        "device-type=SCADA server (inventory)",
+        "hostname=SCADA01 (inventory)",
+        "location=Server room (inventory)",
+        "model=PowerEdge R440 (inventory)",
+        "purdue-level=2 (inventory)",
+        "vendor=Dell (inventory)"
+      ],
+      "seen_by": [
+        "inventory.csv"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": []
+}

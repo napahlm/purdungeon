@@ -36,6 +36,8 @@ pub mod kind {
     /// An address the device was seen at besides the one it is known by.
     pub const ADDRESS: &str = "address";
     pub const SERIAL: &str = "serial";
+    /// The owner's own label for the device (an inventory's asset tag).
+    pub const ASSET_TAG: &str = "asset-tag";
     pub const FIRMWARE: &str = "firmware";
     pub const CPE: &str = "cpe";
     /// The subnet an interface sits in, as the device itself reports it.

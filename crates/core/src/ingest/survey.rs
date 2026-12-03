@@ -233,12 +233,24 @@ fn fronting_macs(devices: &[Device]) -> HashSet<[u8; 6]> {
         .collect()
 }
 
-/// Records that share a MAC which is one interface (an IPv4 address and its
-/// IPv6 ones in a neighbour table) become one record with every address.
+/// Records that are one device become one record: those that share a MAC
+/// which is one interface (an IPv4 address and its IPv6 ones in a neighbour
+/// table), and those a file marks as where it was taken from.
 fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
     let mut out: Vec<Device> = Vec::with_capacity(devices.len());
     let mut by_mac: HashMap<[u8; 6], usize> = HashMap::new();
+    let mut vantage: Option<usize> = None;
     for device in devices {
+        // A file is taken on one machine: a router lists each of its own
+        // interfaces in its ARP table, a scanner may answer for more than
+        // one of its addresses.
+        if device.is_vantage {
+            if let Some(index) = vantage {
+                out[index].absorb(device.clone());
+                continue;
+            }
+            vantage = Some(out.len());
+        }
         let identity = device
             .macs
             .first()
@@ -856,6 +868,7 @@ pub fn import(
                 .finished
                 .or(survey.run.started)
                 .or(Some(file_time)),
+            time_known: survey.run.started.is_some(),
         },
     )?;
     let (devices, new_devices, services, unplaced) =

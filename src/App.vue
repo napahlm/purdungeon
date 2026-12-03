@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 import { useAppStore } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useCaptureStore } from '@/stores/capture'
+import { useTimelineStore } from '@/stores/timeline'
 import { useTauri } from '@/composables/useTauri'
 import { useLiveCapture } from '@/composables/useLiveCapture'
 import FileDropZone from '@/components/FileDropZone.vue'
@@ -26,11 +27,15 @@ import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, DETAIL_PANEL_WIDTH } from '@
 const appStore = useAppStore()
 const topology = useTopologyStore()
 const captureStore = useCaptureStore()
+const timeline = useTimelineStore()
 const { loadFiles, initialCaptures } = useTauri()
 useLiveCapture()
 
 const hasSession = computed(() => appStore.sessionName !== null)
 const onTopology = computed(() => appStore.activeView === 'topology')
+// The timeline is traffic over time. A session of scans and tables alone has
+// none, and an empty track would only suggest something is missing.
+const hasTraffic = computed(() => timeline.fullRange.end > timeline.fullRange.start)
 
 // A detail panel sits on the right; the legend tucks in beside it when open.
 const panelOpen = computed(
@@ -65,9 +70,9 @@ function onKeydown(e: KeyboardEvent) {
   else captureStore.selectedNo = null
 }
 
-// Dropping captures works anywhere, anytime: on an empty window the first one
-// starts the session, over a loaded view they stitch in, and during a batch
-// they join the queue. While an interface feeds the session the backend
+// Dropping files or folders works anywhere, anytime: on an empty window the
+// first one starts the session, over a loaded view they stitch in, and during
+// a batch they join the queue. While an interface feeds the session the backend
 // refuses the file, and the drop hint says so first.
 let unlistenDrop: (() => void) | null = null
 let unlistenOpen: (() => void) | null = null
@@ -86,7 +91,7 @@ onMounted(async () => {
     }
   })
 
-  // Captures also arrive from the command line and from the OS (a double-
+  // Files also arrive from the command line and from the OS (a double-
   // clicked file, "Open with"). Listen first, then drain what queued up before
   // the window was ready, so nothing falls in the gap between the two.
   unlistenOpen = await listen<string[]>('open-captures', (event) => loadFiles(event.payload))
@@ -130,7 +135,7 @@ onUnmounted(() => {
             <LevelLegend />
           </div>
         </div>
-        <TimelineBar />
+        <TimelineBar v-if="hasTraffic" />
         <SearchBar />
       </template>
       <FileDropZone v-else />

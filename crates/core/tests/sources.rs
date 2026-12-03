@@ -8,6 +8,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
@@ -96,6 +97,43 @@ struct QuestionLine {
     answer: Option<String>,
 }
 
+fn device_line(session: &Session, h: purdungeon_core::types::Host) -> DeviceLine {
+    let detail = session.host_detail(h.id).unwrap();
+    let services = detail
+        .services
+        .iter()
+        .map(|s| {
+            let mut line = format!("{}/{}", s.port, s.transport);
+            if let Some(name) = s.app_protocol.as_deref().or(s.name.as_deref()) {
+                let _ = write!(line, " {name}");
+            }
+            if let Some(product) = &s.product {
+                let _ = write!(line, " [{product}]");
+            }
+            line
+        })
+        .collect();
+    let evidence = detail
+        .evidence
+        .iter()
+        .map(|e| format!("{}={} ({})", e.kind, e.value, e.source_protocol))
+        .collect();
+    DeviceLine {
+        address: h.ip_address,
+        further_addresses: h.addresses,
+        mac: h.mac_address,
+        vendor: h.vendor,
+        hostname: h.hostname,
+        observed: h.observed,
+        role: h.role,
+        level: h.purdue_level,
+        why: h.role_evidence,
+        services,
+        evidence,
+        seen_by: detail.sightings.iter().map(|s| s.label.clone()).collect(),
+    }
+}
+
 fn summarize(session: &Session) -> Summary {
     let hosts = session.hosts().unwrap();
     let name_of: BTreeMap<i64, String> = hosts
@@ -113,44 +151,9 @@ fn summarize(session: &Session) -> Summary {
     let mut devices: Vec<(common::AddressKey, DeviceLine)> = hosts
         .into_iter()
         .map(|h| {
-            let detail = session.host_detail(h.id).unwrap();
-            let services = detail
-                .services
-                .iter()
-                .map(|s| {
-                    let mut line = format!("{}/{}", s.port, s.transport);
-                    if let Some(name) = s.app_protocol.as_deref().or(s.name.as_deref()) {
-                        line.push(' ');
-                        line.push_str(name);
-                    }
-                    if let Some(product) = &s.product {
-                        line.push_str(&format!(" [{product}]"));
-                    }
-                    line
-                })
-                .collect();
-            let evidence = detail
-                .evidence
-                .iter()
-                .map(|e| format!("{}={} ({})", e.kind, e.value, e.source_protocol))
-                .collect();
-            let seen_by = detail.sightings.iter().map(|s| s.label.clone()).collect();
             (
                 common::address_key(h.ip_address.as_deref(), &h.mac_address),
-                DeviceLine {
-                    address: h.ip_address,
-                    further_addresses: h.addresses,
-                    mac: h.mac_address,
-                    vendor: h.vendor,
-                    hostname: h.hostname,
-                    observed: h.observed,
-                    role: h.role,
-                    level: h.purdue_level,
-                    why: h.role_evidence,
-                    services,
-                    evidence,
-                    seen_by,
-                },
+                device_line(session, h),
             )
         })
         .collect();
@@ -278,24 +281,27 @@ fn nmap_xml(args: &str, start: u64, hosts: &[(&str, Option<&str>, &str)]) -> Str
         } else {
             "ipv4"
         };
-        xml.push_str(&format!(
-            "<host starttime=\"{start}\" endtime=\"{}\"><status state=\"up\" reason=\"arp-response\" \
-             reason_ttl=\"0\"/>\n<address addr=\"{address}\" addrtype=\"{family}\"/>\n",
+        let _ = writeln!(
+            xml,
+            "<host starttime=\"{start}\" endtime=\"{}\"><status state=\"up\" \
+             reason=\"arp-response\" reason_ttl=\"0\"/>\n<address addr=\"{address}\" \
+             addrtype=\"{family}\"/>",
             start + 30
-        ));
+        );
         if let Some(mac) = mac {
-            xml.push_str(&format!("<address addr=\"{mac}\" addrtype=\"mac\"/>\n"));
+            let _ = writeln!(xml, "<address addr=\"{mac}\" addrtype=\"mac\"/>");
         }
         xml.push_str(more);
         xml.push_str("\n</host>\n");
     }
-    xml.push_str(&format!(
+    let _ = writeln!(
+        xml,
         "<runstats><finished time=\"{}\" elapsed=\"60\" exit=\"success\"/>\
-         <hosts up=\"{}\" down=\"0\" total=\"{}\"/></runstats>\n</nmaprun>\n",
+         <hosts up=\"{}\" down=\"0\" total=\"{}\"/></runstats>\n</nmaprun>",
         start + 60,
         hosts.len(),
         hosts.len()
-    ));
+    );
     xml
 }
 
@@ -1071,4 +1077,144 @@ fn file_associations_follow_the_registry() {
     for ext in extensions("tauri.conf.json") {
         assert!(mac.contains(&ext), "tauri.macos.conf.json dropped .{ext}");
     }
+}
+
+// ── Neighbour tables and inventories ────────────────────────────────────────
+
+#[test]
+fn golden_arp_table() {
+    let (session, imported) = open("plant/arp-a-windows.txt");
+    assert_eq!(imported.source.format, "neighbor-table");
+    assert_eq!(imported.source.kind, "table");
+    // Six neighbours and the machine the table was taken on; the broadcast
+    // and multicast rows are not devices.
+    assert_eq!(imported.source.devices, 7);
+    assert_eq!(imported.source.skipped.empty, 3);
+    check("table-arp-windows", &session);
+}
+
+/// The same segment as three tools print it: every dialect yields the same
+/// address-to-MAC pairs for the devices it lists.
+#[test]
+fn neighbour_tables_agree_across_dialects() {
+    let pairs = |name: &str| -> BTreeMap<String, String> {
+        let (session, imported) = open(name);
+        assert_eq!(imported.source.format, "neighbor-table", "{name}");
+        session
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .filter(|h| !h.mac_address.is_empty())
+            .filter_map(|h| Some((h.ip_address?, h.mac_address)))
+            .collect()
+    };
+    let windows = pairs("plant/arp-a-windows.txt");
+    let linux = pairs("plant/ip-neigh.txt");
+    let cisco = pairs("plant/show-ip-arp.txt");
+    assert_eq!(windows["192.168.10.1"], "00:1b:1b:44:55:66");
+    for (address, mac) in linux.iter().chain(cisco.iter()) {
+        if let Some(known) = windows.get(address) {
+            assert_eq!(known, mac, "{address}");
+        }
+    }
+    // `ip neigh` lists an interface's IPv4 and IPv6 addresses separately;
+    // they are one device.
+    let (session, _) = open("plant/ip-neigh.txt");
+    let hosts = session.hosts().unwrap();
+    let hmi = host_at(&hosts, "192.168.10.50");
+    assert_eq!(hmi.addresses, vec!["fe80::20c:29ff:feaa:bbcc"]);
+    // The router's own interface addresses mark where the table was taken.
+    let (session, _) = open("plant/show-ip-arp.txt");
+    let source = &session.sources().unwrap()[0];
+    assert_eq!(source.vantage_address.as_deref(), Some("192.168.10.254"));
+}
+
+#[test]
+fn golden_inventory() {
+    let (session, imported) = open("plant/inventory.csv");
+    assert_eq!(imported.source.format, "inventory");
+    assert_eq!(imported.source.kind, "inventory");
+    // Five rows have an address; the laptop on DHCP and the spare on the
+    // shelf are names no other source can place yet.
+    assert_eq!(imported.source.devices, 5);
+    assert_eq!(imported.source.skipped.empty, 2);
+    check("inventory-csv", &session);
+}
+
+/// What the owner's list says outranks what a scan would guess, and its
+/// Purdue level settles the level.
+#[test]
+fn an_inventory_states_roles_and_levels() {
+    let (session, _) = open("plant/plant.xml");
+    let before = session.hosts().unwrap();
+    assert_eq!(host_at(&before, "192.168.10.50").role, "workstation");
+
+    add(&session, "plant/inventory.csv");
+    let hosts = session.hosts().unwrap();
+    assert_eq!(
+        hosts.len(),
+        before.len(),
+        "the inventory names devices the scan found"
+    );
+    let hmi = host_at(&hosts, "192.168.10.50");
+    assert_eq!(hmi.role, "hmi");
+    assert_eq!(hmi.purdue_level, Some(2));
+    assert_eq!(
+        hmi.role_evidence.as_deref(),
+        Some("listed as \"HMI\" in the inventory")
+    );
+    assert!(!hmi.observed, "an inventory is not traffic");
+    let plc = host_at(&hosts, "192.168.10.1");
+    assert_eq!(plc.hostname.as_deref(), Some("SIMATIC 300(1)"));
+    assert_eq!(plc.role, "plc");
+}
+
+// ── Everything at once ──────────────────────────────────────────────────────
+
+/// What loading a folder did, file by file, and the session it made.
+#[derive(Serialize)]
+struct Folder {
+    loaded: Vec<String>,
+    #[serde(flatten)]
+    summary: Summary,
+}
+
+/// The whole plant folder dropped as a folder: every file identified by
+/// content, loaded in the order the app would load it, into one network.
+#[test]
+fn golden_plant_folder() {
+    let inputs = purdungeon_core::formats::inspect(&[fixture("plant")]);
+    assert_eq!(
+        inputs.ignored, 0,
+        "every fixture is something purdungeon reads"
+    );
+    let mut session: Option<Session> = None;
+    let mut outcomes: Vec<String> = Vec::new();
+    let progress = AtomicU64::new(0);
+    for file in &inputs.files {
+        let path = Path::new(&file.path);
+        let imported = if let Some(session) = &session {
+            session.add(path, &progress, &|_| {}).unwrap()
+        } else {
+            let (opened, imported) = Session::open(path, &progress, &|_| {}).unwrap();
+            session = Some(opened);
+            imported
+        };
+        let name = path.file_name().unwrap().to_string_lossy();
+        outcomes.push(match &imported.source.duplicate_of {
+            Some(known) => format!("{name}: same run as {known}"),
+            None => format!(
+                "{name}: {} ({} devices, {} new)",
+                imported.source.format, imported.source.devices, imported.source.new_devices
+            ),
+        });
+    }
+    let session = session.unwrap();
+    common::check_golden(
+        "stitched-plant-folder",
+        &Folder {
+            loaded: outcomes,
+            summary: summarize(&session),
+        },
+    );
 }

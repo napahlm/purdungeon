@@ -73,7 +73,7 @@ const topSeverity = computed(() => SEVERITY_ORDER.find((s) => counts.value[s] > 
       <div>
         <h2 class="text-sm font-semibold text-text-primary">What to look at</h2>
         <p class="mt-0.5 text-xs text-text-muted">
-          {{ topology.findings.length ? summary : 'Nothing flagged in this capture' }}
+          {{ topology.findings.length ? summary : 'Nothing flagged in this network' }}
         </p>
       </div>
       <button

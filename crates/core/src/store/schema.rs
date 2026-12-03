@@ -118,6 +118,9 @@ CREATE TABLE IF NOT EXISTS sources (
     run_key TEXT,
     started REAL,
     finished REAL,
+    -- Whether those times come from the file's content. A table or an
+    -- inventory says nothing about when, and is dated by its file.
+    time_known INTEGER NOT NULL DEFAULT 1,
     -- Where the file says it was taken from, and the device that is
     -- (inferred from the file, or picked by the user)
     vantage_address TEXT,

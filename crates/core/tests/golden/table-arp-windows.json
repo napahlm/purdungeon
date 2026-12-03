@@ -1,0 +1,145 @@
+{
+  "sources": [
+    {
+      "label": "arp-a-windows.txt",
+      "format": "neighbor-table",
+      "kind": "table",
+      "tool": "arp",
+      "tool_version": null,
+      "devices": 7,
+      "services": 0,
+      "vantage": "192.168.10.100"
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "00:1b:1b:44:55:66",
+      "vendor": "Siemens",
+      "hostname": null,
+      "observed": false,
+      "role": "field-device",
+      "level": 1,
+      "why": "Siemens hardware",
+      "services": [],
+      "evidence": [
+        "mac=00:1b:1b:44:55:66 (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "00:80:63:01:02:03",
+      "vendor": "Hirschmann",
+      "hostname": null,
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "Hirschmann hardware, no control traffic",
+      "services": [],
+      "evidence": [
+        "mac=00:80:63:01:02:03 (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.3",
+      "further_addresses": [],
+      "mac": "00:00:bc:11:22:33",
+      "vendor": "Rockwell Automation",
+      "hostname": null,
+      "observed": false,
+      "role": "field-device",
+      "level": 1,
+      "why": "Rockwell Automation hardware",
+      "services": [],
+      "evidence": [
+        "mac=00:00:bc:11:22:33 (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.7",
+      "further_addresses": [],
+      "mac": "00:80:f4:0a:0b:0c",
+      "vendor": "Schneider Electric",
+      "hostname": null,
+      "observed": false,
+      "role": "field-device",
+      "level": 1,
+      "why": "Schneider Electric hardware",
+      "services": [],
+      "evidence": [
+        "mac=00:80:f4:0a:0b:0c (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.50",
+      "further_addresses": [],
+      "mac": "00:0c:29:aa:bb:cc",
+      "vendor": "VMware",
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "known from arp only; nothing it reports settles a role",
+      "services": [],
+      "evidence": [
+        "mac=00:0c:29:aa:bb:cc (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.100",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine arp-a-windows.txt was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=arp-a-windows.txt (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.254",
+      "further_addresses": [],
+      "mac": "00:1e:14:00:00:01",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "known from arp only; nothing it reports settles a role",
+      "services": [],
+      "evidence": [
+        "mac=00:1e:14:00:00:01 (arp)"
+      ],
+      "seen_by": [
+        "arp-a-windows.txt"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": []
+}
