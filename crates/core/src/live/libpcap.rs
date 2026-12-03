@@ -182,17 +182,13 @@ unsafe fn symbol<T: Copy>(library: &libloading::Library, name: &str) -> Result<T
         })
 }
 
+/// Only the system copy, by absolute path, so nothing in the working
+/// directory or a DYLD path can stand in for it. It is in the dyld shared
+/// cache, so it loads whether or not the file is on disk.
 #[cfg(target_os = "macos")]
 fn open_library() -> Option<libloading::Library> {
-    // In the dyld shared cache, so present whether or not the file is.
-    [
-        "/usr/lib/libpcap.A.dylib",
-        "libpcap.A.dylib",
-        "libpcap.dylib",
-    ]
-    .into_iter()
     // SAFETY: loading the system libpcap runs no initialisers of note.
-    .find_map(|name| unsafe { libloading::Library::new(name) }.ok())
+    unsafe { libloading::Library::new("/usr/lib/libpcap.A.dylib") }.ok()
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -207,10 +203,14 @@ fn open_library() -> Option<libloading::Library> {
 
 /// Npcap installs `wpcap.dll` (and the `Packet.dll` it needs) in
 /// `System32\Npcap`, which is not on the DLL search path; only its
-/// WinPcap-compatible mode adds a copy that is.
+/// WinPcap-compatible mode adds a copy to `System32`. Those two places and
+/// no others: a `wpcap.dll` beside the app or in the working directory is
+/// never loaded.
 #[cfg(windows)]
 fn open_library() -> Option<libloading::Library> {
-    use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
+    use libloading::os::windows::{
+        Library, LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_WITH_ALTERED_SEARCH_PATH,
+    };
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
@@ -228,7 +228,9 @@ fn open_library() -> Option<libloading::Library> {
         .and_then(|path| {
             unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }.ok()
         })
-        .or_else(|| unsafe { Library::new("wpcap.dll") }.ok())
+        .or_else(|| {
+            unsafe { Library::load_with_flags("wpcap.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()
+        })
         .map(Into::into)
 }
 
