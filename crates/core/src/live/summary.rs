@@ -289,7 +289,7 @@ fn cdp_packet(info: &crate::protocols::cdp::CdpInfo, with_sections: bool) -> Dec
             ("Addresses".into(), join_addresses(&info.addresses)),
             (
                 "Native VLAN".into(),
-                info.native_vlan.map(|v| v.to_string()).unwrap_or_default(),
+                info.native_vlan.map_or_default(|v| v.to_string()),
             ),
         ];
         d.sections.push(DetailSection {
