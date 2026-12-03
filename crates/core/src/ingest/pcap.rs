@@ -88,12 +88,8 @@ fn ingest(
     } else {
         Format::Pcap
     };
-    let source_id = sources::insert_capture(
-        &tx,
-        &sources::label_for(path),
-        path.to_str(),
-        format.id(),
-    )?;
+    let source_id =
+        sources::insert_capture(&tx, &sources::label_for(path), path.to_str(), format.id())?;
     let mut ingester = Ingester::begin(&tx, append, source_id)?;
     if is_pcapng {
         parse_pcapng_data(reader, &tx, &mut ingester, progress)?;

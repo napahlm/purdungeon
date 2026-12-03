@@ -169,12 +169,14 @@ fn address_conflicts(conn: &Connection) -> Result<Vec<AddressConflict>, CoreErro
             label: row.get(6)?,
             kind: row.get(7)?,
         };
-        let conflict = by_address.entry(address.clone()).or_insert(AddressConflict {
-            address,
-            holder: row.get(0)?,
-            groups: Vec::new(),
-            split: Vec::new(),
-        });
+        let conflict = by_address
+            .entry(address.clone())
+            .or_insert(AddressConflict {
+                address,
+                holder: row.get(0)?,
+                groups: Vec::new(),
+                split: Vec::new(),
+            });
         match conflict.groups.iter_mut().find(|g| g.mac == mac) {
             Some(group) => {
                 group.last_seen = group.last_seen.max(last_seen);
@@ -207,12 +209,14 @@ fn address_conflicts(conn: &Connection) -> Result<Vec<AddressConflict>, CoreErro
             label: row.get(5)?,
             kind: row.get(6)?,
         };
-        let conflict = by_address.entry(address.clone()).or_insert(AddressConflict {
-            address,
-            holder: row.get(3)?,
-            groups: Vec::new(),
-            split: Vec::new(),
-        });
+        let conflict = by_address
+            .entry(address.clone())
+            .or_insert(AddressConflict {
+                address,
+                holder: row.get(3)?,
+                groups: Vec::new(),
+                split: Vec::new(),
+            });
         match conflict.split.iter_mut().find(|(id, _, _)| *id == device) {
             Some((_, _, sources)) => push_source(sources, source),
             None => conflict.split.push((device, mac, vec![source])),
@@ -413,10 +417,12 @@ fn shared_hosts(conn: &Connection, source: i64) -> Result<i64, CoreError> {
 }
 
 /// Seconds between a source's own time span and the nearest other source's.
+/// Compared against captures and files added before it, so two files far
+/// apart raise one question, about the later.
 fn time_gap(source: &SourceRow, all: &[SourceRow]) -> Option<f64> {
     let (from, to) = (source.started?, source.finished.or(source.started)?);
     all.iter()
-        .filter(|other| other.id != source.id)
+        .filter(|other| other.id != source.id && (!movable(&other.kind) || other.id < source.id))
         .filter_map(|other| {
             let (a, b) = (other.started?, other.finished.or(other.started)?);
             Some(if to < a {
@@ -496,11 +502,7 @@ fn fit_question(
         title,
         detail: format!("{}.", capitalise(&reasons.join(", and "))),
         options: vec![
-            option(
-                "keep",
-                "Same network",
-                "Keep it merged with the rest.",
-            ),
+            option("keep", "Same network", "Keep it merged with the rest."),
             option(
                 "remove",
                 "Leave it out",

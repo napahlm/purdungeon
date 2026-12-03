@@ -94,7 +94,8 @@ fn claim_pair(device: &mut Device, script: &str, key: &str, value: &str) {
         .trim()
         .trim_start_matches(['|', '_', ' '])
         .to_lowercase();
-    let value = strip_code(value);
+    // SMB scripts print the string terminator they read off the wire.
+    let value = strip_code(value.trim().trim_end_matches("\\x00"));
     if is_placeholder(value) {
         return;
     }

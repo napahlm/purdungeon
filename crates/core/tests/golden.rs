@@ -133,36 +133,7 @@ fn summarize(fixture: &str, session: &Session, result: &ImportResult) -> Summary
 // ── Comparison ──────────────────────────────────────────────────────────────
 
 fn check_golden(name: &str, summary: &Summary) {
-    let path = tests_dir().join("golden").join(format!("{name}.json"));
-    let actual = serde_json::to_string_pretty(summary).unwrap() + "\n";
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &actual).unwrap();
-        eprintln!("updated {}", path.display());
-        return;
-    }
-    let expected = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| {
-            panic!(
-                "missing golden {}; run `just golden-update`",
-                path.display()
-            )
-        })
-        .replace("\r\n", "\n");
-    if expected != actual {
-        let mut report = String::new();
-        for (i, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
-            if e != a {
-                let _ = writeln!(report, "line {}:\n  expected: {e}\n  actual:   {a}", i + 1);
-                break;
-            }
-        }
-        if report.is_empty() {
-            report.push_str("the files differ in length\n");
-        }
-        panic!(
-            "golden {name} differs:\n{report}If the change is intended, run `just golden-update` and commit tests/golden/{name}.json"
-        );
-    }
+    common::check_golden(name, summary);
 }
 
 fn sha256_file(path: &Path) -> String {

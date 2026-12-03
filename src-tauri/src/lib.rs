@@ -61,8 +61,10 @@ pub fn run() {
             lifecycle: tokio::sync::Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
-            commands::import::import_pcap,
-            commands::import::add_pcap,
+            commands::import::import_file,
+            commands::import::add_file,
+            commands::import::inspect_paths,
+            commands::import::known_extensions,
             commands::open::initial_captures,
             commands::open::sample_captures,
             commands::query::get_hosts,
@@ -77,6 +79,10 @@ pub fn run() {
             commands::query::get_modbus_host_activity,
             commands::query::get_modbus_conversation,
             commands::query::get_findings,
+            commands::query::get_sources,
+            commands::query::get_route_links,
+            commands::query::get_questions,
+            commands::query::answer_question,
             commands::capture::list_interfaces,
             commands::capture::start_capture,
             commands::capture::stop_capture,

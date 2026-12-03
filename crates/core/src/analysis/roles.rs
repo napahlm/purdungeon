@@ -114,6 +114,23 @@ pub struct HostProfile {
     pub observed: bool,
     /// The tools that described it without watching traffic.
     pub described_by: Vec<String>,
+    /// The file whose scan or table was taken from this machine, if any.
+    pub vantage_of: Option<String>,
+}
+
+/// How to write an evidence source in a sentence: protocols in capitals
+/// (`SNMP`, `LLDP`), tools as they spell themselves (`nmap`), without the
+/// script or plugin that follows a colon.
+fn source_name(source: &str) -> String {
+    let base = source.split(':').next().unwrap_or(source);
+    if crate::formats::REGISTRY
+        .iter()
+        .any(|info| info.tool == base)
+    {
+        base.to_string()
+    } else {
+        base.to_uppercase()
+    }
 }
 
 fn matches_vendor(vendor: Option<&str>, list: &[&str]) -> bool {
@@ -383,7 +400,7 @@ fn load_evidence(
     let mut stmt = conn.prepare(
         "SELECT host_id, kind, value, source_protocol FROM evidence
          WHERE kind IN ('capabilities', 'os', 'description', 'model', 'vendor',
-                        'device-type', 'role', 'purdue-level')
+                        'device-type', 'role', 'purdue-level', 'vantage')
          ORDER BY host_id, confidence DESC, count DESC",
     )?;
     let rows: Vec<(i64, String, String, String)> = stmt
@@ -404,6 +421,7 @@ fn load_evidence(
             }
             "device-type" => p.device_types.push((value, source)),
             "role" if p.stated_role.is_none() => p.stated_role = Some(value),
+            "vantage" if p.vantage_of.is_none() => p.vantage_of = Some(value),
             "purdue-level" if p.stated_level.is_none() => {
                 p.stated_level = value.trim().parse().ok().filter(|l| (0..=5).contains(l));
             }
@@ -643,6 +661,14 @@ fn infer_it_role(
             evidence: "serves a database on an OT segment".into(),
         });
     }
+    if let Some(list) = listening_list(profile, |name| DATABASES.contains(&name)) {
+        return Some(Inference {
+            role: "historian",
+            confidence: 0.4,
+            level: Some(3),
+            evidence: format!("listens on {list}; no database traffic seen"),
+        });
+    }
     if profile.protocols_served.contains("dns") || profile.protocols_served.contains("dhcp") {
         return Some(Inference {
             role: "network-gear",
@@ -667,7 +693,7 @@ fn infer_it_role(
             evidence: format!("serves {}", served.join(", ")),
         });
     }
-    if let Some(inference) = infer_from_listening(profile, vendor, ot_vendor, &DATABASES) {
+    if let Some(inference) = infer_from_listening(profile, vendor, ot_vendor) {
         return Some(inference);
     }
     if profile.protocols_used.is_empty() {
@@ -719,16 +745,7 @@ fn infer_from_listening(
     profile: &HostProfile,
     vendor: Option<&str>,
     ot_vendor: bool,
-    databases: &[&str],
 ) -> Option<Inference> {
-    if let Some(list) = listening_list(profile, |name| databases.contains(&name)) {
-        return Some(Inference {
-            role: "historian",
-            confidence: 0.4,
-            level: Some(3),
-            evidence: format!("listens on {list}; no database traffic seen"),
-        });
-    }
     let list = listening_list(profile, |name| !ports::is_ot_protocol(name))?;
     if ot_vendor {
         return Some(Inference {
@@ -784,6 +801,8 @@ fn infer_from_vendor_alone(
         level: None,
         evidence: if link_only {
             format!("seen only in {}; no IP traffic", link_list())
+        } else if let Some(file) = &profile.vantage_of {
+            format!("the machine {file} was taken from; nothing else is known about it")
         } else if !profile.observed && !profile.described_by.is_empty() {
             format!(
                 "known from {} only; nothing it reports settles a role",
@@ -799,26 +818,55 @@ fn infer_from_vendor_alone(
 /// "engineering workstation" is not a workstation, a "SCADA server" not a
 /// server.
 const STATED_ROLES: &[(&[&str], &str, i64)] = &[
-    (&["engineering", "ews", "programming"], "engineering-workstation", 3),
-    (&["hmi", "operator panel", "operator station", "panel"], "hmi", 2),
+    (
+        &["engineering", "ews", "programming"],
+        "engineering-workstation",
+        3,
+    ),
+    (
+        &["hmi", "operator panel", "operator station", "panel"],
+        "hmi",
+        2,
+    ),
     (&["scada", "master station", "mtu"], "scada", 2),
     (&["historian", "database"], "historian", 3),
     (&["plc", "controller", "rtu", "pac"], "plc", 1),
     (
-        &["switch", "router", "firewall", "gateway", "access point", "network"],
+        &[
+            "switch",
+            "router",
+            "firewall",
+            "gateway",
+            "access point",
+            "network",
+        ],
         "network-gear",
         3,
     ),
     (
         &[
-            "remote i/o", "remote io", "i/o", "drive", "vfd", "sensor", "actuator",
-            "field device", "ied", "relay", "meter", "instrument",
+            "remote i/o",
+            "remote io",
+            "i/o",
+            "drive",
+            "vfd",
+            "sensor",
+            "actuator",
+            "field device",
+            "ied",
+            "relay",
+            "meter",
+            "instrument",
         ],
         "field-device",
         1,
     ),
     (&["server"], "server", 4),
-    (&["workstation", "desktop", "laptop", "client", "pc"], "workstation", 4),
+    (
+        &["workstation", "desktop", "laptop", "client", "pc"],
+        "workstation",
+        4,
+    ),
 ];
 
 /// The role a free-text description names, matching whole words so that
@@ -863,6 +911,17 @@ fn infer_from_inventory(profile: &HostProfile) -> Option<Inference> {
         }
     }
     None
+}
+
+/// Operating systems that run on general-purpose machines, as scanners
+/// name them.
+fn is_desktop_os(os: &str) -> bool {
+    let lower = os.to_lowercase();
+    [
+        "windows", "linux", "ubuntu", "debian", "red hat", "centos", "macos", "mac os",
+    ]
+    .iter()
+    .any(|name| lower.contains(name))
 }
 
 /// Device types scanners report that mean "forwards traffic".
@@ -919,6 +978,16 @@ fn infer_from_scan(
         });
     }
     if let Some(list) = listening_list(profile, ports::is_ot_protocol) {
+        // A general-purpose machine with a control protocol open is the
+        // software side of it: a SCADA or OPC server, not a controller.
+        if let Some((os, _)) = profile.os.as_ref().filter(|(os, _)| is_desktop_os(os)) {
+            return Some(Inference {
+                role: "scada",
+                confidence: 0.45,
+                level: Some(2),
+                evidence: format!("{os} host listening on {list}"),
+            });
+        }
         let mut evidence = format!("listens on {list}; not seen answering requests");
         let confidence = if ot_vendor {
             let _ = write!(evidence, "; {} hardware", vendor.unwrap_or_default());
@@ -1021,10 +1090,7 @@ fn infer_from_evidence(profile: &HostProfile) -> Option<Inference> {
         let lower = text.to_lowercase();
         let quoted = || {
             let short: String = text.chars().take(60).collect();
-            format!(
-                "describes itself as \"{short}\" ({})",
-                source.to_uppercase()
-            )
+            format!("describes itself as \"{short}\" ({})", source_name(source))
         };
         if contains_any(&lower, NETWORK_OS_KEYWORDS) {
             return Some(Inference {
@@ -1071,7 +1137,7 @@ fn infer_from_evidence(profile: &HostProfile) -> Option<Inference> {
                 role: "network-gear",
                 confidence: 0.7,
                 level: Some(3),
-                evidence: format!("{vendor} device ({})", source.to_uppercase()),
+                evidence: format!("{vendor} device ({})", source_name(source)),
             });
         }
     }
@@ -1087,12 +1153,7 @@ fn infer_windows(profile: &HostProfile) -> Option<Inference> {
     if !os.contains("Windows") {
         return None;
     }
-    let tool = source.split(':').next().unwrap_or(source);
-    let source_name = if tool.len() <= 5 && !matches!(tool, "nmap") {
-        tool.to_uppercase()
-    } else {
-        tool.to_string()
-    };
+    let source_name = source_name(source);
     let mut served: Vec<&str> = profile
         .protocols_served
         .iter()

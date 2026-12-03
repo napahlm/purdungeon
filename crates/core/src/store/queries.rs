@@ -64,7 +64,9 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
 /// Further addresses per host, each list sorted so output is stable.
 fn further_addresses(conn: &Connection) -> Result<HashMap<i64, Vec<String>>, CoreError> {
     let mut stmt = conn.prepare("SELECT host_id, address FROM host_addresses ORDER BY address")?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut map: HashMap<i64, Vec<String>> = HashMap::new();
     for row in rows {
         let (host_id, address) = row?;
@@ -565,7 +567,11 @@ fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
 pub fn get_route_links(conn: &Connection) -> Result<Vec<RouteLink>, CoreError> {
     let mut links: BTreeMap<(i64, i64), RouteLink> = BTreeMap::new();
     for route in traced_routes(conn)? {
-        let routers = route.hops.iter().filter(|(_, h)| *h != route.target).count();
+        let routers = route
+            .hops
+            .iter()
+            .filter(|(_, h)| *h != route.target)
+            .count();
         if routers == 0 {
             continue;
         }

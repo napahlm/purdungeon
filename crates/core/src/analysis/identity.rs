@@ -69,7 +69,8 @@ fn scanner_vendors(conn: &Connection) -> Result<(), CoreError> {
     let rows: Vec<(i64, String)> = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    let mut update = conn.prepare("UPDATE hosts SET vendor = ?1 WHERE id = ?2 AND vendor IS NULL")?;
+    let mut update =
+        conn.prepare("UPDATE hosts SET vendor = ?1 WHERE id = ?2 AND vendor IS NULL")?;
     for (host_id, vendor) in rows {
         update.execute(params![vendor, host_id])?;
     }

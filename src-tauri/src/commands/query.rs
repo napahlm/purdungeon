@@ -4,6 +4,7 @@
 
 use purdungeon_core::types::{
     Connection, Finding, HistogramBucket, Host, HostDetail, ModbusConversation, ModbusHostActivity,
+    Question, RouteLink, SourceInfo,
 };
 use purdungeon_core::{CoreError, Session};
 use tauri::State;
@@ -95,4 +96,52 @@ pub async fn set_level_override(
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
     state.with_session(|s| s.set_level_override(host_id, level))
+}
+
+/// Every file and live run stitched into the session, in order.
+#[tauri::command]
+pub async fn get_sources(state: State<'_, AppState>) -> Result<Vec<SourceInfo>, CoreError> {
+    state.with_session(Session::sources)
+}
+
+/// Links between neighbours on routes a scan traced: topology, not traffic.
+#[tauri::command]
+pub async fn get_route_links(state: State<'_, AppState>) -> Result<Vec<RouteLink>, CoreError> {
+    state.with_session(Session::route_links)
+}
+
+/// The choices the files leave open. Each has a default already in force.
+#[tauri::command]
+pub async fn get_questions(state: State<'_, AppState>) -> Result<Vec<Question>, CoreError> {
+    state.with_session(Session::questions)
+}
+
+/// Apply the user's answer to a question and re-derive the session. An
+/// answer can merge or split devices, which a running capture's writer
+/// would not know about, so it waits for the capture to stop like a file
+/// does.
+#[tauri::command]
+pub async fn answer_question(
+    key: String,
+    choice: String,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    let _lifecycle = state.lifecycle.lock().await;
+    if state.capture_running() {
+        return Err(CoreError::Internal(
+            "stop the live capture before answering".into(),
+        ));
+    }
+    let session = std::sync::Arc::clone(&state.session);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = session
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| CoreError::Internal("no capture loaded".into()))?;
+        session.answer_question(&key, &choice)
+    })
+    .await
+    .map_err(|e| CoreError::Internal(format!("task join: {e}")))?
 }

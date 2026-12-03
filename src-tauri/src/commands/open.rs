@@ -1,7 +1,8 @@
-//! Captures reach the app by more than a drop: paths on the command line, a
-//! file double-clicked or "opened with" purdungeon (macOS delivers those as
-//! `RunEvent::Opened`, not as arguments), and the sample captures bundled into
-//! the binary behind the start screen's "open the sample captures" button.
+//! Files reach the app by more than a drop: paths on the command line (files
+//! or folders, of any kind purdungeon reads), a file double-clicked or
+//! "opened with" purdungeon (macOS delivers those as `RunEvent::Opened`, not
+//! as arguments), and the sample captures bundled into the binary behind the
+//! start screen's "open the sample captures" button.
 
 use std::path::PathBuf;
 
@@ -55,7 +56,9 @@ pub async fn initial_captures(state: State<'_, AppState>) -> Result<Vec<String>,
     let mut paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
-        .filter(|p| p.is_file())
+        // Files and folders alike; anything else on the command line (a
+        // flag the OS or a launcher added) is not ours to open.
+        .filter(|p| p.exists())
         .collect();
     let mut pending = state.opens.lock().map_err(internal)?;
     pending.ready = true;

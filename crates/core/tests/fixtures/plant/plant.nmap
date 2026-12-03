@@ -1,0 +1,161 @@
+# Nmap 7.94 scan initiated Tue Nov 14 22:23:20 2023 as: nmap -sS -sV -O --script s7-info,enip-info,modbus-discover,smb-os-discovery --traceroute -oA plant 192.168.10.0/24 10.20.0.5-6
+Nmap scan report for plc-line1.plant.example (192.168.10.1)
+Host is up (0.00042s latency).
+Not shown: 1001 closed tcp ports (reset)
+PORT    STATE SERVICE  VERSION
+80/tcp  open  http     Siemens Simatic S7 httpd
+102/tcp open  iso-tsap Siemens S7 PLC
+| s7-info: 
+|   Module: 6ES7 315-2EH14-0AB0
+|   Basic Hardware: 6ES7 315-2EH14-0AB0
+|   Version: 3.2.6
+|   System Name: SIMATIC 300(1)
+|   Module Type: CPU 315-2 PN/DP
+|   Serial Number: S C-C2UR28922012
+|_  Copyright: Original Siemens Equipment
+502/tcp open  mbap
+MAC Address: 00:1B:1B:44:55:66 (Siemens AG)
+Device type: specialized
+Running: Siemens embedded
+OS CPE: cpe:/h:siemens:simatic_300
+OS details: Siemens Simatic 300 programmable logic controller
+Network Distance: 1 hop
+Service Info: Device: specialized
+
+TRACEROUTE
+HOP RTT     ADDRESS
+1   0.42 ms plc-line1.plant.example (192.168.10.1)
+
+Nmap scan report for sw-core.plant.example (192.168.10.2)
+Host is up (0.00050s latency).
+Not shown: 1001 closed tcp ports (reset)
+PORT    STATE SERVICE  VERSION
+22/tcp  open  ssh      Dropbear sshd 2019.78
+80/tcp  open  http     Hirschmann switch http config
+443/tcp open  ssl/http Hirschmann switch http config
+MAC Address: 00:80:63:01:02:03 (Hirschmann Automation and Control GmbH)
+Device type: switch
+Running (JUST GUESSING): Hirschmann embedded (96%)
+Aggressive OS guesses: Hirschmann RS20 switch (96%)
+Network Distance: 1 hop
+Service Info: Device: switch
+
+TRACEROUTE
+HOP RTT     ADDRESS
+1   0.50 ms sw-core.plant.example (192.168.10.2)
+
+Nmap scan report for 192.168.10.3
+Host is up (0.00061s latency).
+Not shown: 1003 closed tcp ports (reset)
+PORT      STATE SERVICE      VERSION
+44818/tcp open  EtherNetIP-2
+| enip-info: 
+|   Vendor: Rockwell Automation/Allen-Bradley (1)
+|   Product Name: 1769-L32E Ethernet Port
+|   Serial Number: 0x40605446
+|   Device Type: Programmable Logic Controller (14)
+|   Product Code: 158
+|   Revision: 20.11
+|_  Device IP: 192.168.10.3
+MAC Address: 00:00:BC:11:22:33 (Rockwell Automation)
+Network Distance: 1 hop
+
+Nmap scan report for 192.168.10.7
+Host is up (0.00048s latency).
+Not shown: 1003 closed tcp ports (reset)
+PORT    STATE SERVICE VERSION
+502/tcp open  mbap
+| modbus-discover: 
+|   sid 0x1: 
+|     Slave ID data: \x00\xFF
+|_    Device identification: Schneider Electric BMX P34 2020 v2.5
+MAC Address: 00:80:F4:0A:0B:0C (Telemecanique Electrique)
+Network Distance: 1 hop
+
+Nmap scan report for 192.168.10.50
+Host is up (0.00070s latency).
+Not shown: 1001 filtered tcp ports (no-response)
+PORT     STATE SERVICE       VERSION
+135/tcp  open  msrpc         Microsoft Windows RPC
+445/tcp  open  microsoft-ds
+3389/tcp open  ms-wbt-server Microsoft Terminal Services
+MAC Address: 00:0C:29:AA:BB:CC (VMware)
+Device type: general purpose
+Running: Microsoft Windows 10
+OS CPE: cpe:/o:microsoft:windows_10:1809
+Aggressive OS guesses: Microsoft Windows 10 1809 (98%)
+Network Distance: 1 hop
+Service Info: OS: Windows; CPE: cpe:/o:microsoft:windows
+
+Host script results:
+| smb-os-discovery: 
+|   OS: Windows 10 Enterprise 17763 (Windows 10 Enterprise 6.3)
+|   Computer name: HMI-01
+|   NetBIOS computer name: HMI-01\x00
+|   Workgroup: PLANT\x00
+|_  System time: 2023-11-14T22:24:05+00:00
+
+Nmap scan report for scada01.plant.example (192.168.10.100)
+Host is up (0.00065s latency).
+Not shown: 1001 filtered tcp ports (no-response)
+PORT     STATE SERVICE      VERSION
+135/tcp  open  msrpc        Microsoft Windows RPC
+445/tcp  open  microsoft-ds
+4840/tcp open  opcua-tcp
+MAC Address: 00:0C:29:11:22:33 (VMware)
+Device type: general purpose
+Running: Microsoft Windows 2019
+Aggressive OS guesses: Microsoft Windows Server 2019 (97%)
+Network Distance: 1 hop
+Service Info: OS: Windows; CPE: cpe:/o:microsoft:windows
+
+Nmap scan report for 192.168.10.200
+Host is up (0.000020s latency).
+All 1004 scanned ports on 192.168.10.200 are in ignored states.
+Not shown: 1004 closed tcp ports (reset)
+Network Distance: 0 hops
+
+Nmap scan report for gw-control.plant.example (192.168.10.254)
+Host is up (0.00090s latency).
+Not shown: 1002 closed tcp ports (reset)
+PORT   STATE SERVICE VERSION
+22/tcp open  ssh     Cisco SSH 1.25
+23/tcp open  telnet  Cisco router telnetd
+MAC Address: 00:1E:14:00:00:01 (Cisco Systems)
+Device type: router
+Running (JUST GUESSING): Cisco IOS 15.X (95%)
+OS CPE: cpe:/o:cisco:ios:15
+Aggressive OS guesses: Cisco IOS 15.X (95%)
+Network Distance: 1 hop
+Service Info: OS: IOS; Device: router; CPE: cpe:/o:cisco:ios
+
+Nmap scan report for hist01.plant.example (10.20.0.5)
+Host is up (0.0020s latency).
+Not shown: 1003 filtered tcp ports (no-response)
+PORT     STATE SERVICE  VERSION
+1433/tcp open  ms-sql-s Microsoft SQL Server 2019 15.00.2000
+Network Distance: 4 hops
+Service Info: OS: Windows; CPE: cpe:/o:microsoft:windows
+
+TRACEROUTE (using port 80/tcp)
+HOP RTT     ADDRESS
+1   0.90 ms gw-control.plant.example (192.168.10.254)
+2   1.20 ms core-rtr.plant.example (10.0.0.1)
+3   ...
+4   2.00 ms hist01.plant.example (10.20.0.5)
+
+Nmap scan report for 10.20.0.6
+Host is up (0.0021s latency).
+Not shown: 1003 closed tcp ports (reset)
+PORT   STATE SERVICE VERSION
+80/tcp open  http    nginx 1.18.0
+Network Distance: 4 hops
+
+TRACEROUTE (using port 80/tcp)
+HOP RTT     ADDRESS
+-   Hops 1-2 are the same as for 10.20.0.5
+3   ...
+4   2.10 ms 10.20.0.6
+
+OS and Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+# Nmap done at Tue Nov 14 22:28:20 2023 -- 258 IP addresses (10 hosts up) scanned in 300.00 seconds

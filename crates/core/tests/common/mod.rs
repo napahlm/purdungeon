@@ -5,6 +5,7 @@
 
 pub mod identity;
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
@@ -922,4 +923,59 @@ pub fn session_fingerprint(session: &Session) -> String {
     lines.extend(flows);
     lines.extend(findings);
     lines.join("\n") + "\n"
+}
+
+// ── Golden snapshots ────────────────────────────────────────────────────────
+
+/// Compare a summary with its committed snapshot under `tests/golden/`, or
+/// rewrite the snapshot when `UPDATE_GOLDEN` is set.
+pub fn check_golden(name: &str, summary: &impl serde::Serialize) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.json"));
+    let actual = serde_json::to_string_pretty(summary).unwrap() + "\n";
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &actual).unwrap();
+        eprintln!("updated {}", path.display());
+        return;
+    }
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| {
+            panic!(
+                "missing golden {}; run `just golden-update`",
+                path.display()
+            )
+        })
+        .replace("\r\n", "\n");
+    if expected != actual {
+        let mut report = String::new();
+        for (i, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
+            if e != a {
+                let _ = writeln!(report, "line {}:\n  expected: {e}\n  actual:   {a}", i + 1);
+                break;
+            }
+        }
+        if report.is_empty() {
+            report.push_str("the files differ in length\n");
+        }
+        panic!(
+            "golden {name} differs:\n{report}If the change is intended, run `just golden-update` and commit tests/golden/{name}.json"
+        );
+    }
+}
+
+/// Sort key for a device: IP hosts by address (IPv4 before IPv6), then
+/// MAC-only devices by MAC.
+pub type AddressKey = (u8, Option<std::net::IpAddr>, String);
+
+pub fn address_key(ip: Option<&str>, mac: &str) -> AddressKey {
+    match ip {
+        Some(ip) => {
+            let addr = ip
+                .parse()
+                .unwrap_or_else(|_| panic!("stored address is not an IP: {ip}"));
+            (0, Some(addr), String::new())
+        }
+        None => (1, None, mac.to_string()),
+    }
 }

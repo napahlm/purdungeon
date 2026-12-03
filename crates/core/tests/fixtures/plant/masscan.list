@@ -1,0 +1,7 @@
+#masscan
+open tcp 502 192.168.10.1 1700001800
+open tcp 102 192.168.10.1 1700001801
+open tcp 44818 192.168.10.3 1700001802
+open tcp 502 192.168.10.7 1700001803
+banner tcp 80 192.168.10.2 1700001804 http HTTP/1.0 200 OK\x0d\x0aServer: Hirschmann
+# end

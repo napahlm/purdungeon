@@ -1,0 +1,9 @@
+gw-control#show ip arp
+Protocol  Address          Age (min)  Hardware Addr   Type   Interface
+Internet  192.168.10.254          -   001e.1400.0001  ARPA   Vlan10
+Internet  192.168.10.1           12   001b.1b44.5566  ARPA   Vlan10
+Internet  192.168.10.2            3   0080.6301.0203  ARPA   Vlan10
+Internet  192.168.10.7           41   0080.f40a.0b0c  ARPA   Vlan10
+Internet  192.168.10.99           0   Incomplete      ARPA
+Internet  10.0.0.2                -   001e.1400.0002  ARPA   GigabitEthernet0/1
+Internet  10.0.0.1               20   0011.2233.4455  ARPA   GigabitEthernet0/1

@@ -221,10 +221,8 @@ pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
         Ok(SourceInfo {
             id: row.get(0)?,
             kind: row.get(1)?,
-            format_label: Format::from_id(&format).map_or_else(
-                || "live capture".to_string(),
-                |f| f.label().to_string(),
-            ),
+            format_label: Format::from_id(&format)
+                .map_or_else(|| "live capture".to_string(), |f| f.label().to_string()),
             format,
             tool: row.get(3)?,
             tool_version: row.get(4)?,

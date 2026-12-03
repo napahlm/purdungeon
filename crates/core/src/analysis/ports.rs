@@ -122,7 +122,11 @@ const SCANNER_NAMES: &[(&str, &str)] = &[
 /// web server on an odd port is still `http`); otherwise the port decides,
 /// and the scanner's table lookup is the last resort.
 #[must_use]
-pub fn protocol_for_service(port: u16, name: Option<&str>, confidence: f64) -> Option<&'static str> {
+pub fn protocol_for_service(
+    port: u16,
+    name: Option<&str>,
+    confidence: f64,
+) -> Option<&'static str> {
     let by_name = name.and_then(|name| {
         let lower = name.to_ascii_lowercase();
         SCANNER_NAMES

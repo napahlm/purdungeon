@@ -19,7 +19,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 
 use crate::analysis::ports;
 use crate::formats::model::{Device, Service, Survey};
@@ -176,7 +176,9 @@ impl Known {
     /// listing both addresses for one device does not make them one.
     fn differ(&self, a: i64, b: i64) -> bool {
         match (self.bound_macs.get(&a), self.bound_macs.get(&b)) {
-            (Some(x), Some(y)) => !x.is_empty() && !y.is_empty() && !x.iter().any(|m| y.contains(m)),
+            (Some(x), Some(y)) => {
+                !x.is_empty() && !y.is_empty() && !x.iter().any(|m| y.contains(m))
+            }
             _ => false,
         }
     }
@@ -495,12 +497,14 @@ impl Fold<'_> {
         Ok(())
     }
 
-    fn put_service(&mut self, host: i64, service: &Service, seen: (f64, f64)) -> Result<(), CoreError> {
-        let app_protocol = ports::protocol_for_service(
-            service.port,
-            service.name.as_deref(),
-            service.confidence,
-        );
+    fn put_service(
+        &mut self,
+        host: i64,
+        service: &Service,
+        seen: (f64, f64),
+    ) -> Result<(), CoreError> {
+        let app_protocol =
+            ports::protocol_for_service(service.port, service.name.as_deref(), service.confidence);
         self.conn
             .prepare_cached(
                 "INSERT INTO services
@@ -547,7 +551,12 @@ impl Fold<'_> {
         Ok(id)
     }
 
-    fn put_route(&mut self, target: i64, device: &Device, seen: (f64, f64)) -> Result<(), CoreError> {
+    fn put_route(
+        &mut self,
+        target: i64,
+        device: &Device,
+        seen: (f64, f64),
+    ) -> Result<(), CoreError> {
         for hop in &device.route {
             let Some(address) = hop.address.filter(|a| is_device_address(*a)) else {
                 continue;
@@ -557,7 +566,14 @@ impl Fold<'_> {
             } else {
                 let id = self.host_at(address, seen)?;
                 if let Some(name) = hop.name.as_deref() {
-                    self.put_evidence(id, kind::HOSTNAME, name, self.tool, HOP_NAME_CONFIDENCE, seen)?;
+                    self.put_evidence(
+                        id,
+                        kind::HOSTNAME,
+                        name,
+                        self.tool,
+                        HOP_NAME_CONFIDENCE,
+                        seen,
+                    )?;
                     self.known.learn_name(id, name);
                 }
                 id
@@ -581,7 +597,12 @@ impl Fold<'_> {
 
     /// Note that `host` is where this file's scan or table was taken from.
     /// The first one a file names is the one its routes start at.
-    fn mark_vantage(&mut self, host: i64, address: Option<IpAddr>, seen: (f64, f64)) -> Result<(), CoreError> {
+    fn mark_vantage(
+        &mut self,
+        host: i64,
+        address: Option<IpAddr>,
+        seen: (f64, f64),
+    ) -> Result<(), CoreError> {
         self.put_evidence(host, kind::VANTAGE, self.label, self.tool, 1.0, seen)?;
         if !self.vantage_set {
             self.conn.execute(
@@ -593,28 +614,20 @@ impl Fold<'_> {
         Ok(())
     }
 
+    /// Record the MACs a record names for its device. The interface the
+    /// record's address sits on is first-hand; any further ones (other
+    /// adapters of a multi-homed machine, a MAC that fronts for several
+    /// addresses) are kept without being treated as an identity.
     fn put_macs(&mut self, host: i64, device: &Device, seen: (f64, f64)) -> Result<(), CoreError> {
         let identity = self.identity_mac(device);
-        let own: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT mac_address FROM hosts WHERE id = ?1 AND ip_address IS NULL",
-                params![host],
-                |row| row.get(0),
-            )
-            .optional()?;
         for mac in device.macs.iter().filter(|m| !is_shared_mac(m)) {
-            let text = format_mac(Some(mac));
-            // A device known only by its MAC is that MAC; no evidence needed.
-            if own.as_deref() == Some(text.as_str()) {
-                continue;
-            }
             let first_hand = identity == Some(*mac);
             let confidence = if first_hand {
                 OWN_MAC_CONFIDENCE
             } else {
                 WEAK_MAC_CONFIDENCE
             };
+            let text = format_mac(Some(mac));
             self.put_evidence(host, kind::MAC, &text, self.tool, confidence, seen)?;
             if first_hand {
                 self.known.learn_mac(host, *mac, true);
@@ -640,7 +653,14 @@ impl Fold<'_> {
                 None => self.give_address(host, *address)?,
                 Some(owner) if *owner != host => {
                     let text = address.to_string();
-                    self.put_evidence(host, kind::ADDRESS, &text, self.tool, OWN_MAC_CONFIDENCE, seen)?;
+                    self.put_evidence(
+                        host,
+                        kind::ADDRESS,
+                        &text,
+                        self.tool,
+                        OWN_MAC_CONFIDENCE,
+                        seen,
+                    )?;
                 }
                 Some(_) => {}
             }
@@ -651,7 +671,14 @@ impl Fold<'_> {
                 Some(via) => format!("{}:{via}", self.tool),
                 None => self.tool.to_string(),
             };
-            self.put_evidence(host, claim.kind, claim.value.trim(), &protocol, claim.confidence, seen)?;
+            self.put_evidence(
+                host,
+                claim.kind,
+                claim.value.trim(),
+                &protocol,
+                claim.confidence,
+                seen,
+            )?;
             if claim.kind == kind::HOSTNAME {
                 self.known.learn_name(host, &claim.value);
             }
@@ -699,7 +726,11 @@ fn fold(
     // A vantage point the file names without describing (Nessus's
     // "Scanner IP") is still a machine on the network.
     for address in &survey.run.vantage {
-        if is_device_address(*address) && !devices.iter().any(|d| d.is_vantage && d.addresses.contains(address)) {
+        if is_device_address(*address)
+            && !devices
+                .iter()
+                .any(|d| d.is_vantage && d.addresses.contains(address))
+        {
             let host = fold.host_at(*address, stamp)?;
             fold.mark_vantage(host, Some(*address), stamp)?;
         }
@@ -723,7 +754,12 @@ fn content_key(format: Format, path: &Path) -> Result<String, CoreError> {
     let bytes = std::fs::read(path)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
-    Ok(format!("file|{}|{}|{:016x}", format.id(), bytes.len(), hasher.finish()))
+    Ok(format!(
+        "file|{}|{}|{:016x}",
+        format.id(),
+        bytes.len(),
+        hasher.finish()
+    ))
 }
 
 fn session_totals(conn: &Connection) -> Result<(usize, usize), CoreError> {
@@ -764,7 +800,14 @@ pub fn import(
     progress: &AtomicU64,
 ) -> Result<Imported, CoreError> {
     let file_time = modified_time(path);
-    let mut survey = formats::read(format, path, &ReadContext { progress, file_time })?;
+    let mut survey = formats::read(
+        format,
+        path,
+        &ReadContext {
+            progress,
+            file_time,
+        },
+    )?;
     let run_key = match survey.run.key.take() {
         Some(key) => key,
         None => content_key(format, path)?,
@@ -812,7 +855,11 @@ pub fn import(
             args: survey.run.args.as_deref(),
             run_key: Some(&run_key),
             started: survey.run.started.or(Some(file_time)),
-            finished: survey.run.finished.or(survey.run.started).or(Some(file_time)),
+            finished: survey
+                .run
+                .finished
+                .or(survey.run.started)
+                .or(Some(file_time)),
         },
     )?;
     let (devices, new_devices, services, unplaced) =

@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 
 pub use error::CoreError;
 use types::{
-    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, Imported,
-    ModbusConversation, ModbusHostActivity, Question, RouteLink, SourceInfo,
+    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, Imported, ModbusConversation,
+    ModbusHostActivity, Question, RouteLink, SourceInfo,
 };
 
 /// Everything stitched together from the files and captures given to it: a

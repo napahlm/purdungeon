@@ -59,6 +59,15 @@ fn keep_mac_as_evidence(
     if row.ip.is_some() || row.mac.is_empty() {
         return Ok(());
     }
+    // A scan that named the MAC already wrote it down, with better credit.
+    let recorded: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM evidence WHERE host_id = ?1 AND kind = ?2 AND value = ?3)",
+        params![from, kind::MAC, row.mac],
+        |r| r.get(0),
+    )?;
+    if recorded {
+        return Ok(());
+    }
     let protocol = row
         .link_protocols
         .split(',')
@@ -191,7 +200,11 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
 }
 
 fn union_csv(a: &str, b: &str) -> String {
-    let mut all: Vec<&str> = a.split(',').chain(b.split(',')).filter(|p| !p.is_empty()).collect();
+    let mut all: Vec<&str> = a
+        .split(',')
+        .chain(b.split(','))
+        .filter(|p| !p.is_empty())
+        .collect();
     all.sort_unstable();
     all.dedup();
     all.join(",")
@@ -272,9 +285,10 @@ pub fn split_host(conn: &Connection, host_id: i64, mac: &str) -> Result<Option<i
          ORDER BY e.source_id",
     )?;
     let movable: Vec<i64> = stmt
-        .query_map(params![host_id, kind::MAC, mac, OWN_MAC_CONFIDENCE], |row| {
-            row.get(0)
-        })?
+        .query_map(
+            params![host_id, kind::MAC, mac, OWN_MAC_CONFIDENCE],
+            |row| row.get(0),
+        )?
         .collect::<Result<_, _>>()?;
     if movable.is_empty() {
         return Ok(None);
@@ -302,11 +316,6 @@ pub fn split_host(conn: &Connection, host_id: i64, mac: &str) -> Result<Option<i
     for source in movable {
         move_source_rows(conn, host_id, device, source, &address)?;
     }
-    // Its own MAC is its identity, not a fact about it.
-    conn.execute(
-        "DELETE FROM evidence WHERE host_id = ?1 AND kind = ?2 AND value = ?3",
-        params![device, kind::MAC, mac],
-    )?;
     Ok(Some(device))
 }
 
