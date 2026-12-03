@@ -68,29 +68,21 @@ pub async fn list_interfaces() -> Result<Vec<InterfaceInfo>, CaptureFailure> {
 /// Open the interface and start reading it into the loaded session, or into
 /// a fresh one when nothing is loaded. Returns the initial status, so the
 /// UI knows the link type and whether promiscuous mode was granted.
+///
+/// A start that fails changes nothing: a finished capture keeps its packets
+/// and its spool (for Save) until a new one is actually running, and a
+/// session made only for this capture goes again.
 #[tauri::command]
 pub async fn start_capture(
     options: CaptureOptions,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<CaptureStatus, CaptureFailure> {
+    let _lifecycle = state.lifecycle.lock().await;
     let mut slot = state.capture.lock().map_err(internal)?;
     if slot.as_ref().is_some_and(CaptureHandle::is_running) {
         return Err(CaptureError::AlreadyRunning.into());
     }
-    // A finished capture's spool is kept for Save until the next one starts.
-    *slot = None;
-
-    let writer = {
-        let mut session = state.session.lock().map_err(internal)?;
-        if session.is_none() {
-            *session = Some(Session::empty()?);
-        }
-        session
-            .as_ref()
-            .ok_or_else(|| internal("no session"))?
-            .live_writer(LIVE_GRACE_SECS)?
-    };
     let spool: PathBuf = app
         .path()
         .app_cache_dir()
@@ -98,16 +90,41 @@ pub async fn start_capture(
         .join("live")
         .join(format!("{}.pcap", uuid::Uuid::new_v4()));
 
+    // The lifecycle lock keeps imports and closes out until the capture is
+    // in its slot, so the session can be let go while the interface opens.
+    let (writer, created) = {
+        let mut session = state.session.lock().map_err(internal)?;
+        let created = session.is_none();
+        let writer = match session.as_ref() {
+            Some(loaded) => loaded.live_writer(LIVE_GRACE_SECS),
+            None => Session::empty().and_then(|fresh| {
+                let writer = fresh.live_writer(LIVE_GRACE_SECS)?;
+                *session = Some(fresh);
+                Ok(writer)
+            }),
+        }?;
+        (writer, created)
+    };
     let emitter = app.clone();
-    let handle = live::start(
+    let started = live::start(
         &options,
         writer,
         spool,
         Box::new(move |status| {
             let _ = emitter.emit("capture-tick", status);
         }),
-    )?;
+    );
+    let handle = match started {
+        Ok(handle) => handle,
+        Err(error) => {
+            if created {
+                *state.session.lock().map_err(internal)? = None;
+            }
+            return Err(error.into());
+        }
+    };
     let status = handle.status();
+    // Replacing the finished capture drops it, which removes its spool.
     *slot = Some(handle);
     Ok(status)
 }
@@ -116,6 +133,7 @@ pub async fn start_capture(
 /// analysis, so it runs on the blocking pool.
 #[tauri::command]
 pub async fn stop_capture(state: State<'_, AppState>) -> Result<CaptureStatus, CaptureFailure> {
+    let _lifecycle = state.lifecycle.lock().await;
     let capture = std::sync::Arc::clone(&state.capture);
     tauri::async_runtime::spawn_blocking(move || {
         let mut lock = capture.lock().map_err(internal)?;
@@ -177,6 +195,7 @@ pub async fn save_capture(path: String, state: State<'_, AppState>) -> Result<u6
 /// connection is gone before the database file is deleted.
 #[tauri::command]
 pub async fn close_session(state: State<'_, AppState>) -> Result<(), CaptureFailure> {
+    let _lifecycle = state.lifecycle.lock().await;
     let capture = std::sync::Arc::clone(&state.capture);
     let session = std::sync::Arc::clone(&state.session);
     tauri::async_runtime::spawn_blocking(move || {

@@ -72,7 +72,10 @@ async fn run_import<R: Send + 'static>(
 }
 
 /// A file cannot join a session while an interface is feeding it: the parse
-/// would hold the session for its whole duration and stall every batch.
+/// would hold the session for its whole duration and stall every batch, and
+/// the capture's writer would not know the hosts and flows it added. Called
+/// with the lifecycle lock held, so no capture can start until the import is
+/// done.
 fn refuse_during_capture(state: &AppState) -> Result<(), CoreError> {
     if state.capture_running() {
         return Err(CoreError::Internal(
@@ -88,6 +91,7 @@ pub async fn import_pcap(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<ImportResult, CoreError> {
+    let _lifecycle = state.lifecycle.lock().await;
     refuse_during_capture(&state)?;
     // Drop the previous session (its temp DB goes with it) and the spool of
     // a capture that fed it.
@@ -125,6 +129,7 @@ pub async fn add_pcap(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<ImportResult, CoreError> {
+    let _lifecycle = state.lifecycle.lock().await;
     refuse_during_capture(&state)?;
     let pcap_path = PathBuf::from(&path);
     let parse_path = pcap_path.clone();

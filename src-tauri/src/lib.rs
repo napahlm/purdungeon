@@ -15,6 +15,11 @@ pub struct AppState {
     // The live capture feeding the session, kept after it stops so its
     // packets stay listed and its spool can be saved.
     pub capture: Arc<Mutex<Option<CaptureHandle>>>,
+    // Held for the whole of every operation that replaces or feeds the
+    // session (import, add, start, stop, close), so none of them can start
+    // between another's checks and its work. A tokio mutex, because an
+    // import holds it across the await on its parse.
+    pub lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -53,6 +58,7 @@ pub fn run() {
             session: Arc::new(Mutex::new(None)),
             opens: Mutex::new(commands::open::PendingOpens::default()),
             capture: Arc::new(Mutex::new(None)),
+            lifecycle: tokio::sync::Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
             commands::import::import_pcap,
