@@ -8,6 +8,11 @@ pub enum CoreError {
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
 
+    /// The file is not one purdungeon reads. The text is a whole sentence
+    /// for the user: what the file looks like and what would be read.
+    #[error("not understood: {0}")]
+    Unrecognized(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 

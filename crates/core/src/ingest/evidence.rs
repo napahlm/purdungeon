@@ -27,6 +27,22 @@ pub mod kind {
     pub const MANAGEMENT_ADDRESS: &str = "management-address";
     pub const LOCATION: &str = "location";
     pub const CONTACT: &str = "contact";
+    /// What kind of machine a scanner or an inventory says it is.
+    pub const DEVICE_TYPE: &str = "device-type";
+    /// A role someone stated outright (an inventory column).
+    pub const ROLE: &str = "role";
+    /// A Purdue level someone stated outright.
+    pub const LEVEL: &str = "purdue-level";
+    /// An address the device was seen at besides the one it is known by.
+    pub const ADDRESS: &str = "address";
+    pub const SERIAL: &str = "serial";
+    pub const FIRMWARE: &str = "firmware";
+    pub const CPE: &str = "cpe";
+    /// The subnet an interface sits in, as the device itself reports it.
+    pub const SUBNET: &str = "subnet";
+    pub const VLAN: &str = "vlan";
+    /// The device ran the scan or produced the table a source holds.
+    pub const VANTAGE: &str = "vantage";
 }
 
 /// One thing a protocol said about a device, with how far to trust it.

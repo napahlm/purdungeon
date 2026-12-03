@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod error;
+pub mod formats;
 pub mod ingest;
 pub mod live;
 pub mod oui;
