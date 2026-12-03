@@ -88,7 +88,7 @@ jobs:
           "LIBPCAP_VER=1.10.0" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       # These binaries only start because wpcap.dll is delay-loaded, and
       # every way into capture must report the missing driver.
-      - run: cargo test -p purdungeon-core --features capture
+      - run: cargo test -p purdungeon-core --features capture -- --test-threads=1
         env:
           PURDUNGEON_EXPECT_NO_NPCAP: "1"
       # tauri::generate_context! embeds ../dist at compile time.
