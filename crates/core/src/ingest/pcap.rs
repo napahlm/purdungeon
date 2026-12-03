@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pcap_parser::traits::PcapReaderIterator;
 use pcap_parser::*;
 
+use crate::formats::Format;
 use crate::ingest::Ingester;
-use crate::store::schema;
-use crate::types::ImportResult;
+use crate::store::{schema, sources};
+use crate::types::{ImportResult, Imported, SkippedRecords, SourceSummary};
 use crate::CoreError;
 
 /// The reader buffer must hold one complete block - a full-snaplen (65535 B)
@@ -27,7 +28,7 @@ pub fn parse_pcap(
     conn: &mut rusqlite::Connection,
     progress: &AtomicU64,
 ) -> Result<ImportResult, CoreError> {
-    ingest(path, conn, progress, false)
+    ingest(path, conn, progress, false).map(|imported| imported.frames)
 }
 
 /// Parse a capture into the *existing* session, merging its hosts and flows
@@ -38,6 +39,16 @@ pub fn append_pcap(
     conn: &mut rusqlite::Connection,
     progress: &AtomicU64,
 ) -> Result<ImportResult, CoreError> {
+    ingest(path, conn, progress, true).map(|imported| imported.frames)
+}
+
+/// [`append_pcap`], reporting the capture as a source alongside its frame
+/// accounting.
+pub fn append_capture(
+    path: &Path,
+    conn: &mut rusqlite::Connection,
+    progress: &AtomicU64,
+) -> Result<Imported, CoreError> {
     ingest(path, conn, progress, true)
 }
 
@@ -46,7 +57,7 @@ fn ingest(
     conn: &mut rusqlite::Connection,
     progress: &AtomicU64,
     append: bool,
-) -> Result<ImportResult, CoreError> {
+) -> Result<Imported, CoreError> {
     // Stream from the file rather than reading it whole into memory, so several
     // large captures don't multiply RAM. Peek the magic to pick the reader,
     // then rewind.
@@ -70,7 +81,20 @@ fn ingest(
     }
     schema::drop_packet_indexes(&tx)?;
 
-    let mut ingester = Ingester::begin(&tx, append)?;
+    // The file is a source like any other: every sighting and fact it
+    // contributes is recorded against this row.
+    let format = if is_pcapng {
+        Format::PcapNg
+    } else {
+        Format::Pcap
+    };
+    let source_id = sources::insert_capture(
+        &tx,
+        &sources::label_for(path),
+        path.to_str(),
+        format.id(),
+    )?;
+    let mut ingester = Ingester::begin(&tx, append, source_id)?;
     if is_pcapng {
         parse_pcapng_data(reader, &tx, &mut ingester, progress)?;
     } else {
@@ -83,11 +107,31 @@ fn ingest(
     // The file has been read to its end, so every pending fact is attributed.
     ingester.checkpoint(&tx, 0.0)?;
 
+    let frames = ingester.result();
+    sources::set_span(&tx, source_id, frames.time_range)?;
+
     // Recreate indexes after all data is inserted
     schema::create_packet_indexes(&tx)?;
     tx.commit()?;
 
-    Ok(ingester.result())
+    let info = format.info();
+    Ok(Imported {
+        frames,
+        source: SourceSummary {
+            id: Some(source_id),
+            format: info.id.to_string(),
+            format_label: info.label.to_string(),
+            kind: info.kind.id().to_string(),
+            tool: info.tool.to_string(),
+            devices: 0,
+            new_devices: 0,
+            services: 0,
+            skipped: SkippedRecords::default(),
+            duplicate_of: None,
+            replaced: None,
+            notes: Vec::new(),
+        },
+    })
 }
 
 /// Per-interface decoding parameters from an Interface Description Block.

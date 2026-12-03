@@ -1,6 +1,11 @@
+use std::collections::{BTreeMap, HashMap};
+
 use rusqlite::{params, Connection};
 
-use crate::types::{Connection as NetConnection, Evidence, Host, HostConnection, HostDetail};
+use crate::types::{
+    Connection as NetConnection, Evidence, Host, HostConnection, HostDetail, HostSighting,
+    Question, QuestionOption, RouteHop, RouteLink, ServiceInfo,
+};
 use crate::CoreError;
 
 // ── Bulk-import helper: insert a first-sighted host and return its id ────────
@@ -24,9 +29,13 @@ pub fn insert_host(
     Ok(conn.last_insert_rowid())
 }
 
+/// The last column is whether a capture or live run has sighted the host:
+/// a device no traffic source has seen is known from scans alone.
 const HOST_COLUMNS: &str = "id, mac_address, ip_address, hostname, vendor, role,
     role_confidence, role_evidence, purdue_level, role_override, level_override,
-    protocols, is_external, first_seen, last_seen, link_protocols";
+    protocols, is_external, first_seen, last_seen, link_protocols, services,
+    EXISTS(SELECT 1 FROM host_sources hs JOIN sources s ON s.id = hs.source_id
+           WHERE hs.host_id = hosts.id AND s.kind IN ('capture', 'live'))";
 
 fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
     Ok(Host {
@@ -46,15 +55,35 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
         first_seen: row.get(13)?,
         last_seen: row.get(14)?,
         link_protocols: row.get(15)?,
+        services: row.get(16)?,
+        observed: row.get::<_, i64>(17)? != 0,
+        addresses: Vec::new(),
     })
+}
+
+/// Further addresses per host, each list sorted so output is stable.
+fn further_addresses(conn: &Connection) -> Result<HashMap<i64, Vec<String>>, CoreError> {
+    let mut stmt = conn.prepare("SELECT host_id, address FROM host_addresses ORDER BY address")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+    for row in rows {
+        let (host_id, address) = row?;
+        map.entry(host_id).or_default().push(address);
+    }
+    Ok(map)
 }
 
 pub fn get_all_hosts(conn: &Connection) -> Result<Vec<Host>, CoreError> {
     let mut stmt = conn.prepare(&format!("SELECT {HOST_COLUMNS} FROM hosts"))?;
     let rows = stmt.query_map([], host_from_row)?;
+    let mut further = further_addresses(conn)?;
     let mut hosts = Vec::new();
     for row in rows {
-        hosts.push(row?);
+        let mut host = row?;
+        if let Some(addresses) = further.remove(&host.id) {
+            host.addresses = addresses;
+        }
+        hosts.push(host);
     }
     Ok(hosts)
 }
@@ -220,11 +249,16 @@ pub fn get_node_positions(conn: &Connection) -> Result<Vec<(i64, f64, f64)>, Cor
 }
 
 pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, CoreError> {
-    let host = conn.query_row(
+    let mut host = conn.query_row(
         &format!("SELECT {HOST_COLUMNS} FROM hosts WHERE id = ?1"),
         params![host_id],
         host_from_row,
     )?;
+    let mut stmt =
+        conn.prepare("SELECT address FROM host_addresses WHERE host_id = ?1 ORDER BY address")?;
+    host.addresses = stmt
+        .query_map(params![host_id], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
 
     let mut stmt = conn.prepare(
         "SELECT c.id, COALESCE(h.ip_address, h.mac_address), h.mac_address,
@@ -272,6 +306,15 @@ pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, Co
         .collect::<Result<Vec<_>, _>>()?;
 
     let evidence = get_host_evidence(conn, host_id)?;
+    let services = get_host_services(conn, host_id)?;
+    let sightings = get_host_sightings(conn, host_id)?;
+    let route = get_route_to(conn, host_id)?;
+    let routes_through = conn.query_row(
+        "SELECT COUNT(DISTINCT target_host_id) FROM route_hops
+         WHERE hop_host_id = ?1 AND target_host_id != ?1",
+        params![host_id],
+        |row| row.get(0),
+    )?;
 
     Ok(HostDetail {
         host,
@@ -280,28 +323,318 @@ pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, Co
         total_bytes,
         vlans,
         evidence,
+        services,
+        sightings,
+        route,
+        routes_through,
     })
 }
 
-/// Everything the capture said about a device, by kind then confidence.
+/// Push `value` unless it is already there: source lists stay in the order
+/// the sources were added.
+fn push_distinct(list: &mut Vec<String>, value: String) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+/// Everything the sources said about a device, by kind then confidence.
+/// A row is stored per file; the same fact from several files is shown once,
+/// with the files that said it.
 pub fn get_host_evidence(conn: &Connection, host_id: i64) -> Result<Vec<Evidence>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, host_id, kind, value, source_protocol, first_seen, last_seen, confidence, count
-         FROM evidence WHERE host_id = ?1
-         ORDER BY kind, confidence DESC, count DESC, value",
+        "SELECT e.id, e.kind, e.value, e.source_protocol, e.first_seen, e.last_seen,
+                e.confidence, e.count, s.label
+         FROM evidence e LEFT JOIN sources s ON s.id = e.source_id
+         WHERE e.host_id = ?1
+         ORDER BY e.id",
     )?;
     let rows = stmt.query_map(params![host_id], |row| {
-        Ok(Evidence {
-            id: row.get(0)?,
-            host_id: row.get(1)?,
-            kind: row.get(2)?,
-            value: row.get(3)?,
-            source_protocol: row.get(4)?,
-            first_seen: row.get(5)?,
-            last_seen: row.get(6)?,
+        Ok((
+            Evidence {
+                id: row.get(0)?,
+                host_id,
+                kind: row.get(1)?,
+                value: row.get(2)?,
+                source_protocol: row.get(3)?,
+                first_seen: row.get(4)?,
+                last_seen: row.get(5)?,
+                confidence: row.get(6)?,
+                count: row.get(7)?,
+                sources: Vec::new(),
+            },
+            row.get::<_, Option<String>>(8)?,
+        ))
+    })?;
+    let mut merged: Vec<Evidence> = Vec::new();
+    let mut index: HashMap<(String, String, String), usize> = HashMap::new();
+    for row in rows {
+        let (fact, source) = row?;
+        let key = (
+            fact.kind.clone(),
+            fact.value.clone(),
+            fact.source_protocol.clone(),
+        );
+        let at = if let Some(&at) = index.get(&key) {
+            let known = &mut merged[at];
+            known.first_seen = known.first_seen.min(fact.first_seen);
+            known.last_seen = known.last_seen.max(fact.last_seen);
+            known.confidence = known.confidence.max(fact.confidence);
+            known.count += fact.count;
+            at
+        } else {
+            index.insert(key, merged.len());
+            merged.push(fact);
+            merged.len() - 1
+        };
+        if let Some(source) = source {
+            push_distinct(&mut merged[at].sources, source);
+        }
+    }
+    merged.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then(b.confidence.total_cmp(&a.confidence))
+            .then(b.count.cmp(&a.count))
+            .then(a.value.cmp(&b.value))
+            .then(a.id.cmp(&b.id))
+    });
+    Ok(merged)
+}
+
+/// Ports scans found open on a device, one entry per port and transport
+/// however many files reported it. The most confident report names it.
+pub fn get_host_services(conn: &Connection, host_id: i64) -> Result<Vec<ServiceInfo>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT v.port, v.transport, v.name, v.app_protocol, v.product, v.version, v.extra,
+                v.confidence, v.first_seen, v.last_seen, s.tool, s.label
+         FROM services v JOIN sources s ON s.id = v.source_id
+         WHERE v.host_id = ?1
+         ORDER BY v.confidence DESC, v.id",
+    )?;
+    let rows = stmt.query_map(params![host_id], |row| {
+        Ok(ServiceInfo {
+            port: row.get(0)?,
+            transport: row.get(1)?,
+            name: row.get(2)?,
+            app_protocol: row.get(3)?,
+            product: row.get(4)?,
+            version: row.get(5)?,
+            extra: row.get(6)?,
             confidence: row.get(7)?,
-            count: row.get(8)?,
+            first_seen: row.get(8)?,
+            last_seen: row.get(9)?,
+            tools: vec![row.get(10)?],
+            sources: vec![row.get(11)?],
+        })
+    })?;
+    let mut merged: BTreeMap<(u16, String), ServiceInfo> = BTreeMap::new();
+    for row in rows {
+        let report = row?;
+        let key = (report.port, report.transport.clone());
+        let Some(known) = merged.get_mut(&key) else {
+            merged.insert(key, report);
+            continue;
+        };
+        // Rows arrive most confident first, so only gaps are filled in.
+        known.name = known.name.take().or(report.name);
+        known.app_protocol = known.app_protocol.take().or(report.app_protocol);
+        known.product = known.product.take().or(report.product);
+        known.version = known.version.take().or(report.version);
+        known.extra = known.extra.take().or(report.extra);
+        known.first_seen = known.first_seen.min(report.first_seen);
+        known.last_seen = known.last_seen.max(report.last_seen);
+        for tool in report.tools {
+            push_distinct(&mut known.tools, tool);
+        }
+        for source in report.sources {
+            push_distinct(&mut known.sources, source);
+        }
+    }
+    Ok(merged.into_values().collect())
+}
+
+pub fn get_host_sightings(conn: &Connection, host_id: i64) -> Result<Vec<HostSighting>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.label, s.kind, s.tool, hs.first_seen, hs.last_seen
+         FROM host_sources hs JOIN sources s ON s.id = hs.source_id
+         WHERE hs.host_id = ?1 ORDER BY s.id",
+    )?;
+    let rows = stmt.query_map(params![host_id], |row| {
+        Ok(HostSighting {
+            source_id: row.get(0)?,
+            label: row.get(1)?,
+            kind: row.get(2)?,
+            tool: row.get(3)?,
+            first_seen: row.get(4)?,
+            last_seen: row.get(5)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
+}
+
+/// The route traced to a device, from the first source that traced one.
+/// Hops that did not answer are filled in as blanks so the list reads as
+/// the path it is.
+pub fn get_route_to(conn: &Connection, host_id: i64) -> Result<Vec<RouteHop>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.ttl, r.hop_host_id, r.rtt_ms,
+                COALESCE(h.ip_address, h.hostname, h.mac_address, '')
+         FROM route_hops r LEFT JOIN hosts h ON h.id = r.hop_host_id
+         WHERE r.target_host_id = ?1
+           AND r.source_id = (SELECT MIN(source_id) FROM route_hops WHERE target_host_id = ?1)
+         ORDER BY r.ttl",
+    )?;
+    let rows = stmt.query_map(params![host_id], |row| {
+        Ok(RouteHop {
+            ttl: row.get(0)?,
+            host_id: row.get(1)?,
+            label: row.get(3)?,
+            rtt_ms: row.get(2)?,
+        })
+    })?;
+    let mut route: Vec<RouteHop> = Vec::new();
+    for row in rows {
+        let hop = row?;
+        let mut expected = route.last().map_or(1, |last| last.ttl + 1);
+        while expected < hop.ttl {
+            route.push(RouteHop {
+                ttl: expected,
+                host_id: None,
+                label: String::new(),
+                rtt_ms: None,
+            });
+            expected += 1;
+        }
+        route.push(hop);
+    }
+    Ok(route)
+}
+
+/// One traced route as stored: `(source, target, vantage)` and its answered
+/// hops in order.
+struct TracedRoute {
+    label: String,
+    target: i64,
+    vantage: Option<i64>,
+    hops: Vec<(i64, i64)>,
+}
+
+fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.source_id, r.target_host_id, r.ttl, r.hop_host_id, s.label, s.vantage_host_id
+         FROM route_hops r JOIN sources s ON s.id = r.source_id
+         WHERE r.hop_host_id IS NOT NULL
+         ORDER BY r.source_id, r.target_host_id, r.ttl",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+        ))
+    })?;
+    let mut routes: Vec<TracedRoute> = Vec::new();
+    let mut current: Option<(i64, i64)> = None;
+    for row in rows {
+        let (source, target, ttl, hop, label, vantage) = row?;
+        if current != Some((source, target)) {
+            current = Some((source, target));
+            routes.push(TracedRoute {
+                label,
+                target,
+                vantage,
+                hops: Vec::new(),
+            });
+        }
+        if let Some(route) = routes.last_mut() {
+            route.hops.push((ttl, hop));
+        }
+    }
+    Ok(routes)
+}
+
+/// The links traced routes imply: each pair of devices next to each other
+/// on a route, from the vantage point (when it is known) through every
+/// router to the target. A target with no router before it sits on the
+/// scanner's own segment and gets no link: that it is reachable says
+/// nothing about how the network is laid out.
+pub fn get_route_links(conn: &Connection) -> Result<Vec<RouteLink>, CoreError> {
+    let mut links: BTreeMap<(i64, i64), RouteLink> = BTreeMap::new();
+    for route in traced_routes(conn)? {
+        let routers = route.hops.iter().filter(|(_, h)| *h != route.target).count();
+        if routers == 0 {
+            continue;
+        }
+        let mut path: Vec<(i64, i64)> = Vec::with_capacity(route.hops.len() + 2);
+        if let Some(vantage) = route.vantage {
+            path.push((0, vantage));
+        }
+        path.extend(route.hops.iter().copied());
+        // A trace that never reached its target still ends there: the
+        // target is somewhere behind the last hop that answered.
+        if let Some(&(ttl, last)) = path.last() {
+            if last != route.target {
+                path.push((ttl + 2, route.target));
+            }
+        }
+        for pair in path.windows(2) {
+            let ((ttl_a, from), (ttl_b, to)) = (pair[0], pair[1]);
+            if from == to {
+                continue;
+            }
+            let link = links.entry((from, to)).or_insert(RouteLink {
+                from_host_id: from,
+                to_host_id: to,
+                routes: 0,
+                silent_hops: 0,
+                sources: Vec::new(),
+            });
+            link.routes += 1;
+            link.silent_hops = link.silent_hops.max(ttl_b - ttl_a - 1);
+            push_distinct(&mut link.sources, route.label.clone());
+        }
+    }
+    Ok(links.into_values().collect())
+}
+
+pub fn get_questions(conn: &Connection) -> Result<Vec<Question>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT q.id, q.key, q.kind, q.title, q.detail, q.options, q.default_option,
+                d.answer, q.host_ids, q.source_id
+         FROM questions q LEFT JOIN decisions d ON d.key = q.key
+         ORDER BY q.id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            Question {
+                id: row.get(0)?,
+                key: row.get(1)?,
+                kind: row.get(2)?,
+                title: row.get(3)?,
+                detail: row.get(4)?,
+                options: Vec::new(),
+                default_option: row.get(6)?,
+                answer: row.get(7)?,
+                host_ids: row
+                    .get::<_, String>(8)?
+                    .split(',')
+                    .filter_map(|p| p.parse().ok())
+                    .collect(),
+                source_id: row.get(9)?,
+            },
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut questions = Vec::new();
+    for row in rows {
+        let (mut question, options) = row?;
+        question.options = serde_json::from_str::<Vec<QuestionOption>>(&options)
+            .map_err(|e| CoreError::Internal(format!("stored question options: {e}")))?;
+        questions.push(question);
+    }
+    Ok(questions)
 }

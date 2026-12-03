@@ -198,6 +198,32 @@ impl Device {
         }
     }
 
+    /// Fold another record for the same device into this one.
+    pub fn absorb(&mut self, more: Device) {
+        for address in more.addresses {
+            if !self.addresses.contains(&address) {
+                self.addresses.push(address);
+            }
+        }
+        for mac in more.macs {
+            self.add_mac(mac);
+        }
+        for claim in more.claims {
+            self.claim(claim);
+        }
+        for service in more.services {
+            self.add_service(service);
+        }
+        if self.route.is_empty() {
+            self.route = more.route;
+        }
+        self.seen = match (self.seen, more.seen) {
+            (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+            (seen, None) | (None, seen) => seen,
+        };
+        self.is_vantage |= more.is_vantage;
+    }
+
     /// Whether the record says anything that identifies a device.
     #[must_use]
     pub fn is_identifiable(&self) -> bool {

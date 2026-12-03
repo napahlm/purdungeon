@@ -1,5 +1,6 @@
-//! Headless analysis core: pcap ingest, protocol parsing, and asset discovery.
-//! No UI dependencies - the Tauri shell (or a CLI) drives it through `Session`.
+//! Headless analysis core: pcap ingest, protocol parsing, scan and table
+//! import, and asset discovery. No UI dependencies - the Tauri shell (or a
+//! CLI) drives it through `Session`.
 
 pub mod analysis;
 pub mod error;
@@ -17,12 +18,13 @@ use std::sync::{Arc, Mutex};
 
 pub use error::CoreError;
 use types::{
-    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, ModbusConversation,
-    ModbusHostActivity,
+    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, Imported,
+    ModbusConversation, ModbusHostActivity, Question, RouteLink, SourceInfo,
 };
 
-/// One imported capture: a temp `SQLite` database plus query access.
-/// Dropping the session removes the temp files.
+/// Everything stitched together from the files and captures given to it: a
+/// temp `SQLite` database plus query access. Dropping the session removes
+/// the temp files.
 pub struct Session {
     conn: Arc<Mutex<rusqlite::Connection>>,
     path: PathBuf,
@@ -62,6 +64,59 @@ impl Session {
                 Err(e)
             }
         }
+    }
+
+    /// Open a file of any kind purdungeon reads as a fresh session: a
+    /// capture, a scan result, a neighbour table or an inventory. What the
+    /// file is comes from its content (see [`formats::detect`]).
+    pub fn open(
+        path: &Path,
+        progress: &AtomicU64,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<(Self, Imported), CoreError> {
+        // Detect first: a file that is not understood must not cost a
+        // database.
+        formats::detect(path)?;
+        let session = Self::empty()?;
+        let imported = session.add(path, progress, on_stage)?;
+        Ok((session, imported))
+    }
+
+    /// Stitch a file of any kind purdungeon reads into this session, then
+    /// re-run the analysis over the whole. A capture adds traffic; anything
+    /// else adds what it knows about devices, matched to the ones already
+    /// here, and never a conversation.
+    pub fn add(
+        &self,
+        path: &Path,
+        progress: &AtomicU64,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<Imported, CoreError> {
+        let format = formats::detect(path)?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        on_stage(ImportStage::ReadingPackets);
+        let imported = if format.kind() == formats::SourceKind::Capture {
+            ingest::pcap::append_capture(path, &mut conn, progress)?
+        } else {
+            ingest::survey::import(path, format, &mut conn, progress)?
+        };
+        Self::analyse(&mut conn, on_stage)?;
+        Ok(imported)
+    }
+
+    /// The analysis in one transaction, so a query between its steps never
+    /// sees the findings or questions half rebuilt.
+    fn analyse(
+        conn: &mut rusqlite::Connection,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<(), CoreError> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        analysis::run(&tx, on_stage)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// A session with nothing in it yet, for traffic that arrives live.
@@ -163,6 +218,37 @@ impl Session {
 
     pub fn set_level_override(&self, host_id: i64, level: Option<i64>) -> Result<(), CoreError> {
         self.with_conn(|c| store::queries::set_level_override(c, host_id, level))
+    }
+
+    /// Every file and live run stitched into the session, in order.
+    pub fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
+        self.with_conn(store::sources::list)
+    }
+
+    /// Links between devices that are neighbours on a route a scan traced.
+    /// Topology, not traffic.
+    pub fn route_links(&self) -> Result<Vec<RouteLink>, CoreError> {
+        self.with_conn(store::queries::get_route_links)
+    }
+
+    /// The choices the files leave open, each with its default in force.
+    pub fn questions(&self) -> Result<Vec<Question>, CoreError> {
+        self.with_conn(store::queries::get_questions)
+    }
+
+    /// Answer a question by its key with one of its option ids, apply the
+    /// answer, and re-run the analysis. One transaction: an answer either
+    /// takes effect whole or not at all.
+    pub fn answer_question(&self, key: &str, choice: &str) -> Result<(), CoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        analysis::questions::answer(&tx, key, choice)?;
+        analysis::run(&tx, &|_| {})?;
+        tx.commit()?;
+        Ok(())
     }
 }
 

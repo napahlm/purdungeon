@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+pub use crate::formats::model::SkippedRecords;
+
 /// Stages of an import, in order. Each one reflects real work; the UI shows
 /// them as the loading sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,6 +97,70 @@ pub struct ImportResult {
     pub time_range: (f64, f64),
 }
 
+/// What one file added to the session, whatever kind of file it was. A
+/// capture's frame accounting is in `frames`; anything else reports the
+/// devices it described in `source` and leaves the frame counters at zero.
+#[derive(Debug, Clone, Serialize)]
+pub struct Imported {
+    #[serde(flatten)]
+    pub frames: ImportResult,
+    pub source: SourceSummary,
+}
+
+/// The per-file outcome of an import, for the row the UI shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSummary {
+    /// The row in `sources`; `None` when the file added nothing because the
+    /// session already holds the same tool run from a richer file.
+    pub id: Option<i64>,
+    /// `Format::id()`.
+    pub format: String,
+    pub format_label: String,
+    /// `capture`, `scan`, `table` or `inventory`.
+    pub kind: String,
+    pub tool: String,
+    /// Devices the file described and that are now in the session. Zero for
+    /// a capture, whose frame counts speak for it.
+    pub devices: usize,
+    /// How many of those the session did not know before.
+    pub new_devices: usize,
+    /// Open ports recorded.
+    pub services: usize,
+    /// Records that describe no device, by reason. `devices` plus these is
+    /// every record in the file.
+    pub skipped: SkippedRecords,
+    /// The file already in the session that covers the same tool run, when
+    /// this one was left out as a duplicate.
+    pub duplicate_of: Option<String>,
+    /// A poorer file of the same tool run that this one took the place of.
+    pub replaced: Option<String>,
+    /// Things worth telling the user about this file, in plain words.
+    pub notes: Vec<String>,
+}
+
+/// One source stitched into the session.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceInfo {
+    pub id: i64,
+    pub kind: String,
+    pub format: String,
+    pub format_label: String,
+    pub tool: String,
+    pub tool_version: Option<String>,
+    /// File name, or the interface of a live run.
+    pub label: String,
+    /// The tool's command line, when the file records it.
+    pub args: Option<String>,
+    pub started: Option<f64>,
+    pub finished: Option<f64>,
+    /// Where the file says the scan or table was taken from.
+    pub vantage_address: Option<String>,
+    /// The device that is, inferred from the file or picked by the user.
+    pub vantage_host_id: Option<i64>,
+    pub devices: i64,
+    pub services: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Host {
     pub id: i64,
@@ -120,6 +186,14 @@ pub struct Host {
     pub is_external: bool,
     pub first_seen: f64,
     pub last_seen: f64,
+    /// Comma-joined named services a scan found listening (`modbus,http`).
+    /// Listening is not talking: these never appear as conversations.
+    pub services: String,
+    /// Whether a capture or a live run has seen the device in traffic.
+    /// `false` means it is known from scans, tables or inventories alone.
+    pub observed: bool,
+    /// Further addresses the device is known at, beyond `ip_address`.
+    pub addresses: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -167,8 +241,98 @@ pub struct Evidence {
     /// How far the value can be trusted to describe this device: a
     /// self-declared name is high, a guessed operating system is low.
     pub confidence: f64,
-    /// How many packets said so.
+    /// How many packets said so (or how many files, for a scan).
     pub count: i64,
+    /// The files or interfaces that said so.
+    pub sources: Vec<String>,
+}
+
+/// A port a scan found open on a device, merged across the files that
+/// reported it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceInfo {
+    pub port: u16,
+    /// `tcp`, `udp` or `sctp`.
+    pub transport: String,
+    /// The scanner's own name for the service.
+    pub name: Option<String>,
+    /// purdungeon's name for it, in the vocabulary conversations use.
+    pub app_protocol: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+    pub extra: Option<String>,
+    /// How sure the scanner was of the name, 0-1.
+    pub confidence: f64,
+    pub first_seen: f64,
+    pub last_seen: f64,
+    /// The tools that reported it (`nmap`, `nessus`).
+    pub tools: Vec<String>,
+    /// The files that reported it.
+    pub sources: Vec<String>,
+}
+
+/// One source's sighting of a device.
+#[derive(Debug, Clone, Serialize)]
+pub struct HostSighting {
+    pub source_id: i64,
+    pub label: String,
+    pub kind: String,
+    pub tool: String,
+    pub first_seen: f64,
+    pub last_seen: f64,
+}
+
+/// One hop on a traced route, as the device panel lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteHop {
+    pub ttl: i64,
+    /// `None` for a hop that did not answer.
+    pub host_id: Option<i64>,
+    /// The hop's address or name; empty for a hop that did not answer.
+    pub label: String,
+    pub rtt_ms: Option<f64>,
+}
+
+/// A link between two devices that sit next to each other on a traced
+/// route. Topology, not traffic: nothing here says the two ever talked.
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteLink {
+    /// The end nearer the scanner.
+    pub from_host_id: i64,
+    pub to_host_id: i64,
+    /// How many traced routes run over this link.
+    pub routes: i64,
+    /// Hops between the two that did not answer.
+    pub silent_hops: i64,
+    /// The files whose traces contain it.
+    pub sources: Vec<String>,
+}
+
+/// A choice the import could not make from the files alone. The default is
+/// already in force; answering applies another option.
+#[derive(Debug, Clone, Serialize)]
+pub struct Question {
+    pub id: i64,
+    /// Stable across re-analysis, so an answer sticks.
+    pub key: String,
+    /// `address-conflict`, `source-fit` or `scan-vantage`.
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub options: Vec<QuestionOption>,
+    /// The option in force when the user has not chosen.
+    pub default_option: String,
+    /// What the user chose, if anything.
+    pub answer: Option<String>,
+    pub host_ids: Vec<i64>,
+    pub source_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -179,8 +343,17 @@ pub struct HostDetail {
     pub total_bytes: i64,
     /// Distinct VLAN ids across the host's conversations, sorted.
     pub vlans: Vec<i64>,
-    /// Everything the capture said about this device, by kind then confidence.
+    /// Everything the sources said about this device, by kind then confidence.
     pub evidence: Vec<Evidence>,
+    /// Ports scans found open, by port.
+    pub services: Vec<ServiceInfo>,
+    /// Which sources saw the device, in the order they were added.
+    pub sightings: Vec<HostSighting>,
+    /// The route a scan traced to this device, nearest hop first; empty when
+    /// none was traced.
+    pub route: Vec<RouteHop>,
+    /// How many traced routes to other devices pass through this one.
+    pub routes_through: i64,
 }
 
 #[derive(Debug, Serialize)]

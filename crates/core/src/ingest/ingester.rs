@@ -23,7 +23,7 @@ use crate::ingest::identity::{self, DhcpFacts, L2Facts, UdpFacts};
 use crate::ingest::link::{self, LinkDecode, Macs};
 use crate::oui;
 use crate::protocols::{arp, ip_proto, modbus};
-use crate::store::queries;
+use crate::store::{queries, sources};
 use crate::types::{ImportResult, LinkLayerCounts, SkippedPackets};
 use crate::CoreError;
 
@@ -52,9 +52,10 @@ fn link_flags(names: &str) -> u8 {
     })
 }
 
-/// Directional flow identity: (src ip, dst ip, src port, dst port, IANA ip
-/// protocol number). Port-less protocols use 0/0.
-type FlowKey = (IpAddr, IpAddr, u16, u16, u8);
+/// Directional flow identity: (src host, dst host, src port, dst port, IANA
+/// ip protocol number). Port-less protocols use 0/0. Hosts rather than
+/// addresses, so a device known at two addresses has one set of flows.
+type FlowKey = (i64, i64, u16, u16, u8);
 
 /// Facts waiting for the host they belong to, each with when it was seen.
 type PendingFacts = Vec<(Fact, f64)>;
@@ -165,8 +166,13 @@ impl FlowAgg {
     }
 }
 
-#[derive(Default)]
 struct IngestState {
+    /// The capture file or live run these frames come from.
+    source_id: i64,
+    /// Rows in `hosts`, preloaded ones included.
+    host_total: usize,
+    /// Every address a host is known at, its further addresses included, so
+    /// two entries may share an id.
     hosts: HashMap<IpAddr, HostAgg>,
     /// Devices known only by MAC: seen in LLDP, CDP or DHCP but never in IP
     /// traffic the capture point could see.
@@ -201,11 +207,29 @@ struct IngestState {
 }
 
 impl IngestState {
-    fn new() -> Self {
+    fn new(source_id: i64) -> Self {
         Self {
+            source_id,
+            host_total: 0,
+            hosts: HashMap::new(),
+            mac_hosts: HashMap::new(),
+            mac_index: HashMap::new(),
+            frame_mac_index: HashMap::new(),
+            flows: HashMap::new(),
+            evidence: EvidenceSink::new(source_id),
+            dhcp_pending: HashMap::new(),
+            l2_pending: HashMap::new(),
+            frames_read: 0,
+            packet_count: 0,
+            decoded: LinkLayerCounts::default(),
+            skipped: SkippedPackets::default(),
+            unsupported_linktype: None,
             min_ts: f64::MAX,
             max_ts: f64::MIN,
-            ..Self::default()
+            new_hosts: 0,
+            new_flows: 0,
+            new_modbus_events: 0,
+            new_packets: 0,
         }
     }
 }
@@ -257,12 +281,18 @@ pub struct Ingester {
 }
 
 impl Ingester {
-    /// Start folding frames into `conn`. With `append`, the host and flow
-    /// caches are seeded from the rows already there so the same host or flow
-    /// resolves to its existing id instead of being inserted again. An empty
-    /// session seeds nothing, so `append` is right for a fresh one too.
-    pub fn begin(conn: &rusqlite::Connection, append: bool) -> Result<Self, CoreError> {
-        let mut state = IngestState::new();
+    /// Start folding frames into `conn` on behalf of `source_id`, the row in
+    /// `sources` for the capture file or live run they come from: every
+    /// sighting and fact is recorded against it. With `append`, the host and
+    /// flow caches are seeded from the rows already there so the same host or
+    /// flow resolves to its existing id instead of being inserted again. An
+    /// empty session seeds nothing, so `append` is right for a fresh one too.
+    pub fn begin(
+        conn: &rusqlite::Connection,
+        append: bool,
+        source_id: i64,
+    ) -> Result<Self, CoreError> {
+        let mut state = IngestState::new(source_id);
         if append {
             preload_caches(conn, &mut state)?;
         }
@@ -387,7 +417,7 @@ impl Ingester {
             packet_count: state.packet_count,
             decoded: state.decoded,
             skipped: state.skipped,
-            host_count: state.hosts.len() + state.mac_hosts.len(),
+            host_count: state.host_total,
             connection_count: state.flows.len(),
             time_range,
         }
@@ -425,11 +455,14 @@ fn preload_caches(conn: &rusqlite::Connection, state: &mut IngestState) -> Resul
             row.get::<_, String>(3)?,
         ))
     })?;
+    let mut stored_links: HashMap<i64, u8> = HashMap::new();
     for row in rows {
         let (id, ip, mac, links) = row?;
+        state.host_total += 1;
         let mut agg = HostAgg::new(id, f64::MAX, 0);
         agg.last_seen = f64::MIN;
         agg.link_stored = link_flags(&links);
+        stored_links.insert(id, agg.link_stored);
         if let Some(ip) = ip {
             let ip = parse_stored_ip(&ip)?;
             if let Some(mac) = parse_mac(&mac).filter(|_| !is_pseudo_host(ip)) {
@@ -445,37 +478,43 @@ fn preload_caches(conn: &rusqlite::Connection, state: &mut IngestState) -> Resul
         }
     }
 
+    // A device's further addresses resolve to the same row: traffic seen at
+    // any of them belongs to the one device.
+    let mut stmt = conn.prepare("SELECT address, host_id FROM host_addresses")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    for row in rows {
+        let (address, id) = row?;
+        let mut agg = HostAgg::new(id, f64::MAX, 0);
+        agg.last_seen = f64::MIN;
+        agg.link_stored = stored_links.get(&id).copied().unwrap_or(0);
+        state.hosts.entry(parse_stored_ip(&address)?).or_insert(agg);
+    }
+
     let mut stmt = conn.prepare(
-        "SELECT c.id, hs.ip_address, c.src_port, ds.ip_address, c.dst_port, c.protocol, c.app_protocol
-         FROM connections c
-         JOIN hosts hs ON hs.id = c.src_host_id
-         JOIN hosts ds ON ds.id = c.dst_host_id",
+        "SELECT id, src_host_id, src_port, dst_host_id, dst_port, protocol, app_protocol
+         FROM connections",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
+            row.get::<_, i64>(1)?,
             row.get::<_, u16>(2)?,
-            row.get::<_, String>(3)?,
+            row.get::<_, i64>(3)?,
             row.get::<_, u16>(4)?,
             row.get::<_, String>(5)?,
             row.get::<_, Option<String>>(6)?,
         ))
     })?;
     for row in rows {
-        let (id, src_ip, src_port, dst_ip, dst_port, protocol, app_protocol) = row?;
+        let (id, src_host, src_port, dst_host, dst_port, protocol, app_protocol) = row?;
         let ip_proto = ip_proto::number(&protocol).ok_or_else(|| {
             CoreError::Internal(format!(
                 "stored protocol {protocol:?} has no IP protocol number"
             ))
         })?;
-        let key = (
-            parse_stored_ip(&src_ip)?,
-            parse_stored_ip(&dst_ip)?,
-            src_port,
-            dst_port,
-            ip_proto,
-        );
+        let key = (src_host, dst_host, src_port, dst_port, ip_proto);
         state.flows.insert(
             key,
             FlowAgg {
@@ -504,9 +543,11 @@ fn flush_aggregates(conn: &rusqlite::Connection, state: &mut IngestState) -> Res
     )?;
     let mut link_stmt =
         conn.prepare_cached("UPDATE hosts SET link_protocols = ?1 WHERE id = ?2")?;
+    let source_id = state.source_id;
     for agg in state.hosts.values_mut().chain(state.mac_hosts.values_mut()) {
         if agg.first_seen <= agg.last_seen {
             host_stmt.execute(params![agg.first_seen, agg.last_seen, agg.id])?;
+            sources::sight(conn, agg.id, source_id, agg.first_seen, agg.last_seen)?;
         }
         let links = agg.link_seen | agg.link_stored;
         if links != agg.link_stored {
@@ -841,7 +882,7 @@ fn ingest_ip(
     )?;
 
     let protocol = ip_proto::name(ip.ip_proto);
-    let flow_key = (ip.src, ip.dst, src_port, dst_port, ip.ip_proto);
+    let flow_key = (src_host_id, dst_host_id, src_port, dst_port, ip.ip_proto);
     let conn_id = upsert_connection(
         conn,
         state,
@@ -1094,6 +1135,7 @@ fn upsert_host(
         mac_index,
         frame_mac_index,
         new_hosts,
+        host_total,
         ..
     } = state;
     let agg = if let Some(agg) = hosts.get_mut(&ip) {
@@ -1108,6 +1150,7 @@ fn upsert_host(
         let vendor = mac.and_then(|m| oui::lookup_vendor(m));
         let id = queries::insert_host(conn, &mac_str, Some(&ip_str), vendor, timestamp)?;
         *new_hosts += 1;
+        *host_total += 1;
         hosts.entry(ip).or_insert(HostAgg::new(id, timestamp, link))
     };
     // A pseudo-host's MAC is a group address or a client's before it has an
@@ -1158,6 +1201,7 @@ fn upsert_mac_host(
         timestamp,
     )?;
     state.new_hosts += 1;
+    state.host_total += 1;
     state
         .mac_hosts
         .insert(mac, HostAgg::new(id, timestamp, link));
@@ -1216,7 +1260,8 @@ mod tests {
             .unwrap();
         let len = frame.len() as u32;
 
-        let mut ingester = Ingester::begin(&conn, false).unwrap();
+        let source = sources::insert_capture(&conn, "test.pcap", None, "pcap").unwrap();
+        let mut ingester = Ingester::begin(&conn, false, source).unwrap();
         ingester
             .push_frame(&conn, Linktype::ETHERNET, &frame, len, 1.0)
             .unwrap();

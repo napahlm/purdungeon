@@ -89,13 +89,31 @@ pub struct HostProfile {
     pub flow_count: i64,
     /// Capabilities the device announced over LLDP or CDP (`bridge`, `router`, …).
     pub capabilities: Vec<String>,
-    /// Operating system guessed from DHCP, if any.
-    pub os: Option<String>,
+    /// The best-evidenced operating system, with what named it (`dhcp`,
+    /// `nmap`, ...).
+    pub os: Option<(String, String)>,
     /// Self-descriptions - SNMP sysDescr, LLDP system description, CDP
     /// platform and software - each with the protocol that carried it.
     pub descriptions: Vec<(String, String)>,
     /// Vendor named by evidence (SNMP sysObjectID), with its source.
     pub evidence_vendor: Option<(String, String)>,
+    /// Services a scan found listening, by purdungeon's protocol name, each
+    /// with the tool that found it. Listening is weaker than serving: nobody
+    /// was seen talking to it.
+    pub listening: Vec<(String, String)>,
+    /// What a scanner or an inventory calls the kind of machine, each with
+    /// its source.
+    pub device_types: Vec<(String, String)>,
+    /// A role an inventory states outright, as written.
+    pub stated_role: Option<String>,
+    /// A Purdue level an inventory states outright.
+    pub stated_level: Option<i64>,
+    /// Traced routes to other devices that pass through this one.
+    pub routes_through: i64,
+    /// Whether a capture or live run has seen the device in traffic.
+    pub observed: bool,
+    /// The tools that described it without watching traffic.
+    pub described_by: Vec<String>,
 }
 
 fn matches_vendor(vendor: Option<&str>, list: &[&str]) -> bool {
@@ -160,6 +178,19 @@ pub fn collect_host_protocols(conn: &Connection) -> Result<(), CoreError> {
     for (host_id, protocols) in rows {
         update.execute(params![protocols, host_id])?;
     }
+    Ok(())
+}
+
+/// Store the comma-joined set of named services scans found on each host.
+/// Rewritten whole, so a host whose scan was removed loses them again.
+pub fn collect_host_services(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "UPDATE hosts SET services = COALESCE((
+            SELECT GROUP_CONCAT(name) FROM (
+                SELECT DISTINCT app_protocol AS name FROM services
+                WHERE host_id = hosts.id AND app_protocol IS NOT NULL
+                ORDER BY app_protocol)), '')",
+    )?;
     Ok(())
 }
 
@@ -240,8 +271,62 @@ pub fn build_profiles(conn: &Connection) -> Result<HashMap<i64, HostProfile>, Co
     }
 
     load_flow_counts(conn, &mut profiles)?;
+    load_scan_knowledge(conn, &mut profiles)?;
 
     Ok(profiles)
+}
+
+/// What scans and tables add to a profile: listening services, how many
+/// traced routes pass through the device, and who has seen it.
+fn load_scan_knowledge(
+    conn: &Connection,
+    profiles: &mut HashMap<i64, HostProfile>,
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT v.host_id, v.app_protocol, s.tool
+         FROM services v JOIN sources s ON s.id = v.source_id
+         WHERE v.app_protocol IS NOT NULL
+         ORDER BY v.host_id, v.app_protocol, s.tool",
+    )?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, protocol, tool) in rows {
+        let listening = &mut profiles.entry(id).or_default().listening;
+        if !listening.iter().any(|(known, _)| *known == protocol) {
+            listening.push((protocol, tool));
+        }
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT hop_host_id, COUNT(DISTINCT target_host_id) FROM route_hops
+         WHERE hop_host_id IS NOT NULL AND hop_host_id != target_host_id
+         GROUP BY hop_host_id",
+    )?;
+    let rows: Vec<(i64, i64)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, routes) in rows {
+        profiles.entry(id).or_default().routes_through = routes;
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT hs.host_id, s.kind, s.tool
+         FROM host_sources hs JOIN sources s ON s.id = hs.source_id
+         ORDER BY hs.host_id, s.id",
+    )?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, kind, tool) in rows {
+        let p = profiles.entry(id).or_default();
+        if kind == "capture" || kind == "live" {
+            p.observed = true;
+        } else if !p.described_by.contains(&tool) {
+            p.described_by.push(tool);
+        }
+    }
+    Ok(())
 }
 
 /// Which side of each named flow is the server: the side on the known port.
@@ -297,7 +382,8 @@ fn load_evidence(
 ) -> Result<(), CoreError> {
     let mut stmt = conn.prepare(
         "SELECT host_id, kind, value, source_protocol FROM evidence
-         WHERE kind IN ('capabilities', 'os', 'description', 'model', 'vendor')
+         WHERE kind IN ('capabilities', 'os', 'description', 'model', 'vendor',
+                        'device-type', 'role', 'purdue-level')
          ORDER BY host_id, confidence DESC, count DESC",
     )?;
     let rows: Vec<(i64, String, String, String)> = stmt
@@ -309,8 +395,18 @@ fn load_evidence(
         let p = profiles.entry(id).or_default();
         match kind.as_str() {
             "capabilities" => p.capabilities.extend(value.split(", ").map(str::to_string)),
-            "os" if p.os.is_none() => p.os = Some(value),
-            "description" | "model" => p.descriptions.push((source, value)),
+            "os" if p.os.is_none() => p.os = Some((value, source)),
+            // The same text from two files is one description.
+            "description" | "model" => {
+                if !p.descriptions.iter().any(|(_, known)| *known == value) {
+                    p.descriptions.push((source, value));
+                }
+            }
+            "device-type" => p.device_types.push((value, source)),
+            "role" if p.stated_role.is_none() => p.stated_role = Some(value),
+            "purdue-level" if p.stated_level.is_none() => {
+                p.stated_level = value.trim().parse().ok().filter(|l| (0..=5).contains(l));
+            }
             "vendor" if p.evidence_vendor.is_none() => {
                 p.evidence_vendor = Some((source, value));
             }
@@ -349,7 +445,21 @@ struct Inference {
     evidence: String,
 }
 
+/// The role and level for a host. An inventory that states the Purdue level
+/// outright settles the level whatever the role came from: where a device
+/// sits is the owner's to say.
 fn infer(profile: &HostProfile) -> Inference {
+    let mut inference = infer_role(profile);
+    if let Some(level) = profile.stated_level {
+        if !matches!(inference.role, "broadcast" | "external") && inference.level != Some(level) {
+            inference.level = Some(level);
+            let _ = write!(inference.evidence, "; level {level} per the inventory");
+        }
+    }
+    inference
+}
+
+fn infer_role(profile: &HostProfile) -> Inference {
     let vendor = profile.vendor.as_deref();
     let ot_vendor = matches_vendor(vendor, OT_DEVICE_VENDORS);
     let net_vendor = matches_vendor(vendor, NETWORK_VENDORS);
@@ -478,6 +588,9 @@ fn infer_from_address(profile: &HostProfile) -> Option<Inference> {
 }
 
 /// Classification for hosts that show no control-protocol traffic at all.
+/// In order of trust: what the owner's inventory says, what the device says
+/// about itself, what a scan found, and only then vendor and IT-protocol
+/// guesses.
 fn infer_without_control_traffic(
     profile: &HostProfile,
     vendor: Option<&str>,
@@ -485,7 +598,13 @@ fn infer_without_control_traffic(
     net_vendor: bool,
     it_served: bool,
 ) -> Inference {
+    if let Some(inference) = infer_from_inventory(profile) {
+        return inference;
+    }
     if let Some(inference) = infer_from_evidence(profile) {
+        return inference;
+    }
+    if let Some(inference) = infer_from_scan(profile, vendor, ot_vendor) {
         return inference;
     }
     if net_vendor {
@@ -499,27 +618,41 @@ fn infer_without_control_traffic(
             ),
         };
     }
-    let db_served = ["mssql", "oracle", "mysql", "postgres"]
+    if let Some(inference) = infer_it_role(profile, vendor, ot_vendor, it_served) {
+        return inference;
+    }
+    infer_from_vendor_alone(profile, vendor, ot_vendor)
+}
+
+/// Roles for hosts that serve, listen on or use only IT protocols.
+fn infer_it_role(
+    profile: &HostProfile,
+    vendor: Option<&str>,
+    ot_vendor: bool,
+    it_served: bool,
+) -> Option<Inference> {
+    const DATABASES: [&str; 4] = ["mssql", "oracle", "mysql", "postgres"];
+    if DATABASES
         .iter()
-        .any(|p| profile.protocols_served.contains(*p));
-    if db_served {
-        return Inference {
+        .any(|p| profile.protocols_served.contains(*p))
+    {
+        return Some(Inference {
             role: "historian",
             confidence: 0.5,
             level: Some(3),
             evidence: "serves a database on an OT segment".into(),
-        };
+        });
     }
     if profile.protocols_served.contains("dns") || profile.protocols_served.contains("dhcp") {
-        return Inference {
+        return Some(Inference {
             role: "network-gear",
             confidence: 0.45,
             level: Some(3),
             evidence: "provides network services (dns/dhcp)".into(),
-        };
+        });
     }
     if let Some(inference) = infer_windows(profile) {
-        return inference;
+        return Some(inference);
     }
     if it_served {
         let served: Vec<&str> = profile
@@ -527,32 +660,101 @@ fn infer_without_control_traffic(
             .iter()
             .map(String::as_str)
             .collect();
-        return Inference {
+        return Some(Inference {
             role: "server",
             confidence: 0.4,
             level: Some(4),
             evidence: format!("serves {}", served.join(", ")),
-        };
+        });
     }
-    if !profile.protocols_used.is_empty() {
-        if ot_vendor {
-            return Inference {
-                role: "field-device",
-                confidence: 0.4,
-                level: Some(1),
-                evidence: format!(
-                    "{} hardware, only initiates traffic",
-                    vendor.unwrap_or_default()
-                ),
-            };
+    if let Some(inference) = infer_from_listening(profile, vendor, ot_vendor, &DATABASES) {
+        return Some(inference);
+    }
+    if profile.protocols_used.is_empty() {
+        return None;
+    }
+    if ot_vendor {
+        return Some(Inference {
+            role: "field-device",
+            confidence: 0.4,
+            level: Some(1),
+            evidence: format!(
+                "{} hardware, only initiates traffic",
+                vendor.unwrap_or_default()
+            ),
+        });
+    }
+    Some(Inference {
+        role: "workstation",
+        confidence: 0.35,
+        level: Some(4),
+        evidence: "only initiates IT-protocol traffic".into(),
+    })
+}
+
+/// `modbus, http (nmap)`: what a device listens on and who found it.
+fn listening_list(profile: &HostProfile, keep: impl Fn(&str) -> bool) -> Option<String> {
+    let names: Vec<&str> = profile
+        .listening
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| keep(name))
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let mut tools: Vec<&str> = Vec::new();
+    for (name, tool) in &profile.listening {
+        if keep(name) && !tools.contains(&tool.as_str()) {
+            tools.push(tool);
         }
-        return Inference {
-            role: "workstation",
-            confidence: 0.35,
-            level: Some(4),
-            evidence: "only initiates IT-protocol traffic".into(),
-        };
     }
+    Some(format!("{} ({})", names.join(", "), tools.join(", ")))
+}
+
+/// IT services a scan found open, when no traffic says more. A scan proves
+/// the port answers, not that it is used, so these rank below the same role
+/// seen in traffic.
+fn infer_from_listening(
+    profile: &HostProfile,
+    vendor: Option<&str>,
+    ot_vendor: bool,
+    databases: &[&str],
+) -> Option<Inference> {
+    if let Some(list) = listening_list(profile, |name| databases.contains(&name)) {
+        return Some(Inference {
+            role: "historian",
+            confidence: 0.4,
+            level: Some(3),
+            evidence: format!("listens on {list}; no database traffic seen"),
+        });
+    }
+    let list = listening_list(profile, |name| !ports::is_ot_protocol(name))?;
+    if ot_vendor {
+        return Some(Inference {
+            role: "field-device",
+            confidence: 0.4,
+            level: Some(1),
+            evidence: format!(
+                "{} hardware listening on {list}",
+                vendor.unwrap_or_default()
+            ),
+        });
+    }
+    Some(Inference {
+        role: "server",
+        confidence: 0.35,
+        level: Some(4),
+        evidence: format!("listens on {list}"),
+    })
+}
+
+/// What is left when nothing but the hardware vendor is known.
+fn infer_from_vendor_alone(
+    profile: &HostProfile,
+    vendor: Option<&str>,
+    ot_vendor: bool,
+) -> Inference {
     // Seen only in link-layer announcements (ARP) with no IP conversation at
     // all: say so, because "not enough traffic" would suggest the capture
     // simply missed it.
@@ -582,10 +784,171 @@ fn infer_without_control_traffic(
         level: None,
         evidence: if link_only {
             format!("seen only in {}; no IP traffic", link_list())
+        } else if !profile.observed && !profile.described_by.is_empty() {
+            format!(
+                "known from {} only; nothing it reports settles a role",
+                profile.described_by.join(", ")
+            )
         } else {
             "not enough traffic to classify".into()
         },
     }
+}
+
+/// What an inventory calls a device, as a role. Order matters: an
+/// "engineering workstation" is not a workstation, a "SCADA server" not a
+/// server.
+const STATED_ROLES: &[(&[&str], &str, i64)] = &[
+    (&["engineering", "ews", "programming"], "engineering-workstation", 3),
+    (&["hmi", "operator panel", "operator station", "panel"], "hmi", 2),
+    (&["scada", "master station", "mtu"], "scada", 2),
+    (&["historian", "database"], "historian", 3),
+    (&["plc", "controller", "rtu", "pac"], "plc", 1),
+    (
+        &["switch", "router", "firewall", "gateway", "access point", "network"],
+        "network-gear",
+        3,
+    ),
+    (
+        &[
+            "remote i/o", "remote io", "i/o", "drive", "vfd", "sensor", "actuator",
+            "field device", "ied", "relay", "meter", "instrument",
+        ],
+        "field-device",
+        1,
+    ),
+    (&["server"], "server", 4),
+    (&["workstation", "desktop", "laptop", "client", "pc"], "workstation", 4),
+];
+
+/// The role a free-text description names, matching whole words so that
+/// "pc" does not fire inside another word.
+fn role_named(text: &str) -> Option<(&'static str, i64)> {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '/'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |keyword: &str| {
+        if keyword.contains(' ') {
+            lower.contains(keyword)
+        } else {
+            words.contains(&keyword)
+        }
+    };
+    STATED_ROLES
+        .iter()
+        .find(|(keywords, _, _)| keywords.iter().any(|k| has(k)))
+        .map(|(_, role, level)| (*role, *level))
+}
+
+/// What the owner's inventory says the device is: a role column, or failing
+/// that its device-type column.
+fn infer_from_inventory(profile: &HostProfile) -> Option<Inference> {
+    let stated = profile.stated_role.as_deref().into_iter().chain(
+        profile
+            .device_types
+            .iter()
+            .filter(|(_, source)| source.starts_with("inventory"))
+            .map(|(value, _)| value.as_str()),
+    );
+    for text in stated {
+        if let Some((role, level)) = role_named(text) {
+            return Some(Inference {
+                role,
+                confidence: 0.8,
+                level: Some(level),
+                evidence: format!("listed as \"{text}\" in the inventory"),
+            });
+        }
+    }
+    None
+}
+
+/// Device types scanners report that mean "forwards traffic".
+const FORWARDING_TYPES: &[&str] = &[
+    "router",
+    "switch",
+    "firewall",
+    "bridge",
+    "wap",
+    "access point",
+    "load balancer",
+    "hub",
+];
+
+/// What scans found, when nothing the device said settles it: the kind of
+/// machine a fingerprint names, its place on traced routes, and control
+/// protocols it listens on.
+fn infer_from_scan(
+    profile: &HostProfile,
+    vendor: Option<&str>,
+    ot_vendor: bool,
+) -> Option<Inference> {
+    for (device_type, source) in &profile.device_types {
+        let lower = device_type.to_lowercase();
+        let tool = source.split(':').next().unwrap_or(source);
+        let named = |role, confidence, level| {
+            Some(Inference {
+                role,
+                confidence,
+                level: Some(level),
+                evidence: format!("{tool} identifies it as \"{device_type}\""),
+            })
+        };
+        if contains_any(&lower, FORWARDING_TYPES) {
+            return named("network-gear", 0.7, 3);
+        }
+        if lower.contains("programmable logic controller") || lower == "plc" {
+            return named("plc", 0.75, 1);
+        }
+        if lower.contains("human-machine interface") || lower == "hmi" {
+            return named("hmi", 0.7, 2);
+        }
+    }
+    if profile.routes_through > 0 {
+        return Some(Inference {
+            role: "network-gear",
+            confidence: 0.75,
+            level: Some(3),
+            evidence: format!(
+                "a hop on the traced route to {} other device{}",
+                profile.routes_through,
+                if profile.routes_through == 1 { "" } else { "s" }
+            ),
+        });
+    }
+    if let Some(list) = listening_list(profile, ports::is_ot_protocol) {
+        let mut evidence = format!("listens on {list}; not seen answering requests");
+        let confidence = if ot_vendor {
+            let _ = write!(evidence, "; {} hardware", vendor.unwrap_or_default());
+            0.7
+        } else {
+            0.5
+        };
+        return Some(Inference {
+            role: "plc",
+            confidence,
+            level: Some(1),
+            evidence,
+        });
+    }
+    let embedded = profile.device_types.iter().any(|(t, _)| {
+        let lower = t.to_lowercase();
+        lower == "embedded" || lower == "specialized"
+    });
+    if embedded && ot_vendor {
+        return Some(Inference {
+            role: "field-device",
+            confidence: 0.45,
+            level: Some(1),
+            evidence: format!(
+                "{} hardware fingerprinted as an embedded device",
+                vendor.unwrap_or_default()
+            ),
+        });
+    }
+    None
 }
 
 /// Self-descriptions that name a switch or router operating system.
@@ -716,34 +1079,49 @@ fn infer_from_evidence(profile: &HostProfile) -> Option<Inference> {
 }
 
 /// A Windows box is a workstation unless it serves something a workstation
-/// would not; SMB, `NetBIOS`, RPC and RDP are on by default.
+/// would not; SMB, `NetBIOS`, RPC and RDP are on by default. Services a scan
+/// found listening count as served here: on Windows an open port is a
+/// running service.
 fn infer_windows(profile: &HostProfile) -> Option<Inference> {
-    let os = profile.os.as_deref()?;
-    if !os.starts_with("Windows") {
+    let (os, source) = profile.os.as_ref()?;
+    if !os.contains("Windows") {
         return None;
     }
-    let serves_more = profile
+    let tool = source.split(':').next().unwrap_or(source);
+    let source_name = if tool.len() <= 5 && !matches!(tool, "nmap") {
+        tool.to_uppercase()
+    } else {
+        tool.to_string()
+    };
+    let mut served: Vec<&str> = profile
         .protocols_served
         .iter()
-        .any(|p| !matches!(p.as_str(), "smb" | "netbios" | "msrpc" | "rdp"));
-    if serves_more {
-        let served: Vec<&str> = profile
-            .protocols_served
-            .iter()
-            .map(String::as_str)
-            .collect();
+        .map(String::as_str)
+        .chain(profile.listening.iter().map(|(name, _)| name.as_str()))
+        .collect();
+    served.sort_unstable();
+    served.dedup();
+    let serves_more = served
+        .iter()
+        .any(|p| !matches!(*p, "smb" | "netbios" | "msrpc" | "rdp"));
+    if serves_more || os.contains("Server") {
+        let what = if served.is_empty() {
+            String::new()
+        } else {
+            format!(" serving {}", served.join(", "))
+        };
         return Some(Inference {
             role: "server",
             confidence: 0.5,
             level: Some(4),
-            evidence: format!("{os} host serving {}", served.join(", ")),
+            evidence: format!("{os} host{what}"),
         });
     }
     Some(Inference {
         role: "workstation",
         confidence: 0.55,
         level: Some(4),
-        evidence: format!("{os} host (DHCP)"),
+        evidence: format!("{os} host ({source_name})"),
     })
 }
 

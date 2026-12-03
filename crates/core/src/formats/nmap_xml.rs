@@ -232,33 +232,12 @@ fn finish_host(state: &mut State) {
     }
     let address = draft.device.addresses[0];
     match state.index.get(&address) {
-        Some(&index) => merge_into(&mut state.survey.devices[index], draft.device),
+        Some(&index) => state.survey.devices[index].absorb(draft.device),
         None => {
             state.index.insert(address, state.survey.devices.len());
             state.survey.devices.push(draft.device);
         }
     }
-}
-
-/// Fold a later record for the same address into the first.
-fn merge_into(known: &mut Device, more: Device) {
-    for mac in more.macs {
-        known.add_mac(mac);
-    }
-    for claim in more.claims {
-        known.claim(claim);
-    }
-    for service in more.services {
-        known.add_service(service);
-    }
-    if known.route.is_empty() {
-        known.route = more.route;
-    }
-    known.seen = match (known.seen, more.seen) {
-        (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
-        (seen, None) | (None, seen) => seen,
-    };
-    known.is_vantage |= more.is_vantage;
 }
 
 fn on_start(state: &mut State, name: &str, start: &BytesStart<'_>) {

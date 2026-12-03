@@ -57,6 +57,86 @@ pub fn protocol_for_port(port: u16) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// What scanners call the services purdungeon has its own names for. nmap's
+/// come from `nmap-services` and its probes, Nessus's from `svc_name`.
+const SCANNER_NAMES: &[(&str, &str)] = &[
+    ("iso-tsap", "s7comm"),
+    ("s7comm", "s7comm"),
+    ("mbap", "modbus"),
+    ("modbus", "modbus"),
+    ("ethernetip-1", "enip"),
+    ("ethernet-ip", "enip"),
+    ("enip", "enip"),
+    ("opcua", "opcua"),
+    ("opcua-tcp", "opcua"),
+    ("bacnet", "bacnet"),
+    ("dnp", "dnp3"),
+    ("dnp3", "dnp3"),
+    ("iec-104", "iec104"),
+    ("iec104", "iec104"),
+    ("niagara-fox", "fox"),
+    ("fox", "fox"),
+    ("omron-fins", "fins"),
+    ("fins", "fins"),
+    ("http", "http"),
+    ("www", "http"),
+    ("http-alt", "http"),
+    ("http-proxy", "http"),
+    ("https", "https"),
+    ("ssl/http", "https"),
+    ("https-alt", "https"),
+    ("ssh", "ssh"),
+    ("telnet", "telnet"),
+    ("ftp", "ftp"),
+    ("tftp", "tftp"),
+    ("smtp", "smtp"),
+    ("domain", "dns"),
+    ("dns", "dns"),
+    ("ntp", "ntp"),
+    ("snmp", "snmp"),
+    ("ldap", "ldap"),
+    ("kerberos-sec", "kerberos"),
+    ("kerberos", "kerberos"),
+    ("msrpc", "msrpc"),
+    ("epmap", "msrpc"),
+    ("netbios-ssn", "netbios"),
+    ("netbios-ns", "netbios"),
+    ("smb", "smb"),
+    ("cifs", "smb"),
+    ("microsoft-ds", "smb"),
+    ("ms-wbt-server", "rdp"),
+    ("msrdp", "rdp"),
+    ("rdp", "rdp"),
+    ("vnc", "vnc"),
+    ("ms-sql-s", "mssql"),
+    ("mssql", "mssql"),
+    ("oracle-tns", "oracle"),
+    ("oracle", "oracle"),
+    ("mysql", "mysql"),
+    ("postgresql", "postgres"),
+    ("postgres", "postgres"),
+];
+
+/// purdungeon's name for a service a scan found, in the vocabulary
+/// conversations use. A scanner that talked to the service knows best (a
+/// web server on an odd port is still `http`); otherwise the port decides,
+/// and the scanner's table lookup is the last resort.
+#[must_use]
+pub fn protocol_for_service(port: u16, name: Option<&str>, confidence: f64) -> Option<&'static str> {
+    let by_name = name.and_then(|name| {
+        let lower = name.to_ascii_lowercase();
+        SCANNER_NAMES
+            .iter()
+            .find(|(theirs, _)| *theirs == lower)
+            .map(|(_, ours)| *ours)
+    });
+    if confidence >= 0.5 {
+        by_name.or_else(|| protocol_for_port(port))
+    } else {
+        protocol_for_port(port).or(by_name)
+    }
+}
+
 /// Ports that indicate an OT/ICS protocol server.
 #[must_use]
 pub fn is_ot_protocol(name: &str) -> bool {
