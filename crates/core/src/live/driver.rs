@@ -76,16 +76,26 @@ fn is_pseudo_interface(name: &str) -> bool {
     })
 }
 
+/// How libpcap words a lack of capture rights, across platforms and
+/// versions. The pcap crate drops libpcap's status code, so the text is all
+/// there is to go by.
+const PERMISSION_WORDINGS: [&str; 6] = [
+    "permission denied",
+    "operation not permitted",
+    "cannot open bpf device",
+    "you don't have permission",
+    // Linux, libpcap 1.10.5 and later.
+    "cap_net_raw",
+    // Npcap installed for administrators only.
+    "access is denied",
+];
+
 /// Interfaces a user cannot usefully capture on are not errors; the errors a
 /// user can act on are told apart by what libpcap said.
 fn map_error(error: &pcap::Error) -> CaptureError {
     let text = error.to_string();
     let lower = text.to_lowercase();
-    if lower.contains("permission denied")
-        || lower.contains("operation not permitted")
-        || lower.contains("cannot open bpf device")
-        || lower.contains("you don't have permission")
-    {
+    if PERMISSION_WORDINGS.iter().any(|w| lower.contains(w)) {
         return CaptureError::PermissionDenied { device: text };
     }
     if lower.contains("no such device") || lower.contains("doesn't exist") {
@@ -498,5 +508,45 @@ impl Worker {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapped(text: &str) -> CaptureError {
+        map_error(&pcap::Error::PcapError(text.into()))
+    }
+
+    #[test]
+    fn a_lack_of_capture_rights_is_recognised_in_every_wording() {
+        for text in [
+            // Linux before libpcap 1.10.5, and after.
+            "socket: Operation not permitted",
+            "Attempt to create packet socket failed - CAP_NET_RAW may be required",
+            // macOS without ChmodBPF.
+            "(cannot open BPF device) /dev/bpf0: Permission denied",
+            "You don't have permission to capture on that device",
+            // Npcap restricted to administrators.
+            "Error opening adapter: Access is denied.  (5)",
+        ] {
+            assert!(
+                matches!(mapped(text), CaptureError::PermissionDenied { .. }),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_failures_keep_their_own_codes() {
+        assert!(matches!(
+            mapped("eth9: No such device exists (SIOCGIFHWADDR: No such device)"),
+            CaptureError::NoSuchDevice(_)
+        ));
+        assert!(matches!(
+            mapped("syntax error in filter expression"),
+            CaptureError::Pcap(_)
+        ));
     }
 }
