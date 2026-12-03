@@ -18,11 +18,19 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Nothing links libpcap; the driver tests load it at run time.
+      - run: sudo apt-get update && (sudo apt-get install -y libpcap0.8t64 || sudo apt-get install -y libpcap0.8)
       - run: cargo fmt --all --check
-      - run: cargo clippy -p purdungeon-core -p xtask --all-targets -- -D warnings
+      - run: cargo clippy -p purdungeon-core -p xtask --all-targets --all-features -- -D warnings
       # Golden snapshots are diffed here: a behaviour change that is not
       # reflected in tests/golden/*.json fails the build.
       - run: cargo test -p purdungeon-core
+      - run: cargo test -p purdungeon-core --features capture
+      # The live tests that open an interface need capture rights. Only the
+      # test process runs as root; the build stays the runner user's.
+      - run: cargo test -p purdungeon-core --features capture --test live -- --ignored
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
 
   licences:
     name: Licences (cargo-deny)
@@ -50,7 +58,8 @@ jobs:
   windows:
     # The client-laptop reality: the core must pass on Windows (this is also
     # where a line-ending conversion of a sample pcap would show up), and the
-    # Tauri shell must at least type-check there.
+    # app must build and start on a machine without Npcap, which the runner
+    # is: libpcap is only loaded once capture asks for it.
     name: Core + shell (Windows)
     runs-on: windows-latest
     steps:
@@ -63,7 +72,30 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: cargo test -p purdungeon-core
+      # Every way into capture must report the missing driver.
+      - run: cargo test -p purdungeon-core --features capture
+        env:
+          PURDUNGEON_EXPECT_NO_NPCAP: "1"
       # tauri::generate_context! embeds ../dist at compile time.
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:vite
-      - run: cargo check -p purdungeon
+      - run: cargo build -p purdungeon
+      - name: The app starts without Npcap
+        shell: pwsh
+        run: |
+          $exe = "target\debug\purdungeon.exe"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object FullName -like '*\Hostx64\x64\*' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents $exe | Out-String
+          Write-Output $deps
+          # Npcap is loaded at run time, never imported. vertdll.dll is the
+          # VBS-enclave runtime: an import from it (an old windows-sys import
+          # library can route WaitOnAddress there) crashes the first thread
+          # that waits on a lock.
+          if ($deps -match 'wpcap\.dll') { throw 'wpcap.dll is imported' }
+          if ($deps -match 'vertdll\.dll') { throw 'vertdll.dll is imported' }
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($app.HasExited) { throw "purdungeon exited during startup with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id
