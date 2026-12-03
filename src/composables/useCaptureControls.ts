@@ -41,7 +41,15 @@ export function captureAdvice(failure: CaptureFailure): string {
         'sudo setcap cap_net_raw,cap_net_admin=eip <path to purdungeon>, or run it as root.'
       )
     case 'driver-missing':
-      return 'Install Npcap from npcap.com, then restart purdungeon.'
+      // libpcap is loaded when capture starts, so no restart is needed.
+      if (isWindows) return 'Install Npcap from npcap.com, then start the capture again.'
+      if (isMac) {
+        return 'purdungeon could not load libpcap, which ships with macOS. Please report this.'
+      }
+      return (
+        'Install libpcap (on Debian and Ubuntu: sudo apt install libpcap0.8), ' +
+        'then start the capture again.'
+      )
     case 'bad-filter':
       return 'The capture filter is not valid BPF. libpcap said: ' + failure.message
     case 'no-such-device':

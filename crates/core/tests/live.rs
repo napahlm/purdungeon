@@ -490,3 +490,81 @@ fn stop_is_prompt_on_a_silent_interface() {
     drop(handle);
     assert!(!spool.exists(), "dropping a capture removes its spool");
 }
+
+/// A real packet through the whole path: libpcap loaded at run time, the
+/// nonblocking read and its wait, the header layout (timestamp and wire
+/// length), the spool and the session. One UDP datagram over loopback,
+/// filtered by its port so nothing else lands. Needs capture rights, like
+/// the test above.
+#[cfg(feature = "capture")]
+#[test]
+#[ignore = "needs capture rights"]
+fn loopback_datagram_arrives_whole_and_on_time() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use purdungeon_core::live::{list_interfaces, start, CaptureOptions, CaptureState};
+
+    let loopback = list_interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.is_loopback)
+        .expect("a loopback interface")
+        .name;
+    let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = receiver.local_addr().unwrap().port();
+    let session = Session::empty().unwrap();
+    let spool = std::env::temp_dir().join(format!("purdungeon-loop-{}.pcap", std::process::id()));
+    let frames = Arc::new(AtomicU64::new(0));
+    let seen = Arc::clone(&frames);
+    let mut handle = start(
+        &CaptureOptions {
+            interface: loopback,
+            filter: Some(format!("udp dst port {port}")),
+            promiscuous: false,
+        },
+        session.live_writer(LIVE_GRACE_SECS).unwrap(),
+        spool.clone(),
+        Box::new(move |status| seen.store(status.counts.frames_read as u64, Ordering::SeqCst)),
+    )
+    .unwrap();
+
+    let payload = b"purdungeon loopback probe";
+    let sent_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sender.send_to(payload, ("127.0.0.1", port)).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frames.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = handle.stop().unwrap();
+    assert_eq!(status.state, CaptureState::Stopped);
+    assert_eq!(status.counts.frames_read, 1, "{status:?}");
+
+    let page = handle.packets(0, 10, None);
+    assert_eq!(page.rows.len(), 1, "{page:?}");
+    let row = &page.rows[0];
+    assert!(
+        (row.timestamp - sent_at).abs() < 5.0,
+        "stamped {} for a datagram sent at {sent_at}",
+        row.timestamp
+    );
+    // IPv4 (20) + UDP (8) + payload, behind whatever link header loopback has.
+    assert!(
+        row.length as usize >= 28 + payload.len(),
+        "wire length {}",
+        row.length
+    );
+    let detail = handle.packet_detail(row.no).unwrap();
+    assert!(
+        format!("{detail:?}").contains(&port.to_string()),
+        "{detail:?}"
+    );
+
+    drop(handle);
+    assert!(!spool.exists());
+}

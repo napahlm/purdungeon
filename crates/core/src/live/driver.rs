@@ -13,10 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pcap::{Active, Capture, Device};
-
 use crate::ingest::Linktype;
-use crate::live::npcap;
+use crate::live::libpcap::{self, Capture};
 use crate::live::ring::{PacketRing, DEFAULT_RING_CAPACITY};
 use crate::live::spool::{self, SpoolWriter};
 use crate::live::summary;
@@ -48,17 +46,15 @@ const MAX_PENDING_FRAMES: usize = 1_000_000;
 /// loopback last. Pseudo-interfaces that only confuse (macOS packet taps,
 /// Apple Wireless Direct Link, tunnels) are left out.
 pub fn list_interfaces() -> Result<Vec<InterfaceInfo>, CaptureError> {
-    npcap::ensure_loaded()?;
-    let mut devices: Vec<InterfaceInfo> = Device::list()
-        .map_err(|e| map_error(&e))?
+    let mut devices: Vec<InterfaceInfo> = libpcap::devices()?
         .into_iter()
         .filter(|d| !is_pseudo_interface(&d.name))
         .map(|d| InterfaceInfo {
             name: d.name,
-            description: d.desc,
-            addresses: d.addresses.iter().map(|a| a.addr.to_string()).collect(),
-            is_up: d.flags.is_up(),
-            is_loopback: d.flags.is_loopback(),
+            description: d.description,
+            addresses: d.addresses.iter().map(ToString::to_string).collect(),
+            is_up: d.is_up,
+            is_loopback: d.is_loopback,
         })
         .collect();
     devices.sort_by_key(|d| (d.is_loopback, !d.is_up, d.addresses.is_empty()));
@@ -76,100 +72,25 @@ fn is_pseudo_interface(name: &str) -> bool {
     })
 }
 
-/// How libpcap words a lack of capture rights, across platforms and
-/// versions. The pcap crate drops libpcap's status code, so the text is all
-/// there is to go by.
-const PERMISSION_WORDINGS: [&str; 6] = [
-    "permission denied",
-    "operation not permitted",
-    "cannot open bpf device",
-    "you don't have permission",
-    // Linux, libpcap 1.10.5 and later.
-    "cap_net_raw",
-    // Npcap installed for administrators only.
-    "access is denied",
-];
-
-/// Interfaces a user cannot usefully capture on are not errors; the errors a
-/// user can act on are told apart by what libpcap said.
-fn map_error(error: &pcap::Error) -> CaptureError {
-    let text = error.to_string();
-    let lower = text.to_lowercase();
-    if PERMISSION_WORDINGS.iter().any(|w| lower.contains(w)) {
-        return CaptureError::PermissionDenied { device: text };
-    }
-    if lower.contains("no such device") || lower.contains("doesn't exist") {
-        return CaptureError::NoSuchDevice(text);
-    }
-    if lower.contains("wpcap") || lower.contains("entrypoint") || lower.contains("npcap") {
-        return CaptureError::DriverMissing;
-    }
-    CaptureError::Pcap(text)
-}
-
-fn open(options: &CaptureOptions) -> Result<(Capture<Active>, bool), CaptureError> {
-    npcap::ensure_loaded()?;
-    let configure = |promisc: bool| {
-        Capture::from_device(options.interface.as_str())
-            .map_err(|e| map_error(&e))?
-            .promisc(promisc)
-            .immediate_mode(true)
-            .snaplen(SNAPLEN)
-            .buffer_size(BUFFER_SIZE)
-            .open()
-            .map_err(|e| map_error(&e))
-    };
-    let (mut capture, promiscuous) = match configure(options.promiscuous) {
-        Ok(capture) => (capture, options.promiscuous),
-        // Some interfaces (Wi-Fi, tunnels) refuse promiscuous mode; the
-        // user still wants their own traffic.
-        Err(CaptureError::Pcap(_)) if options.promiscuous => (configure(false)?, false),
-        Err(e) => return Err(e),
-    };
+/// Open the interface, install the filter, and make reads nonblocking:
+/// [`Capture::wait`] does the waiting, with a bound this process controls.
+fn open(options: &CaptureOptions) -> Result<(Capture, bool), CaptureError> {
+    let (mut capture, promiscuous) = Capture::open(&libpcap::OpenOptions {
+        interface: &options.interface,
+        promiscuous: options.promiscuous,
+        snaplen: SNAPLEN,
+        buffer_size: BUFFER_SIZE,
+    })?;
     if let Some(filter) = options
         .filter
         .as_deref()
         .map(str::trim)
         .filter(|f| !f.is_empty())
     {
-        capture
-            .filter(filter, true)
-            .map_err(|e| CaptureError::BadFilter(e.to_string()))?;
+        capture.set_filter(filter)?;
     }
-    // Reads return at once when nothing is waiting; `wait_for_traffic`
-    // does the waiting, with a bound this process controls.
-    let capture = capture.setnonblock().map_err(|e| map_error(&e))?;
+    capture.set_nonblocking()?;
     Ok((capture, promiscuous))
-}
-
-/// Sleep until the interface has something to read or `timeout` passes,
-/// whichever is first. Spurious wakeups are harmless: the next read simply
-/// finds nothing.
-#[cfg(unix)]
-fn wait_for_traffic(capture: &Capture<Active>, timeout: Duration) {
-    use std::os::unix::io::AsRawFd;
-    let mut fd = libc::pollfd {
-        fd: capture.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
-    // SAFETY: one valid pollfd that outlives the call. An error (EINTR) only
-    // ends the wait early.
-    unsafe { libc::poll(&raw mut fd, 1, millis) };
-}
-
-/// Npcap signals this event when the driver has data for the reader (at
-/// once, in immediate mode).
-#[cfg(windows)]
-fn wait_for_traffic(capture: &Capture<Active>, timeout: Duration) {
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-    // SAFETY: the event belongs to `capture`, which outlives the wait.
-    unsafe {
-        let event = capture.get_event();
-        WaitForSingleObject(event as _, millis);
-    }
 }
 
 /// What the capture thread and its handle share.
@@ -271,8 +192,7 @@ pub fn start(
     on_tick: Box<dyn Fn(&CaptureStatus) + Send>,
 ) -> Result<CaptureHandle, CaptureError> {
     let (capture, promiscuous) = open(options)?;
-    let datalink = capture.get_datalink();
-    let linktype = Linktype(datalink.0);
+    let linktype = Linktype(capture.datalink());
     if let Some(parent) = spool_path.parent() {
         std::fs::create_dir_all(parent).map_err(crate::CoreError::from)?;
     }
@@ -282,7 +202,9 @@ pub fn start(
         seq: 0,
         state: CaptureState::Running,
         interface: options.interface.clone(),
-        linktype: datalink.get_name().unwrap_or_else(|_| linktype.to_string()),
+        linktype: capture
+            .datalink_name()
+            .unwrap_or_else(|| linktype.to_string()),
         promiscuous,
         started_at: now(),
         stopped_at: None,
@@ -351,7 +273,7 @@ fn now() -> f64 {
 
 struct Worker {
     shared: Arc<Shared>,
-    capture: Capture<Active>,
+    capture: Capture,
     linktype: Linktype,
     spool: SpoolWriter,
     /// Taken by `finish`, which consumes it.
@@ -382,23 +304,18 @@ impl Worker {
     fn read_loop(&mut self) -> Result<(), CaptureError> {
         while !self.shared.stop.load(Ordering::SeqCst) {
             match self.capture.next_packet() {
-                Ok(packet) => {
-                    let header = *packet.header;
+                Ok(Some(packet)) => {
                     let data = packet.data;
-                    let timestamp =
-                        header.ts.tv_sec as f64 + f64::from(header.ts.tv_usec as u32) / 1_000_000.0;
-                    let offset = self.spool.write(
-                        header.ts.tv_sec as u32,
-                        header.ts.tv_usec as u32,
-                        header.len,
-                        data,
-                    )?;
+                    let timestamp = packet.seconds as f64 + f64::from(packet.micros) / 1_000_000.0;
+                    let offset =
+                        self.spool
+                            .write(packet.seconds as u32, packet.micros, packet.len, data)?;
                     let no = self.next_no;
                     self.next_no += 1;
                     self.frames_read += 1;
-                    self.bytes += u64::from(header.len.max(header.caplen));
+                    self.bytes += u64::from(packet.len).max(data.len() as u64);
                     let row =
-                        summary::summarize(no, timestamp, self.linktype, data, header.len, offset);
+                        summary::summarize(no, timestamp, self.linktype, data, packet.len, offset);
                     *self
                         .protocol_counts
                         .entry(row.protocol.clone())
@@ -410,17 +327,17 @@ impl Worker {
                     }
                     self.pending.push(OwnedFrame {
                         timestamp,
-                        orig_len: header.len,
+                        orig_len: packet.len,
                         data: data.to_vec(),
                     });
                 }
                 // Nothing waiting: wait for the wire, but never past the next
                 // batch or for longer than a slice, so Stop is always heard.
-                Err(pcap::Error::TimeoutExpired) => {
+                Ok(None) => {
                     let until_batch = BATCH_INTERVAL.saturating_sub(self.last_batch.elapsed());
-                    wait_for_traffic(&self.capture, WAIT_SLICE.min(until_batch));
+                    self.capture.wait(WAIT_SLICE.min(until_batch));
                 }
-                Err(e) => return Err(map_error(&e)),
+                Err(e) => return Err(e),
             }
             if self.pending.len() >= BATCH_FRAMES || self.last_batch.elapsed() >= BATCH_INTERVAL {
                 self.commit()?;
@@ -448,7 +365,7 @@ impl Worker {
         let pps = (self.frames_read - self.last_batch_frames) as f64 / elapsed;
         self.last_batch = Instant::now();
         self.last_batch_frames = self.frames_read;
-        let kernel = self.capture.stats().ok();
+        let kernel = self.capture.stats();
 
         let mut protocol_counts: Vec<(String, u64)> = self
             .protocol_counts
@@ -508,45 +425,5 @@ impl Worker {
             }
         }
         result
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mapped(text: &str) -> CaptureError {
-        map_error(&pcap::Error::PcapError(text.into()))
-    }
-
-    #[test]
-    fn a_lack_of_capture_rights_is_recognised_in_every_wording() {
-        for text in [
-            // Linux before libpcap 1.10.5, and after.
-            "socket: Operation not permitted",
-            "Attempt to create packet socket failed - CAP_NET_RAW may be required",
-            // macOS without ChmodBPF.
-            "(cannot open BPF device) /dev/bpf0: Permission denied",
-            "You don't have permission to capture on that device",
-            // Npcap restricted to administrators.
-            "Error opening adapter: Access is denied.  (5)",
-        ] {
-            assert!(
-                matches!(mapped(text), CaptureError::PermissionDenied { .. }),
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn other_failures_keep_their_own_codes() {
-        assert!(matches!(
-            mapped("eth9: No such device exists (SIOCGIFHWADDR: No such device)"),
-            CaptureError::NoSuchDevice(_)
-        ));
-        assert!(matches!(
-            mapped("syntax error in filter expression"),
-            CaptureError::Pcap(_)
-        ));
     }
 }
