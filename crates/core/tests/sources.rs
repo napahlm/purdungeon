@@ -848,3 +848,109 @@ fn content_decides_not_the_extension() {
     let (_, imported) = renamed.open();
     assert_eq!(imported.source.format, "nmap-xml");
 }
+
+// ── nmap's text outputs, and the three files of one run ─────────────────────
+
+#[test]
+fn golden_nmap_normal() {
+    let (session, imported) = open("plant/plant.nmap");
+    assert_eq!(imported.source.format, "nmap-normal");
+    assert_eq!(imported.source.devices, 10);
+    check("scan-nmap-normal", &session);
+}
+
+#[test]
+fn golden_nmap_grepable() {
+    let (session, imported) = open("plant/plant.gnmap");
+    assert_eq!(imported.source.format, "nmap-grepable");
+    assert_eq!(imported.source.devices, 10);
+    check("scan-nmap-grepable", &session);
+}
+
+/// `nmap -oA` writes the same scan three times. Whatever order the files
+/// arrive in, the session holds it once, from the richest of them.
+#[test]
+fn the_three_files_of_one_run_count_once() {
+    let (alone, _) = open("plant/plant.xml");
+    let expected = serde_json::to_string_pretty(&summarize(&alone)).unwrap();
+
+    // Richest first: the text outputs are recognised as the same run.
+    let (session, _) = open("plant/plant.xml");
+    for name in ["plant/plant.nmap", "plant/plant.gnmap"] {
+        let imported = add(&session, name);
+        assert_eq!(imported.source.duplicate_of.as_deref(), Some("plant.xml"), "{name}");
+        assert_eq!(imported.source.devices, 0);
+    }
+    assert_eq!(serde_json::to_string_pretty(&summarize(&session)).unwrap(), expected);
+
+    // Poorest first: each richer file takes the place of the one before.
+    let (session, _) = open("plant/plant.gnmap");
+    let normal = add(&session, "plant/plant.nmap");
+    assert_eq!(normal.source.replaced.as_deref(), Some("plant.gnmap"));
+    let xml = add(&session, "plant/plant.xml");
+    assert_eq!(xml.source.replaced.as_deref(), Some("plant.nmap"));
+    assert_eq!(session.sources().unwrap().len(), 1);
+    assert_eq!(serde_json::to_string_pretty(&summarize(&session)).unwrap(), expected);
+}
+
+// ── Nessus ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn golden_nessus() {
+    let (session, imported) = open("plant/plant.nessus");
+    assert_eq!(imported.source.format, "nessus");
+    assert_eq!(imported.source.devices, 4);
+    check("scan-nessus", &session);
+}
+
+#[test]
+fn golden_nessus_csv() {
+    let (session, imported) = open("plant/plant-nessus.csv");
+    assert_eq!(imported.source.format, "nessus-csv");
+    check("scan-nessus-csv", &session);
+}
+
+// ── masscan ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn golden_masscan_json() {
+    let (session, imported) = open("plant/masscan.json");
+    assert_eq!(imported.source.format, "masscan-json");
+    assert_eq!(imported.source.devices, 4);
+    check("scan-masscan-json", &session);
+}
+
+/// masscan's four outputs describe the same open ports; only how much each
+/// says about a banner differs.
+#[test]
+fn masscan_outputs_agree_on_open_ports() {
+    let ports = |name: &str, format: &str| -> Vec<String> {
+        let (session, imported) = open(name);
+        assert_eq!(imported.source.format, format, "{name}");
+        let mut lines = Vec::new();
+        for host in session.hosts().unwrap() {
+            for service in session.host_detail(host.id).unwrap().services {
+                lines.push(format!(
+                    "{} {}/{}",
+                    host.ip_address.clone().unwrap(),
+                    service.port,
+                    service.transport
+                ));
+            }
+        }
+        lines.sort();
+        lines
+    };
+    let json = ports("plant/masscan.json", "masscan-json");
+    assert_eq!(json.len(), 5);
+    assert_eq!(ports("plant/masscan.list", "masscan-list"), json);
+    // The XML and grepable fixtures were taken without banner grabbing, so
+    // they lack the web server the banner run found.
+    let without_banner: Vec<String> = json
+        .iter()
+        .filter(|line| !line.ends_with(" 80/tcp"))
+        .cloned()
+        .collect();
+    assert_eq!(ports("plant/masscan.xml", "masscan-xml"), without_banner);
+    assert_eq!(ports("plant/masscan.gnmap", "masscan-grepable"), without_banner);
+}

@@ -13,6 +13,9 @@ export interface CanvasNode {
   sublabel: string | null
   shape: 'circle' | 'square' | 'diamond'
   dashed: boolean
+  /** Known from scans, tables or inventories only: no capture has seen it
+   *  talk. Drawn as an outline that fills in once one does. */
+  hollow: boolean
 }
 
 export interface CanvasEdge {
@@ -39,6 +42,21 @@ export interface CanvasLink {
   crossZone: boolean
   dominantFamily: ProtoFamily
   conversationCount: number
+}
+
+/**
+ * Two devices that are neighbours on a route a scan traced. Drawn apart from
+ * links, in a style of its own: it says how the network is laid out, not
+ * that the two ever talked.
+ */
+export interface CanvasRoute {
+  key: string // pairKey(source.host.id, target.host.id)
+  source: CanvasNode
+  target: CanvasNode
+  /** How many traced routes run over it. */
+  routes: number
+  /** Hops between the two that did not answer. */
+  silentHops: number
 }
 
 /** A populated horizontal band in the laid-out view. */

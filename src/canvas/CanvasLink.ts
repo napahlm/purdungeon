@@ -1,5 +1,5 @@
 import Konva from 'konva'
-import type { CanvasLink } from '@/types/canvas'
+import type { CanvasLink, CanvasNode } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
 
 const BASE_OPACITY = 0.72
@@ -12,7 +12,7 @@ const EMPHASIS_WIDTH = 1.5
  * device converge there instead of crossing each other; a link inside a band
  * arcs over the band, clear of the devices and labels between its endpoints.
  */
-export function linkCurve(link: CanvasLink): number[] {
+export function linkCurve(link: { source: CanvasNode; target: CanvasNode }): number[] {
   const { x: x0, y: y0 } = link.source
   const { x: x1, y: y1 } = link.target
   if (link.source.bandKey === link.target.bandKey) {

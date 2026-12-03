@@ -14,6 +14,7 @@ import {
   createLinkBadge,
   updateLinkBadge,
 } from '@/canvas/CanvasLink'
+import { createRouteLine, updateRouteLine } from '@/canvas/CanvasRoute'
 import { UI, FONTS } from '@/ui/tokens'
 import { BANDS, levelColorFor } from '@/canvas/palette'
 
@@ -39,19 +40,22 @@ function showEverything() {
 const nodeGroups = new Map<number, Konva.Group>()
 const linkLines = new Map<string, Konva.Line>()
 const linkBadges = new Map<string, Konva.Label>()
+const routeLines = new Map<string, Konva.Line>()
 
 // Sub-groups inside the main layer keep z-order stable while the diff adds
-// and removes children: links under badges under nodes.
+// and removes children: traced routes under links under badges under nodes.
+let routesGroup: Konva.Group | null = null
 let linksGroup: Konva.Group | null = null
 let badgesGroup: Konva.Group | null = null
 let nodesGroup: Konva.Group | null = null
 
 function ensureGroups(layer: Konva.Layer) {
   if (linksGroup) return
+  routesGroup = new Konva.Group({ listening: false })
   linksGroup = new Konva.Group()
   badgesGroup = new Konva.Group({ listening: false })
   nodesGroup = new Konva.Group()
-  layer.add(linksGroup, badgesGroup, nodesGroup)
+  layer.add(routesGroup, linksGroup, badgesGroup, nodesGroup)
 }
 
 // Labels are unreadable when zoomed far out; hiding them keeps the far view
@@ -257,13 +261,30 @@ function syncGraph() {
     }
   }
 
+  const liveRoutes = new Set<string>()
+  for (const route of topology.routes) {
+    liveRoutes.add(route.key)
+    if (!routeLines.has(route.key)) {
+      const line = createRouteLine(route)
+      routesGroup!.add(line)
+      routeLines.set(route.key, line)
+    }
+  }
+  for (const [key, line] of routeLines) {
+    if (!liveRoutes.has(key)) {
+      line.destroy()
+      routeLines.delete(key)
+    }
+  }
+
   const liveNodes = new Set<number>()
   for (const node of topology.filteredNodes) {
     liveNodes.add(node.host.id)
-    // A changed shape kind, hollow style, color (role/level override) or label
-    // (a name learnt from a stitched capture) rebuilds the group; position and
-    // highlight changes update in place.
-    const visual = `${node.shape}|${node.dashed}|${node.color}|${node.label}|${node.sublabel ?? ''}`
+    // A changed shape kind, outline style (external, or scanned-only until a
+    // capture sees it), color (role/level override) or label (a name learnt
+    // from a stitched file) rebuilds the group; position and highlight
+    // changes update in place.
+    const visual = `${node.shape}|${node.dashed}|${node.hollow}|${node.color}|${node.label}|${node.sublabel ?? ''}`
     const existing = nodeGroups.get(node.host.id)
     if (existing && existing.getAttr('visualKey') !== visual) {
       existing.destroy()
@@ -294,6 +315,10 @@ function updateLinksFor(hostId: number) {
     if (line) updateLinkLine(line, link, link.key === topology.selectedLinkKey)
     const badge = linkBadges.get(link.key)
     if (badge) updateLinkBadge(badge, link)
+  }
+  for (const route of topology.routesByHostId.get(hostId) ?? []) {
+    const line = routeLines.get(route.key)
+    if (line) updateRouteLine(line, route, line.getAttr('dimmed') === true)
   }
   mainLayer.value?.batchDraw()
 }
@@ -335,6 +360,18 @@ function updateStyles() {
       updateLinkBadge(badge, link)
       badge.opacity(opacity ?? 1)
     }
+  }
+
+  // A route stays lit only between two devices the search or finding is
+  // about; otherwise it steps back with everything else.
+  const focus = finding && findingHosts.size > 0 ? findingHosts : searching ? matched : null
+  for (const route of topology.routes) {
+    const line = routeLines.get(route.key)
+    if (!line) continue
+    const dimmed =
+      focus !== null && !(focus.has(route.source.host.id) && focus.has(route.target.host.id))
+    line.setAttr('dimmed', dimmed)
+    updateRouteLine(line, route, dimmed)
   }
 
   mainLayer.value?.batchDraw()
@@ -398,7 +435,7 @@ onUnmounted(() => {
 
 // Reconcile when the visible graph changes (filters, timeline, overrides)
 watch(
-  () => [topology.filteredNodes, topology.links],
+  () => [topology.filteredNodes, topology.links, topology.routes],
   () => {
     if (topology.layoutVersion !== renderedVersion) return
     syncGraph()
@@ -531,7 +568,7 @@ watch(stage, (s) => {
           }}
         </p>
         <p class="max-w-60 text-xs text-text-muted">
-          The capture is still loaded - the current filters just hide all of it.
+          Everything is still loaded - the current filters just hide all of it.
         </p>
         <button
           class="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary transition-colors hover:bg-border"

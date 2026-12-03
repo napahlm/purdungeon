@@ -1,0 +1,178 @@
+{
+  "sources": [
+    {
+      "label": "plant.nessus",
+      "format": "nessus",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.6.1",
+      "devices": 4,
+      "services": 9,
+      "vantage": "192.168.10.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "10.0.0.1",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 1 other device",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "10.20.0.5",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "hist01.plant.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on mssql (nessus); no database traffic seen",
+      "services": [
+        "1433/tcp mssql"
+      ],
+      "evidence": [
+        "device-type=general-purpose (nessus)",
+        "hostname=hist01.plant.example (nessus)",
+        "os=Microsoft Windows Server 2019 Standard (nessus)"
+      ],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "00:1b:1b:44:55:66",
+      "vendor": "Siemens",
+      "hostname": "plc-line1.plant.example",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus, s7comm (nessus); not seen answering requests; Siemens hardware",
+      "services": [
+        "80/tcp http [Siemens Simatic S7 httpd]",
+        "102/tcp s7comm",
+        "502/tcp modbus"
+      ],
+      "evidence": [
+        "cpe=cpe:/h:siemens:simatic_s7-300 (nessus)",
+        "device-type=embedded (nessus)",
+        "hostname=plc-line1.plant.example (nessus)",
+        "mac=00:1b:1b:44:55:66 (nessus)",
+        "os=Siemens SIMATIC S7-300 (nessus)",
+        "vendor=Siemens AG (nessus:35716)"
+      ],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "00:80:63:01:02:03",
+      "vendor": "Hirschmann",
+      "hostname": "SW-CORE",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "describes itself as \"Hirschmann Rail Switch RS20 & firmware 09.0.04\" (nessus)",
+      "services": [
+        "22/tcp ssh [SSH-2.0-dropbear_2019.78]",
+        "161/udp snmp"
+      ],
+      "evidence": [
+        "contact=controls@plant.example (nessus:10800)",
+        "description=Hirschmann Rail Switch RS20 & firmware 09.0.04 (nessus:10800)",
+        "device-type=switch (nessus)",
+        "device-type=switch (nessus:54615)",
+        "hostname=SW-CORE (nessus:10800)",
+        "location=Cabinet A3 (nessus:10800)",
+        "mac=00:80:63:01:02:03 (nessus)",
+        "sysobjectid=1.3.6.1.4.1.248.14.10.2 (nessus:10800)"
+      ],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "192.168.10.50",
+      "further_addresses": [],
+      "mac": "00:0c:29:aa:bb:cc",
+      "vendor": "VMware",
+      "hostname": "HMI-01",
+      "observed": false,
+      "role": "workstation",
+      "level": 4,
+      "why": "Microsoft Windows 10 Enterprise host (nessus)",
+      "services": [
+        "137/udp netbios",
+        "445/tcp smb",
+        "3389/tcp rdp"
+      ],
+      "evidence": [
+        "device-type=general-purpose (nessus)",
+        "domain=PLANT (nessus:10150)",
+        "hostname=HMI-01 (nessus)",
+        "hostname=HMI-01 (nessus:10150)",
+        "mac=00:0c:29:aa:bb:cc (nessus)",
+        "os=Microsoft Windows 10 Enterprise (nessus:11936)",
+        "os=Microsoft Windows 10 Enterprise (nessus)"
+      ],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "192.168.10.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine plant.nessus was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=plant.nessus (nessus)"
+      ],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    },
+    {
+      "address": "192.168.10.254",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 1 other device",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "plant.nessus"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [
+    "10.0.0.1 -> 10.20.0.5 (+1) x1",
+    "192.168.10.200 -> 192.168.10.254 x1",
+    "192.168.10.254 -> 10.0.0.1 x1"
+  ],
+  "questions": []
+}

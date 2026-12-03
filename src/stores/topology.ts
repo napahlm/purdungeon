@@ -1,8 +1,8 @@
 import { ref, computed, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
-import type { Host, Connection, Finding } from '@/types/network'
+import type { Host, Connection, Finding, Question, RouteLink } from '@/types/network'
 import { effectiveLevel, effectiveRole, hostLabel, ROLE_LABELS } from '@/types/network'
-import type { CanvasNode, CanvasEdge, CanvasLink, BandLayout } from '@/types/canvas'
+import type { CanvasNode, CanvasEdge, CanvasLink, CanvasRoute, BandLayout } from '@/types/canvas'
 import {
   BANDS,
   bandKeyForHost,
@@ -26,6 +26,12 @@ function nodeShape(host: Host): CanvasNode['shape'] {
   if (role === 'plc' || role === 'field-device') return 'square'
   if (role === 'network-gear') return 'diamond'
   return 'circle'
+}
+
+/** A device no capture has seen talking is drawn as an outline. An external
+ *  host keeps its own dashed outline either way. */
+function nodeHollow(host: Host): boolean {
+  return !host.observed && !host.is_external
 }
 
 const MAX_SUBLABEL = 18
@@ -268,6 +274,15 @@ export const useTopologyStore = defineStore('topology', () => {
   const hiddenBands = ref(new Set<string>())
   const crossZoneOnly = ref(false)
 
+  // Routes scans traced, as links between neighbouring devices. Topology,
+  // not traffic: drawn in a style of their own and toggled on their own.
+  const routeLinks = shallowRef<RouteLink[]>([])
+  const showRoutes = ref(true)
+
+  // The choices the files left open, each with its default already in force.
+  const questions = ref<Question[]>([])
+  const openQuestions = computed(() => questions.value.filter((q) => q.answer === null))
+
   // Findings and the highlight they drive on the canvas
   const findings = ref<Finding[]>([])
   const activeFindingKey = ref<string | null>(null)
@@ -338,6 +353,16 @@ export const useTopologyStore = defineStore('topology', () => {
     return result
   })
 
+  /** Hosts that take part in any conversation at all, whatever is filtered. */
+  const hostsWithTraffic = computed(() => {
+    const ids = new Set<number>()
+    for (const edge of edges.value) {
+      ids.add(edge.source.host.id)
+      ids.add(edge.target.host.id)
+    }
+    return ids
+  })
+
   const filteredNodes = computed(() => {
     // A family filter removes edges, so without this a node whose every edge
     // is hidden would float unconnected - hide it along with its traffic.
@@ -349,7 +374,56 @@ export const useTopologyStore = defineStore('topology', () => {
       activeHostIds.add(edge.source.host.id)
       activeHostIds.add(edge.target.host.id)
     }
-    return visibleNodes.value.filter((n) => activeHostIds.has(n.host.id))
+    // Hiding a protocol family hides its traffic, not the devices that never
+    // had any (a scanned-only device, one heard only in ARP). A time window
+    // or the cross-zone view is about what was active, so there they go.
+    const keepIdle = !timelineStore.filtering && !crossZoneOnly.value
+    return visibleNodes.value.filter(
+      (n) =>
+        activeHostIds.has(n.host.id) || (keepIdle && !hostsWithTraffic.value.has(n.host.id)),
+    )
+  })
+
+  /** Traced routes between devices that are both in view. */
+  const routes = computed<CanvasRoute[]>(() => {
+    if (!showRoutes.value || routeLinks.value.length === 0) return []
+    const visible = new Set(filteredNodes.value.map((n) => n.host.id))
+    const byPair = new Map<string, CanvasRoute>()
+    for (const link of routeLinks.value) {
+      const source = nodesByHostId.value.get(link.from_host_id)
+      const target = nodesByHostId.value.get(link.to_host_id)
+      if (!source || !target || source === target) continue
+      if (!visible.has(source.host.id) || !visible.has(target.host.id)) continue
+      const key = pairKey(source.host.id, target.host.id)
+      const known = byPair.get(key)
+      if (known) {
+        // The same pair traversed both ways (two vantage points) is one line.
+        known.routes += link.routes
+        known.silentHops = Math.max(known.silentHops, link.silent_hops)
+      } else {
+        byPair.set(key, {
+          key,
+          source,
+          target,
+          routes: link.routes,
+          silentHops: link.silent_hops,
+        })
+      }
+    }
+    return [...byPair.values()]
+  })
+
+  /** Routes touching each host, so a drag only updates that node's routes. */
+  const routesByHostId = computed(() => {
+    const byHost = new Map<number, CanvasRoute[]>()
+    for (const route of routes.value) {
+      for (const id of [route.source.host.id, route.target.host.id]) {
+        const list = byHost.get(id)
+        if (list) list.push(route)
+        else byHost.set(id, [route])
+      }
+    }
+    return byHost
   })
 
   /** One straight link per host pair, derived from the visible conversations. */
@@ -402,7 +476,9 @@ export const useTopologyStore = defineStore('topology', () => {
       const h = node.host
       let hit = false
       if (cidr) {
-        hit = h.ip_address !== null && ipInCidr(h.ip_address, cidr)
+        hit =
+          (h.ip_address !== null && ipInCidr(h.ip_address, cidr)) ||
+          h.addresses.some((a) => ipInCidr(a, cidr))
       } else if (!transport) {
         hit =
           (h.ip_address ?? '').toLowerCase().includes(q) ||
@@ -410,7 +486,9 @@ export const useTopologyStore = defineStore('topology', () => {
           h.mac_address.toLowerCase().includes(q) ||
           effectiveRole(h).toLowerCase().includes(q) ||
           (h.vendor ?? '').toLowerCase().includes(q) ||
-          h.protocols.toLowerCase().includes(q)
+          h.protocols.toLowerCase().includes(q) ||
+          h.services.toLowerCase().includes(q) ||
+          h.addresses.some((a) => a.toLowerCase().includes(q))
       }
       if (hit) nodeIds.add(h.id)
     }
@@ -452,7 +530,9 @@ export const useTopologyStore = defineStore('topology', () => {
     hosts: Host[],
     connections: Connection[],
     positions: [number, number, number][] = [],
+    traced: RouteLink[] = [],
   ) {
+    routeLinks.value = traced
     hostsById.value = new Map(hosts.map((h) => [h.id, h]))
     connectionsById.value = new Map(connections.map((c) => [c.id, c]))
 
@@ -472,6 +552,7 @@ export const useTopologyStore = defineStore('topology', () => {
         sublabel: nodeSublabel(host),
         shape: nodeShape(host),
         dashed: host.is_external,
+        hollow: nodeHollow(host),
       }
       nodeMap.set(host.id, node)
       built.push(node)
@@ -496,6 +577,15 @@ export const useTopologyStore = defineStore('topology', () => {
       })
       addAdjacency(adjacency, conn.src_host_id, conn.dst_host_id)
       addAdjacency(adjacency, conn.dst_host_id, conn.src_host_id)
+    }
+
+    // Routes pull devices together the way conversations do: a router sits
+    // above what is reached through it even when nothing was seen talking.
+    for (const link of traced) {
+      if (nodeMap.has(link.from_host_id) && nodeMap.has(link.to_host_id)) {
+        addAdjacency(adjacency, link.from_host_id, link.to_host_id)
+        addAdjacency(adjacency, link.to_host_id, link.from_host_id)
+      }
     }
 
     bands.value = layoutBands(built, adjacency)
@@ -546,6 +636,7 @@ export const useTopologyStore = defineStore('topology', () => {
         node.sublabel = nodeSublabel(host)
         node.shape = nodeShape(host)
         node.dashed = host.is_external
+        node.hollow = nodeHollow(host)
         if (node.bandKey !== bandKey) {
           node.bandKey = bandKey
           moved.push(node)
@@ -563,6 +654,7 @@ export const useTopologyStore = defineStore('topology', () => {
           sublabel: nodeSublabel(host),
           shape: nodeShape(host),
           dashed: host.is_external,
+          hollow: nodeHollow(host),
         }
         nodeMap.set(host.id, fresh)
         added.push(fresh)
@@ -661,6 +753,7 @@ export const useTopologyStore = defineStore('topology', () => {
     node.host = updated
     node.color = levelColor(updated)
     node.shape = nodeShape(updated)
+    node.hollow = nodeHollow(updated)
     node.sublabel = nodeSublabel(updated)
 
     const newBand = bandKeyForHost(updated)
@@ -767,6 +860,9 @@ export const useTopologyStore = defineStore('topology', () => {
     crossZoneOnly.value = false
     findings.value = []
     activeFindingKey.value = null
+    routeLinks.value = []
+    showRoutes.value = true
+    questions.value = []
   }
 
   return {
@@ -788,6 +884,12 @@ export const useTopologyStore = defineStore('topology', () => {
     activeFindingKey,
     activeFinding,
     toggleFinding,
+    routeLinks,
+    showRoutes,
+    routes,
+    routesByHostId,
+    questions,
+    openQuestions,
     presentFamilies,
     crossZoneCount,
     filteredNodes,
