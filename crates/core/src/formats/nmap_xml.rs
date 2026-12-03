@@ -231,12 +231,11 @@ fn finish_host(state: &mut State) {
         ));
     }
     let address = draft.device.addresses[0];
-    match state.index.get(&address) {
-        Some(&index) => state.survey.devices[index].absorb(draft.device),
-        None => {
-            state.index.insert(address, state.survey.devices.len());
-            state.survey.devices.push(draft.device);
-        }
+    if let Some(&index) = state.index.get(&address) {
+        state.survey.devices[index].absorb(draft.device);
+    } else {
+        state.index.insert(address, state.survey.devices.len());
+        state.survey.devices.push(draft.device);
     }
 }
 

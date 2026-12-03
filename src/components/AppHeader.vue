@@ -8,6 +8,7 @@ import { useTauri } from '@/composables/useTauri'
 import { modKeyLabel } from '@/ui/platform'
 import { formatRate } from '@/utils/format'
 import { describeLinkLayer, describeSkipped, linkLayerTotal, totalSkipped } from '@/utils/skipped'
+import QuestionsPanel from './QuestionsPanel.vue'
 
 const appStore = useAppStore()
 const topologyStore = useTopologyStore()
@@ -117,7 +118,7 @@ async function closeCapture() {
           class="text-text-secondary transition-colors hover:text-text-primary"
           @click="showSources = !showSources"
         >
-          {{ appStore.sources.length }} captures ▾
+          {{ appStore.sources.length }} sources ▾
         </button>
         <template v-if="captureStore.running">
           <span class="mx-1.5 text-border-strong">·</span>
@@ -142,6 +143,7 @@ async function closeCapture() {
       </span>
     </div>
     <div class="flex items-center gap-1">
+      <QuestionsPanel />
       <span
         v-if="appStore.activeView === 'topology'"
         class="mr-2 hidden text-xs text-text-muted sm:inline"
@@ -150,7 +152,11 @@ async function closeCapture() {
       <button
         class="rounded-md px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         :disabled="captureStore.running"
-        :title="captureStore.running ? 'Stop the capture before adding files' : 'Add capture files'"
+        :title="
+          captureStore.running
+            ? 'Stop the capture before adding files'
+            : 'Add captures, scan results or device tables'
+        "
         @click="addFiles"
       >
         Add…
@@ -168,20 +174,21 @@ async function closeCapture() {
     <template v-if="showSources">
       <div class="fixed inset-0 z-30" @click="showSources = false" />
       <div
-        class="absolute left-4 top-11 z-40 mt-1 w-72 rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
+        class="absolute left-4 top-11 z-40 mt-1 w-96 rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
       >
         <div class="px-2 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
-          Stitched captures
+          Stitched sources
         </div>
         <div
           v-for="(src, i) in appStore.sources"
           :key="i"
-          class="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm"
+          class="flex items-baseline justify-between gap-3 rounded-md px-2 py-1.5 text-sm"
         >
-          <span class="truncate font-mono text-xs text-text-primary">{{ sourceLabel(src) }}</span>
-          <span class="shrink-0 text-xs tabular-nums text-text-muted"
-            >{{ src.packets.toLocaleString() }} pkts</span
-          >
+          <span class="flex min-w-0 items-baseline gap-2">
+            <span class="truncate font-mono text-xs text-text-primary">{{ sourceLabel(src) }}</span>
+            <span v-if="src.format" class="shrink-0 text-xs text-text-muted">{{ src.format }}</span>
+          </span>
+          <span class="shrink-0 text-xs tabular-nums text-text-muted">{{ src.summary }}</span>
         </div>
       </div>
     </template>

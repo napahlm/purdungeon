@@ -294,24 +294,23 @@ pub fn split_host(conn: &Connection, host_id: i64, mac: &str) -> Result<Option<i
         return Ok(None);
     }
 
-    let device = match mac_only_host(conn, mac)? {
-        Some(id) => id,
-        None => {
-            let vendor = crate::formats::text::parse_mac(mac)
-                .and_then(|bytes| crate::oui::lookup_vendor(&bytes));
-            let (first, last): (f64, f64) = conn.query_row(
-                "SELECT MIN(first_seen), MAX(last_seen) FROM evidence
-                 WHERE host_id = ?1 AND kind = ?2 AND value = ?3",
-                params![host_id, kind::MAC, mac],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            conn.execute(
-                "INSERT INTO hosts (mac_address, ip_address, vendor, first_seen, last_seen)
-                 VALUES (?1, NULL, ?2, ?3, ?4)",
-                params![mac, vendor, first, last],
-            )?;
-            conn.last_insert_rowid()
-        }
+    let device = if let Some(id) = mac_only_host(conn, mac)? {
+        id
+    } else {
+        let vendor = crate::formats::text::parse_mac(mac)
+            .and_then(|bytes| crate::oui::lookup_vendor(&bytes));
+        let (first, last): (f64, f64) = conn.query_row(
+            "SELECT MIN(first_seen), MAX(last_seen) FROM evidence
+             WHERE host_id = ?1 AND kind = ?2 AND value = ?3",
+            params![host_id, kind::MAC, mac],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        conn.execute(
+            "INSERT INTO hosts (mac_address, ip_address, vendor, first_seen, last_seen)
+             VALUES (?1, NULL, ?2, ?3, ?4)",
+            params![mac, vendor, first, last],
+        )?;
+        conn.last_insert_rowid()
     };
     for source in movable {
         move_source_rows(conn, host_id, device, source, &address)?;

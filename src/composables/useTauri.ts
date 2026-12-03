@@ -5,12 +5,16 @@ import type {
   Host,
   Connection,
   ImportResult,
+  Imported,
+  Inputs,
   HistogramBucket,
   HostDetail,
   ModbusHostActivity,
   ModbusConversation,
   Finding,
+  Question,
   Role,
+  RouteLink,
 } from '@/types/network'
 import type {
   CaptureOptions,
@@ -24,26 +28,28 @@ import { useTopologyStore } from '@/stores/topology'
 import { useTimelineStore } from '@/stores/timeline'
 import { describeSkipped } from '@/utils/skipped'
 
-const ACCEPTED_EXTENSIONS = ['pcap', 'pcapng', 'cap']
-
 /** Resolution of the timeline's traffic sparkline. */
 const HISTOGRAM_BUCKETS = 120
 
-export function isCaptureFile(path: string): boolean {
-  const ext = path.split('.').pop()?.toLowerCase() ?? ''
-  return ACCEPTED_EXTENSIONS.includes(ext)
-}
-
 /** Turn backend errors into something a person can act on. */
-function humanizeError(raw: string): string {
+export function humanizeError(raw: string): string {
   const msg = raw.toLowerCase()
+  // The backend says what an unreadable file looks like and what it would
+  // read instead; that sentence is the message.
+  if (msg.startsWith('not understood: ')) return raw.slice('not understood: '.length)
   // The backend's link-type message is specific and actionable; keep it.
   if (msg.includes('link type')) return raw.replace(/^parse error: /i, '')
-  if (msg.includes('file too small') || msg.includes('reader') || msg.includes('parse error')) {
-    return 'This file doesn’t look like a packet capture. purdungeon reads .pcap and .pcapng files.'
+  if (msg.includes('file too small') || msg.includes('pcap reader') || msg.includes('pcapng')) {
+    return 'This capture is cut short or damaged and could not be read.'
+  }
+  if (msg.startsWith('parse error: ')) {
+    return `This file could not be read: ${raw.slice('parse error: '.length)}.`
   }
   if (msg.includes('io error') || msg.includes('no such file') || msg.includes('os error')) {
     return 'Couldn’t open that file. Check that it still exists and is readable.'
+  }
+  if (msg.includes('stop the live capture before answering')) {
+    return 'Stop the live capture before answering.'
   }
   if (msg.includes('stop the live capture')) {
     return 'Stop the live capture before adding files to this network.'
@@ -51,7 +57,7 @@ function humanizeError(raw: string): string {
   return raw
 }
 
-/** Why a fresh import produced nothing, with the reasons the backend counted. */
+/** Why a capture produced nothing, with the reasons the backend counted. */
 function noTrafficMessage(result: ImportResult): string {
   const reasons = describeSkipped(result.skipped)
   const detail =
@@ -64,13 +70,59 @@ function noTrafficMessage(result: ImportResult): string {
   )
 }
 
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`
+}
+
+/** Why a scan, table or inventory added no device. */
+function noDevicesMessage(result: Imported): string {
+  const { down, empty, unreadable } = result.source.skipped
+  const reasons: string[] = []
+  if (down > 0) reasons.push(`${plural(down, 'host')} did not answer`)
+  if (empty > 0) reasons.push(`${plural(empty, 'record')} named no device`)
+  if (unreadable > 0) reasons.push(`${plural(unreadable, 'record')} could not be read`)
+  const detail = reasons.length > 0 ? `: ${reasons.join(', ')}` : ''
+  return `No devices in this ${result.source.format_label}${detail}.`
+}
+
+/** What a file added, for its row: packets for a capture, devices and open
+ *  ports for anything else. */
+function describeOutcome(result: Imported): string {
+  const source = result.source
+  if (source.kind === 'capture') return plural(result.packet_count, 'packet')
+  if (source.duplicate_of !== null) {
+    const what = source.kind === 'scan' ? 'scan' : 'file'
+    return `Same ${what} as ${source.duplicate_of}`
+  }
+  const parts = [plural(source.devices, 'device')]
+  if (source.services > 0) parts.push(plural(source.services, 'open port'))
+  if (source.replaced !== null) parts.push(`replaces ${source.replaced}`)
+  return parts.join(' · ')
+}
+
 export function useTauri() {
-  async function importPcap(path: string): Promise<ImportResult> {
-    return invoke<ImportResult>('import_pcap', { path })
+  /** Open a file of any readable kind as a new session. */
+  async function importFile(path: string): Promise<Imported> {
+    return invoke<Imported>('import_file', { path })
   }
 
-  async function addPcap(path: string): Promise<ImportResult> {
-    return invoke<ImportResult>('add_pcap', { path })
+  /** Stitch a file of any readable kind into the loaded session. */
+  async function addFile(path: string): Promise<Imported> {
+    return invoke<Imported>('add_file', { path })
+  }
+
+  /** Have the backend work out what the dropped paths are: files by their
+   *  content, folders by the network data inside them. */
+  async function inspectPaths(paths: string[]): Promise<Inputs> {
+    return invoke<Inputs>('inspect_paths', { paths })
+  }
+
+  async function getRouteLinks(): Promise<RouteLink[]> {
+    return invoke<RouteLink[]>('get_route_links')
+  }
+
+  async function getQuestions(): Promise<Question[]> {
+    return invoke<Question[]>('get_questions')
   }
 
   async function getHosts(): Promise<Host[]> {
@@ -195,22 +247,39 @@ export function useTauri() {
   async function refreshView(reset: boolean) {
     const topologyStore = useTopologyStore()
     const timelineStore = useTimelineStore()
-    const [hosts, connections, timeRange, findings, positions, histogram] = await Promise.all([
-      getHosts(),
-      getConnections(),
-      getTimeRange(),
-      getFindings(),
-      getNodePositions(),
-      getTrafficHistogram(HISTOGRAM_BUCKETS),
-    ])
+    const [hosts, connections, timeRange, findings, positions, histogram, routes, questions] =
+      await Promise.all([
+        getHosts(),
+        getConnections(),
+        getTimeRange(),
+        getFindings(),
+        getNodePositions(),
+        getTrafficHistogram(HISTOGRAM_BUCKETS),
+        getRouteLinks(),
+        getQuestions(),
+      ])
     if (reset) {
-      // Clear selection, filters, and findings left over from a previous capture
+      // Clear selection, filters, and findings left over from a previous session
       topologyStore.reset()
     }
     timelineStore.setFullRange(timeRange[0], timeRange[1])
     timelineStore.histogram = histogram
-    topologyStore.buildGraph(hosts, connections, positions)
+    topologyStore.buildGraph(hosts, connections, positions, routes)
     topologyStore.findings = findings
+    topologyStore.questions = questions
+  }
+
+  /**
+   * Apply the user's answer to a question. An answer can merge or split
+   * devices or take a file out, so the whole view is rebuilt from the
+   * session; positions the user arranged are kept.
+   */
+  async function answerQuestion(key: string, choice: string) {
+    await invoke<void>('answer_question', { key, choice })
+    const topologyStore = useTopologyStore()
+    // A device the answer merged away or split off may be the one selected.
+    topologyStore.clearSelection()
+    await refreshView(false)
   }
 
   /** One worker drains the import queue; a drop during a batch only adds to it. */
@@ -240,29 +309,39 @@ export function useTauri() {
 
     // The last file that loaded keeps its row "running" until the view is
     // built, so the final stage reads honestly.
-    let pending: { id: number; packets: number } | null = null
+    let pending: { id: number; outcome: string; notes: string[] } | null = null
     let loadedAny = false
     try {
       for (;;) {
         const job = appStore.jobs.find((j) => j.status === 'queued')
         if (!job) break
         if (pending) {
-          appStore.finishJob(pending.id, pending.packets)
+          appStore.finishJob(pending.id, pending.outcome, pending.notes)
           pending = null
         }
         running = job.id
         appStore.startJob(job.id)
-        // The first file into an empty session replaces; everything after
+        // The first file into an empty session opens it; everything after
         // stitches in. Decided per job, so a failed first file is not fatal.
         const mode = appStore.sessionName === null ? 'replace' : 'append'
         try {
-          const result = mode === 'append' ? await addPcap(job.path) : await importPcap(job.path)
-          if (result.packet_count === 0 && mode === 'replace') {
+          const result = mode === 'append' ? await addFile(job.path) : await importFile(job.path)
+          const source = result.source
+          const outcome = describeOutcome(result)
+          if (source.kind === 'capture' && result.packet_count === 0 && mode === 'replace') {
             appStore.failJob(job.id, noTrafficMessage(result))
+          } else if (source.kind !== 'capture' && source.id === null) {
+            // Nothing was added: a duplicate of a file already loaded is
+            // worth a calm note, a file with no devices in it an explanation.
+            if (source.duplicate_of !== null) appStore.finishJob(job.id, outcome, source.notes)
+            else appStore.failJob(job.id, noDevicesMessage(result))
           } else {
-            if (mode === 'replace') appStore.setLoadedFile(job.path, result.packet_count, result)
-            else appStore.addSource(job.path, result.packet_count, result)
-            pending = { id: job.id, packets: result.packet_count }
+            if (mode === 'replace') {
+              appStore.setLoadedFile(job.path, source.format_label, outcome, result)
+            } else {
+              appStore.addSource(job.path, source.format_label, outcome, result)
+            }
+            pending = { id: job.id, outcome, notes: source.notes }
             loadedAny = true
           }
         } catch (e) {
@@ -272,7 +351,7 @@ export function useTauri() {
       }
       if (pending) appStore.setJobStage(pending.id, 'building-view')
       if (loadedAny) await refreshView(startedFresh)
-      if (pending) appStore.finishJob(pending.id, pending.packets)
+      if (pending) appStore.finishJob(pending.id, pending.outcome, pending.notes)
     } finally {
       unlistenProgress()
       unlistenStage()
@@ -287,26 +366,48 @@ export function useTauri() {
   }
 
   /**
-   * Queue captures for import. On an empty window the first one starts the
-   * session; over a loaded view they stitch in; during a running batch they
-   * join the queue. The view is rebuilt once when the queue drains.
+   * Queue whatever the user handed over: captures, scan results, device
+   * tables, or folders of them, in any mix. The backend identifies each file
+   * by its content. On an empty window the first one opens the session; over
+   * a loaded view they stitch in; during a running batch they join the
+   * queue. The view is rebuilt once when the queue drains.
    */
   async function loadFiles(paths: string[]) {
     const appStore = useAppStore()
-    const captures = paths.filter(isCaptureFile)
-    if (captures.length === 0) {
-      appStore.setError('No capture files here. Drop a .pcap or .pcapng instead.')
+    let inputs: Inputs
+    try {
+      inputs = await inspectPaths(paths)
+    } catch (e) {
+      appStore.setError(humanizeError(e instanceof Error ? e.message : String(e)))
       return
     }
-    appStore.enqueue(captures)
+    if (inputs.files.length === 0) {
+      appStore.setError(
+        inputs.ignored > 0
+          ? `None of the ${plural(inputs.ignored, 'file')} in there is network data. ` +
+              'purdungeon reads captures, nmap, Nessus and masscan output, ARP tables and ' +
+              'CSV inventories.'
+          : 'Nothing to read there.',
+      )
+      return
+    }
+    appStore.enqueue(inputs.files)
     await runQueue()
   }
 
-  /** Open the native capture picker and load whatever the user selects. */
+  /** Extensions the picker shows by default. Detection reads content, so
+   *  "All files" is always offered beside them. */
+  let knownExtensions: string[] | null = null
+
+  /** Open the native file picker and load whatever the user selects. */
   async function pickAndLoadFiles() {
+    knownExtensions ??= await invoke<string[]>('known_extensions')
     const selected = await open({
       multiple: true,
-      filters: [{ name: 'Packet captures', extensions: ACCEPTED_EXTENSIONS }],
+      filters: [
+        { name: 'Captures, scan results and device tables', extensions: knownExtensions },
+        { name: 'All files', extensions: ['*'] },
+      ],
     })
     if (!selected) return
     await loadFiles(Array.isArray(selected) ? selected : [selected])
@@ -325,8 +426,11 @@ export function useTauri() {
   }
 
   return {
-    importPcap,
-    addPcap,
+    importFile,
+    addFile,
+    getRouteLinks,
+    getQuestions,
+    answerQuestion,
     getHosts,
     getConnections,
     getTimeRange,

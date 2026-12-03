@@ -24,7 +24,7 @@ pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
 }
 
 fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
-    let units = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().map(|pair| unit(*pair));
     char::decode_utf16(units)
         .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect()
@@ -69,7 +69,7 @@ pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
 /// zeroes, and the virtual addresses first-hop redundancy protocols share
 /// between routers (VRRP, HSRP, GLBP).
 #[must_use]
-pub fn is_shared_mac(mac: &[u8; 6]) -> bool {
+pub fn is_shared_mac(mac: [u8; 6]) -> bool {
     const VIRTUAL_PREFIXES: &[&[u8]] = &[
         &[0x00, 0x00, 0x5e, 0x00, 0x01], // VRRP IPv4
         &[0x00, 0x00, 0x5e, 0x00, 0x02], // VRRP IPv6
@@ -78,7 +78,7 @@ pub fn is_shared_mac(mac: &[u8; 6]) -> bool {
         &[0x00, 0x05, 0x73, 0xa0],       // HSRP v2 IPv6
         &[0x00, 0x07, 0xb4, 0x00],       // GLBP
     ];
-    *mac == [0; 6]
+    mac == [0; 6]
         || mac[0] & 1 == 1
         || VIRTUAL_PREFIXES
             .iter()
@@ -209,11 +209,11 @@ mod tests {
 
     #[test]
     fn shared_macs_are_not_identities() {
-        assert!(is_shared_mac(&[0xff; 6]));
-        assert!(is_shared_mac(&[0x01, 0x00, 0x5e, 0, 0, 0xfb]));
-        assert!(is_shared_mac(&[0, 0, 0x5e, 0, 1, 10]));
-        assert!(is_shared_mac(&[0, 0, 0x0c, 0x07, 0xac, 1]));
-        assert!(!is_shared_mac(&[0x00, 0x1b, 0x1b, 0xaa, 0xbb, 0xcc]));
+        assert!(is_shared_mac([0xff; 6]));
+        assert!(is_shared_mac([0x01, 0x00, 0x5e, 0, 0, 0xfb]));
+        assert!(is_shared_mac([0, 0, 0x5e, 0, 1, 10]));
+        assert!(is_shared_mac([0, 0, 0x0c, 0x07, 0xac, 1]));
+        assert!(!is_shared_mac([0x00, 0x1b, 0x1b, 0xaa, 0xbb, 0xcc]));
     }
 
     #[test]

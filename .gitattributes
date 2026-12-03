@@ -1,6 +1,11 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
+# Scan results and tables used as test fixtures are read byte for byte; keep
+# LF so a checkout on Windows reads what Linux reads. (The capture among them
+# is covered by the binary rules below, which come later and win.)
+crates/core/tests/fixtures/** text eol=lf
+
 # Packet captures are binary; never normalise line endings in them.
 *.pcap   binary
 *.pcapng binary

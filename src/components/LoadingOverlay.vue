@@ -6,7 +6,7 @@ import ImportJobList from './ImportJobList.vue'
 const appStore = useAppStore()
 
 const title = computed(() =>
-  appStore.jobs.length > 1 ? `Reading ${appStore.jobs.length} captures` : 'Reading capture',
+  appStore.jobs.length > 1 ? `Reading ${appStore.jobs.length} files` : 'Reading file',
 )
 
 // Every file failed and there is no session to show: keep the rows up with
@@ -41,7 +41,7 @@ const allFailed = computed(
             <path d="M8 4.5v4M8 11h.01" stroke-linecap="round" />
           </svg>
         </span>
-        <h2 class="text-sm font-semibold text-text-primary">Couldn’t read that capture</h2>
+        <h2 class="text-sm font-semibold text-text-primary">Couldn’t read that</h2>
       </div>
       <p class="text-sm leading-relaxed text-text-secondary">{{ appStore.error }}</p>
       <button
@@ -53,10 +53,14 @@ const allFailed = computed(
     </div>
 
     <!-- Loading: one bar per file, stage text beside it -->
-    <div v-else class="flex w-80 flex-col gap-5">
+    <div v-else class="flex w-96 flex-col gap-5">
+      <!-- Hook for the loading animation: whatever is put in this slot sits
+           above the title while a batch is being read. `loading` is false
+           once every file has finished (all of them failed). -->
+      <slot name="animation" :loading="appStore.loading" />
       <div>
         <h1 class="text-lg font-semibold text-text-primary">
-          {{ allFailed ? 'Couldn’t read these captures' : title }}
+          {{ allFailed ? 'Couldn’t read these files' : title }}
         </h1>
         <p class="mt-1 text-sm text-text-muted">This stays on your machine.</p>
       </div>

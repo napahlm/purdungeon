@@ -300,17 +300,14 @@ impl Survey {
     /// The device at `address`, added if the file has not mentioned it yet.
     /// For tools that spread one device over several records.
     pub fn device_at(&mut self, address: IpAddr) -> &mut Device {
-        let index = match self
+        let known = self
             .devices
             .iter()
-            .position(|d| d.addresses.contains(&address))
-        {
-            Some(index) => index,
-            None => {
-                self.devices.push(Device::at(address));
-                self.devices.len() - 1
-            }
-        };
+            .position(|d| d.addresses.contains(&address));
+        let index = known.unwrap_or_else(|| {
+            self.devices.push(Device::at(address));
+            self.devices.len() - 1
+        });
         &mut self.devices[index]
     }
 }

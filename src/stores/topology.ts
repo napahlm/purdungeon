@@ -379,8 +379,7 @@ export const useTopologyStore = defineStore('topology', () => {
     // or the cross-zone view is about what was active, so there they go.
     const keepIdle = !timelineStore.filtering && !crossZoneOnly.value
     return visibleNodes.value.filter(
-      (n) =>
-        activeHostIds.has(n.host.id) || (keepIdle && !hostsWithTraffic.value.has(n.host.id)),
+      (n) => activeHostIds.has(n.host.id) || (keepIdle && !hostsWithTraffic.value.has(n.host.id)),
     )
   })
 

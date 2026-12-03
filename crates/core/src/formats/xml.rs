@@ -2,7 +2,7 @@
 //! are not UTF-8, attribute access that survives a malformed attribute, and
 //! element text with its entity references resolved.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
@@ -151,37 +151,18 @@ pub fn push_text(event: &Event<'_>, out: &mut String) {
         Event::CData(data) => out.push_str(data),
         Event::GeneralRef(reference) => match reference.resolve_char_ref() {
             Ok(Some(ch)) => out.push(ch),
-            Ok(None) => match quick_xml::escape::resolve_predefined_entity(reference) {
-                Some(resolved) => out.push_str(resolved),
-                None => {
+            Ok(None) => {
+                if let Some(resolved) = quick_xml::escape::resolve_predefined_entity(reference) {
+                    out.push_str(resolved);
+                } else {
                     out.push('&');
                     out.push_str(reference);
                     out.push(';');
                 }
-            },
+            }
             Err(_) => out.push('\u{FFFD}'),
         },
         _ => {}
-    }
-}
-
-/// Read up to the end of the element whose start tag was just consumed and
-/// return its text content, nested markup dropped.
-pub fn element_text<R: BufRead>(
-    reader: &mut Reader<R>,
-    buf: &mut Vec<u8>,
-) -> Result<String, quick_xml::Error> {
-    let mut text = String::new();
-    let mut depth = 0usize;
-    loop {
-        buf.clear();
-        match reader.read_event_into(buf)? {
-            Event::Start(_) => depth += 1,
-            Event::End(_) if depth == 0 => return Ok(text),
-            Event::End(_) => depth -= 1,
-            Event::Eof => return Ok(text),
-            event => push_text(&event, &mut text),
-        }
     }
 }
 
@@ -225,14 +206,18 @@ mod tests {
     }
 
     #[test]
-    fn element_text_resolves_references() {
-        let mut xml = reader(&b"<a>x &amp; y &#65;<b>in</b><![CDATA[<raw>]]></a>"[..]);
+    fn text_events_resolve_references() {
+        let mut xml = reader(&b"<a>x &amp; y &#65;<b>in</b><![CDATA[<raw>]]> &unknown;</a>"[..]);
         let mut buf = Vec::new();
-        assert!(matches!(
-            xml.read_event_into(&mut buf).unwrap(),
-            Event::Start(_)
-        ));
-        assert_eq!(element_text(&mut xml, &mut buf).unwrap(), "x & y Ain<raw>");
+        let mut text = String::new();
+        loop {
+            buf.clear();
+            match xml.read_event_into(&mut buf).unwrap() {
+                Event::Eof => break,
+                event => push_text(&event, &mut text),
+            }
+        }
+        assert_eq!(text, "x & y Ain<raw> &unknown;");
     }
 
     #[test]

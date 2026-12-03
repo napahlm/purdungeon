@@ -878,10 +878,17 @@ fn the_three_files_of_one_run_count_once() {
     let (session, _) = open("plant/plant.xml");
     for name in ["plant/plant.nmap", "plant/plant.gnmap"] {
         let imported = add(&session, name);
-        assert_eq!(imported.source.duplicate_of.as_deref(), Some("plant.xml"), "{name}");
+        assert_eq!(
+            imported.source.duplicate_of.as_deref(),
+            Some("plant.xml"),
+            "{name}"
+        );
         assert_eq!(imported.source.devices, 0);
     }
-    assert_eq!(serde_json::to_string_pretty(&summarize(&session)).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_string_pretty(&summarize(&session)).unwrap(),
+        expected
+    );
 
     // Poorest first: each richer file takes the place of the one before.
     let (session, _) = open("plant/plant.gnmap");
@@ -890,7 +897,10 @@ fn the_three_files_of_one_run_count_once() {
     let xml = add(&session, "plant/plant.xml");
     assert_eq!(xml.source.replaced.as_deref(), Some("plant.nmap"));
     assert_eq!(session.sources().unwrap().len(), 1);
-    assert_eq!(serde_json::to_string_pretty(&summarize(&session)).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_string_pretty(&summarize(&session)).unwrap(),
+        expected
+    );
 }
 
 // ── Nessus ──────────────────────────────────────────────────────────────────
@@ -952,5 +962,113 @@ fn masscan_outputs_agree_on_open_ports() {
         .cloned()
         .collect();
     assert_eq!(ports("plant/masscan.xml", "masscan-xml"), without_banner);
-    assert_eq!(ports("plant/masscan.gnmap", "masscan-grepable"), without_banner);
+    assert_eq!(
+        ports("plant/masscan.gnmap", "masscan-grepable"),
+        without_banner
+    );
+}
+
+// ── The capture that goes with the plant's scans ────────────────────────────
+
+/// `plant/plant.pcap` is the synthetic identity capture written to disk, so
+/// the plant can be loaded as a folder (and by the `dump` example) exactly
+/// as a user would drop it. It must stay what its builder produces.
+#[test]
+fn the_plant_capture_is_what_its_builder_writes() {
+    let path = fixture("plant/plant.pcap");
+    let bytes = common::write_pcap(&common::identity::identity_capture());
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+        return;
+    }
+    let committed = std::fs::read(&path)
+        .unwrap_or_else(|_| panic!("missing {}; run `just golden-update`", path.display()));
+    assert!(
+        committed == bytes,
+        "{} no longer matches identity_capture(); run `just golden-update`",
+        path.display()
+    );
+}
+
+/// The whole plant folder, the way a user would drop it: a capture, the
+/// three files of one nmap run, a Nessus report and its CSV, masscan
+/// output, and (once their readers land) tables and an inventory.
+#[test]
+fn the_plant_capture_stitches_with_its_scans() {
+    // Built here rather than read from the fixture, so this test does not
+    // depend on the one above having written it during a golden update.
+    let capture = pcap("plant.pcap", &common::identity::identity_capture());
+    let (session, _) = capture.open();
+    for name in [
+        "plant/plant.xml",
+        "plant/plant.nessus",
+        "plant/masscan.json",
+    ] {
+        add(&session, name);
+    }
+    let hosts = session.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.10.1");
+    assert!(plc.observed);
+    let detail = session.host_detail(plc.id).unwrap();
+    // One port, three tools: listed once, credited to all of them.
+    let modbus = detail.services.iter().find(|s| s.port == 502).unwrap();
+    assert_eq!(modbus.tools, vec!["nessus", "nmap", "masscan"]);
+    assert_eq!(
+        detail
+            .sightings
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["plant.pcap", "plant.xml", "plant.nessus", "masscan.json"]
+    );
+    // nmap and Nessus traced the same path; it is drawn once.
+    let links = session.route_links().unwrap();
+    assert_eq!(links.len(), 4);
+    assert!(links.iter().any(|l| l.sources.len() == 2));
+    assert!(session.questions().unwrap().is_empty());
+}
+
+// ── The shell's file associations ───────────────────────────────────────────
+
+/// The extensions the desktop app registers for must be ones the registry
+/// knows, and the formats with an extension of their own must be registered:
+/// the two lists live in different files and are easy to let drift.
+#[test]
+fn file_associations_follow_the_registry() {
+    let known = purdungeon_core::formats::known_extensions();
+    let conf_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri");
+    let extensions = |file: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(conf_dir.join(file)).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(&text).unwrap();
+        conf["bundle"]["fileAssociations"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{file} has no file associations"))
+            .iter()
+            .flat_map(|a| a["ext"].as_array().unwrap().clone())
+            .map(|e| e.as_str().unwrap().to_string())
+            .collect()
+    };
+    for file in ["tauri.conf.json", "tauri.macos.conf.json"] {
+        let registered = extensions(file);
+        for ext in &registered {
+            assert!(
+                known.contains(&ext.as_str()),
+                "{file} registers .{ext}, which no format in the registry uses"
+            );
+        }
+        // Extensions that mean one thing; generic ones (.xml, .csv, .txt)
+        // are only offered where the OS lets an app be a non-default opener.
+        for ext in ["pcap", "pcapng", "cap", "nmap", "gnmap", "nessus"] {
+            assert!(
+                registered.iter().any(|e| e == ext),
+                "{file} does not register .{ext}"
+            );
+        }
+    }
+    // macOS repeats the base list (a platform file replaces the array) and
+    // adds the generic extensions as an alternate opener.
+    let mac = extensions("tauri.macos.conf.json");
+    for ext in extensions("tauri.conf.json") {
+        assert!(mac.contains(&ext), "tauri.macos.conf.json dropped .{ext}");
+    }
 }

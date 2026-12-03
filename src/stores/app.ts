@@ -1,6 +1,12 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { ImportResult, LinkLayerCounts, SkippedPackets } from '@/types/network'
+import type {
+  ImportResult,
+  InputFile,
+  LinkLayerCounts,
+  SkippedPackets,
+  SourceKind,
+} from '@/types/network'
 import { addDecoded, addSkipped, emptyDecoded, emptySkipped } from '@/utils/skipped'
 
 /** Backend stages arrive over the `import-stage` event; `building-view`
@@ -13,6 +19,8 @@ export type ImportStage =
   | 'surfacing-findings'
   | 'building-view'
 
+/** `reading-packets` is the backend's name for reading the file, whatever
+ *  it holds; the row says what is being read (see `jobStatusText`). */
 export const IMPORT_STAGES: { id: ImportStage; label: string }[] = [
   { id: 'reading-packets', label: 'Reading packets' },
   { id: 'identifying-devices', label: 'Identifying devices' },
@@ -24,19 +32,24 @@ export const IMPORT_STAGES: { id: ImportStage; label: string }[] = [
 
 export type ImportJobStatus = 'queued' | 'running' | 'done' | 'failed'
 
-/** One capture in the import queue: a row with its own progress bar. */
+/** One file in the import queue: a row with its own progress bar. */
 export interface ImportJob {
   id: number
   path: string
+  /** What the file is, as the backend identified it by content. */
+  formatLabel: string | null
+  kind: SourceKind | null
   status: ImportJobStatus
   /** Backend stage while running. */
   stage: ImportStage | null
-  /** 0-1 through the file while reading packets. */
+  /** 0-1 through the file while it is being read. */
   progress: number
-  /** Decoded frames once done. */
-  packets: number
+  /** What it added, once done: "1,204 packets", "12 devices · 31 open ports". */
+  outcome: string | null
   /** Why it failed. */
   message: string | null
+  /** Things worth knowing about a file that did load. */
+  notes: string[]
 }
 
 /** Share of a job's bar given to reading the file; the analysis stages split
@@ -67,21 +80,28 @@ export function jobStatusText(job: ImportJob): string {
     case 'failed':
       return job.message ?? 'Failed'
     case 'done':
-      return job.packets > 0 ? `${job.packets.toLocaleString()} packets` : 'Nothing readable'
+      return job.outcome ?? 'Done'
     case 'running': {
-      const label = IMPORT_STAGES.find((s) => s.id === job.stage)?.label ?? 'Starting'
       const reading = job.stage === null || job.stage === 'reading-packets'
-      return reading ? `${label} · ${Math.round(job.progress * 100)}%` : label
+      if (reading) {
+        // A scan or a table holds devices, not packets.
+        const what = job.kind === null || job.kind === 'capture' ? 'packets' : 'devices'
+        return `Reading ${what} · ${Math.round(job.progress * 100)}%`
+      }
+      return IMPORT_STAGES.find((s) => s.id === job.stage)?.label ?? 'Starting'
     }
   }
 }
 
-/** One capture that has been stitched into the current session: a file, or
- *  a finished live run on an interface. */
+/** One source that has been stitched into the current session: a file of
+ *  any kind, or a finished live run on an interface. */
 export interface CaptureSource {
   label: string
   kind: 'file' | 'live'
-  packets: number
+  /** What it is ("pcap capture", "nmap XML"); null for a live run. */
+  format: string | null
+  /** What it added, in a few words. */
+  summary: string
 }
 
 export type SessionKind = 'file' | 'live'
@@ -144,15 +164,20 @@ export const useAppStore = defineStore('app', () => {
   )
   const totalFramesRead = computed(() => framesRead.value + (liveCounts.value?.frames_read ?? 0))
 
-  function enqueue(paths: string[]): ImportJob[] {
-    const created: ImportJob[] = paths.map((path) => ({
+  /** Queue the files the backend identified. One it could not make sense
+   *  of still gets its row, already failed, saying what it is instead. */
+  function enqueue(files: InputFile[]): ImportJob[] {
+    const created: ImportJob[] = files.map((file) => ({
       id: nextJobId++,
-      path,
-      status: 'queued',
+      path: file.path,
+      formatLabel: file.format_label,
+      kind: file.kind,
+      status: file.problem === null ? 'queued' : 'failed',
       stage: null,
       progress: 0,
-      packets: 0,
-      message: null,
+      outcome: null,
+      message: file.problem,
+      notes: [],
     }))
     jobs.value = [...jobs.value, ...created]
     error.value = null
@@ -178,8 +203,8 @@ export const useAppStore = defineStore('app', () => {
     updateJob(id, patch)
   }
 
-  function finishJob(id: number, packets: number) {
-    updateJob(id, { status: 'done', stage: null, progress: 1, packets })
+  function finishJob(id: number, outcome: string, notes: string[] = []) {
+    updateJob(id, { status: 'done', stage: null, progress: 1, outcome, notes })
   }
 
   function failJob(id: number, message: string) {
@@ -191,11 +216,11 @@ export const useAppStore = defineStore('app', () => {
     jobs.value = jobs.value.filter((j) => j.status === 'queued' || j.status === 'running')
   }
 
-  /** A fresh capture replaces the session: it becomes the first source. */
-  function setLoadedFile(path: string, packets: number, counts?: ImportCounts) {
+  /** The first file opens the session: it becomes the first source. */
+  function setLoadedFile(path: string, format: string, summary: string, counts?: ImportCounts) {
     sessionName.value = path
     sessionKind.value = 'file'
-    sources.value = [{ label: path, kind: 'file', packets }]
+    sources.value = [{ label: path, kind: 'file', format, summary }]
     skipped.value = counts?.skipped ?? emptySkipped()
     decoded.value = counts?.decoded ?? emptyDecoded()
     framesRead.value = counts?.frames_read ?? 0
@@ -203,9 +228,9 @@ export const useAppStore = defineStore('app', () => {
     error.value = null
   }
 
-  /** An appended capture joins the existing source list. */
-  function addSource(path: string, packets: number, counts?: ImportCounts) {
-    sources.value = [...sources.value, { label: path, kind: 'file', packets }]
+  /** A stitched file joins the existing source list. */
+  function addSource(path: string, format: string, summary: string, counts?: ImportCounts) {
+    sources.value = [...sources.value, { label: path, kind: 'file', format, summary }]
     if (counts) {
       skipped.value = addSkipped(skipped.value, counts.skipped)
       decoded.value = addDecoded(decoded.value, counts.decoded)
@@ -230,7 +255,15 @@ export const useAppStore = defineStore('app', () => {
 
   /** The capture stopped: its counts become a source of their own. */
   function finishLiveSource(iface: string, counts: ImportResult) {
-    sources.value = [...sources.value, { label: iface, kind: 'live', packets: counts.packet_count }]
+    sources.value = [
+      ...sources.value,
+      {
+        label: iface,
+        kind: 'live',
+        format: null,
+        summary: `${counts.packet_count.toLocaleString()} pkts`,
+      },
+    ]
     skipped.value = addSkipped(skipped.value, counts.skipped)
     decoded.value = addDecoded(decoded.value, counts.decoded)
     framesRead.value += counts.frames_read

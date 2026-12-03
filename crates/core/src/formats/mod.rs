@@ -299,6 +299,7 @@ pub fn detect(path: &Path) -> Result<Format, CoreError> {
     sniff(&head, extension.as_deref()).map_err(CoreError::Unrecognized)
 }
 
+/// `what` is a sentence saying what the file looks like.
 fn unrecognised(what: &str) -> String {
     format!("{what} purdungeon reads {READS}.")
 }
@@ -336,10 +337,10 @@ fn sniff_xml(text: &str) -> Result<Format, String> {
                 .to_string(),
         ),
         Some((root, _)) => Err(unrecognised(&format!(
-            "This is an XML file, but not a scan result (its root element is <{root}>);"
+            "This is an XML file, but not a scan result (its root element is <{root}>)."
         ))),
         None => Err(unrecognised(
-            "This looks like XML, but it has no root element;",
+            "This looks like XML, but it has no root element.",
         )),
     }
 }
@@ -368,7 +369,7 @@ fn sniff_binary(head: &[u8]) -> Option<Result<Format, String>> {
     let probe = &head[..head.len().min(1024)];
     if !text::is_utf16(head) && probe.contains(&0) {
         return Some(Err(unrecognised(
-            "This is a binary file, but not a packet capture;",
+            "This is a binary file, but not a packet capture.",
         )));
     }
     None
@@ -392,7 +393,7 @@ pub fn sniff(head: &[u8], extension: Option<&str>) -> Result<Format, String> {
         return if masscan::looks_like_json(text) {
             Ok(Format::MasscanJson)
         } else {
-            Err(unrecognised("This is a JSON file, but not masscan output;"))
+            Err(unrecognised("This is a JSON file, but not masscan output."))
         };
     }
     if let Some(format) = nmap_text::sniff(text, extension) {
@@ -411,7 +412,7 @@ pub fn sniff(head: &[u8], extension: Option<&str>) -> Result<Format, String> {
         Ok(()) => Ok(Format::Inventory),
         Err(Some(reason)) => Err(reason),
         Err(None) => Err(unrecognised(
-            "This is a text file, but nothing in it looks like scan output or a device table;",
+            "This is a text file, but nothing in it looks like scan output or a device table.",
         )),
     }
 }

@@ -104,15 +104,12 @@ impl Known {
         })?;
         for row in rows {
             let (id, ip, mac) = row?;
-            match ip {
-                Some(ip) => {
-                    known.by_ip.insert(identity::parse_stored_ip(&ip)?, id);
-                }
-                None => {
-                    known.addressless.insert(id);
-                    if let Some(mac) = parse_mac(&mac) {
-                        known.mac_only.insert(mac, id);
-                    }
+            if let Some(ip) = ip {
+                known.by_ip.insert(identity::parse_stored_ip(&ip)?, id);
+            } else {
+                known.addressless.insert(id);
+                if let Some(mac) = parse_mac(&mac) {
+                    known.mac_only.insert(mac, id);
                 }
             }
         }
@@ -245,15 +242,14 @@ fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
         let identity = device
             .macs
             .first()
-            .filter(|mac| !fronting.contains(*mac) && !is_shared_mac(mac));
-        match identity.and_then(|mac| by_mac.get(mac).copied()) {
-            Some(index) => out[index].absorb(device.clone()),
-            None => {
-                if let Some(mac) = identity {
-                    by_mac.insert(*mac, out.len());
-                }
-                out.push(device.clone());
+            .filter(|mac| !fronting.contains(*mac) && !is_shared_mac(**mac));
+        if let Some(index) = identity.and_then(|mac| by_mac.get(mac).copied()) {
+            out[index].absorb(device.clone());
+        } else {
+            if let Some(mac) = identity {
+                by_mac.insert(*mac, out.len());
             }
+            out.push(device.clone());
         }
     }
     // The address the device is known by: IPv4 before IPv6.
@@ -343,7 +339,7 @@ impl Fold<'_> {
             .macs
             .first()
             .copied()
-            .filter(|mac| !is_shared_mac(mac) && !self.fronting.contains(mac))
+            .filter(|mac| !is_shared_mac(*mac) && !self.fronting.contains(mac))
     }
 
     /// Find the device a record describes, or add it. The order is the
@@ -620,7 +616,7 @@ impl Fold<'_> {
     /// addresses) are kept without being treated as an identity.
     fn put_macs(&mut self, host: i64, device: &Device, seen: (f64, f64)) -> Result<(), CoreError> {
         let identity = self.identity_mac(device);
-        for mac in device.macs.iter().filter(|m| !is_shared_mac(m)) {
+        for mac in device.macs.iter().filter(|m| !is_shared_mac(**m)) {
             let first_hand = identity == Some(*mac);
             let confidence = if first_hand {
                 OWN_MAC_CONFIDENCE

@@ -1,7 +1,9 @@
 # purdungeon
 
-Drop a packet capture on the window, or point it at a network interface, and see the OT network inside it: every device, its likely role, where it sits in the Purdue model, who it talks to, and which of those conversations deserve a closer look.
-Industrial networks are mapped by listening, not scanning, because an active probe can knock over a controller; purdungeon turns a passive capture from a span port into a reviewable topology in seconds, with every claim traced back to the packets that made it.
+Drop whatever you already have about a network on the window, in any mix, and see the OT network inside it: every device, its likely role, where it sits in the Purdue model, who it talks to, and which of those conversations deserve a closer look.
+Packet captures, nmap, Nessus and masscan results, ARP tables and CSV inventories all stitch into one network; or point it at an interface and watch the network draw itself.
+Industrial networks are mapped by listening, not scanning, because an active probe can knock over a controller; purdungeon turns a passive capture from a span port into a reviewable topology in seconds, and folds in the scans and lists that already exist without ever sending a packet itself.
+Every claim is traced back to the packets or the file that made it.
 It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GRASSMARLIN): a Rust analysis core under a small Tauri and Vue desktop app, fully offline, nothing leaves the process.
 
 ![purdungeon showing three stitched sample captures as a Purdue-layered topology](docs/images/screenshot.png)
@@ -14,6 +16,7 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 2. **Collects evidence.** What devices say about themselves over DHCP, NetBIOS, mDNS, LLMNR, SNMP, LLDP and CDP is kept as rows of device, kind, value, source protocol, confidence and count.
    Names, MAC addresses and switches that only ever announce themselves come from here.
 3. **Infers roles.** Every host gets a role (PLC, SCADA/master, HMI, engineering workstation, historian, network gear, server, workstation) and a Purdue level, from its traffic first and its evidence second, each as a best guess with a confidence and a quoted reason.
+   Where traffic says nothing, an inventory's stated role and level come first, then what the device says about itself, then what a scan found: a device type, a place on traced routes, a control protocol it listens on.
    Both are overridable in the UI.
 4. **Draws the Purdue view.** Devices sit in horizontal bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked.
    Node colour is the level, the shape and glyph are the role, link colour is the protocol family and link width is volume.
@@ -21,10 +24,36 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 5. **Surfaces findings.** A list of what a consultant checks first: cross-zone conduits, who writes to controllers, external addresses on OT segments, scan-like behaviour, cleartext control protocols.
    Each finding highlights its devices and conversations on the canvas.
 6. **Explains on click.** Any device or link opens a panel with identity, classification, the evidence behind both, per-register read/write activity, function-code breakdown and polling cadence.
-7. **Stitches captures.** Several files from the same site load as one session, each with its own progress bar.
-8. **Captures live.** Pick an interface on the Capture tab (libpcap; Npcap on Windows), optionally with a BPF filter, and watch frames arrive in a Wireshark-sized packet list: source, destination, protocol, length and info, with Modbus function codes and register ranges decoded, running counters and the kernel's own drop counts, a quick text filter, and the decoded fields of any packet you click.
-   The topology updates as devices and conversations appear, without losing your pan, zoom, positions or time window, and the capture can be saved as a pcap when you stop.
-   A live capture stitches into whatever is already loaded, the same as a dropped file.
+7. **Stitches everything into one network.** Drop any mix of files, or a whole folder; each gets its own row and progress bar and says plainly what it is, or that it is not something purdungeon reads.
+   What a file is comes from its content, not its name, so nmap XML saved as `.txt` is still nmap XML.
+   See [what it reads](#what-it-reads) for the formats.
+8. **Knows listening from talking.** A scan proves a port is open, not that anyone uses it, so a scan never draws a conversation.
+   Open ports are listed on the device; a device only scans have seen is drawn as an outline that fills in the moment a capture sees it talk; and routes from `nmap --traceroute` or Nessus appear as their own dotted links, with a toggle, never mixed with traffic.
+9. **Makes one device of one device.** The same device seen by several sources is matched MAC first, then by address, then by name: a switch heard only in CDP gains its address when a scan finds its MAC, and an interface that moved to a new lease is still one device, with both addresses.
+   Every fact keeps the tool and file that stated it, visible in the device panel.
+10. **Asks only what it cannot work out.** When the files disagree in a way that changes the map (one address with two different interfaces, a file that looks like another site or another year, a scan that traced routes without saying where it ran from), it applies a sensible default, says so, and offers the alternative.
+    Nothing waits on an answer, and an answer holds for whatever is added later.
+11. **Captures live.** Pick an interface on the Capture tab (libpcap; Npcap on Windows), optionally with a BPF filter, and watch frames arrive in a Wireshark-sized packet list: source, destination, protocol, length and info, with Modbus function codes and register ranges decoded, running counters and the kernel's own drop counts, a quick text filter, and the decoded fields of any packet you click.
+    The topology updates as devices and conversations appear, without losing your pan, zoom, positions or time window, and the capture can be saved as a pcap when you stop.
+    A live capture stitches into whatever is already loaded, the same as a dropped file.
+
+## What it reads
+
+Detection is by content: the extension only settles a tie the content leaves open.
+A file that is not understood says what it looks like and what would be read instead.
+
+| Source | Formats | What it contributes |
+|--------|---------|---------------------|
+| Packet captures | pcap, pcapng; a live interface | Devices, conversations, identity evidence, Modbus detail. The only source of traffic. |
+| nmap | XML (`-oX`), normal (`-oN`, or a saved terminal session), grepable (`-oG`) | Addresses, MACs and vendors, hostnames, open ports with service detection, OS and device type, traced routes, where the scan ran from, and the NSE scripts that describe a device (`s7-info`, `enip-info`, `modbus-discover`, `bacnet-info`, `nbstat`, `smb-os-discovery`, `snmp-sysdescr`, ...). |
+| Nessus | `.nessus` (v2), CSV export | Addresses, MACs, names, OS and device type, open ports, SNMP system details, traced routes, the scanner's address. A finding contributes the port it was found on and nothing else. |
+| masscan | XML, JSON, list (`-oL`), grepable | Open ports, and what a banner names. |
+| ARP and neighbour tables | `arp -a` (Windows, macOS, Linux), `arp -n`, `ip neigh`, Cisco `show ip arp`, and other tables with one address and one MAC per line | Address to MAC, first hand, and the machine the table was taken on. |
+| Asset inventories | CSV, semicolon or tab separated, with or without a header row | Names, addresses, MACs, vendor, model, serial, firmware, location, and the role and Purdue level the owner assigns, which outrank what purdungeon would guess. |
+
+The three files `nmap -oA` writes are one scan: whichever arrive, in whatever order, the richest one is kept (XML over normal over grepable) and the others are recognised as the same run.
+The same file dropped twice is one source.
+Text outputs carry the scanner's local time without a zone and are read as UTC; the XML outputs carry real timestamps.
 
 ## Install
 
@@ -40,11 +69,14 @@ pnpm dev            # desktop app with hot reload
 pnpm build          # release binary and installers under target/release/bundle
 ```
 
-On first run, click **open the sample captures** on the start screen, or pass captures on the command line:
+On first run, click **open the sample captures** on the start screen, or pass files or folders on the command line:
 
 ```bash
 ./target/debug/purdungeon examples/icsnpp-profinet-mixed.pcap
+./target/debug/purdungeon ~/engagements/plant-a/
 ```
+
+purdungeon also registers as an opener for `.pcap`, `.pcapng`, `.cap`, `.nmap`, `.gnmap` and `.nessus` files, and on macOS offers itself under "Open With" for `.xml`, `.json`, `.csv` and `.txt` without ever becoming their default.
 
 The three captures in [`examples/`](examples/README.md) are small public ICS traces from CISA's ICSNPP project.
 
@@ -66,24 +98,32 @@ The desktop app is a thin Tauri shell that exposes the crate over IPC, and a Vue
 That split keeps the hot path (parsing a 200 MB capture) in Rust on a worker thread, keeps the UI responsive, and leaves the core reusable from a CLI or a test harness.
 
 ```
-pcap / pcapng
-     |
-     v
+pcap / pcapng / live interface        nmap, Nessus, masscan, ARP tables, inventories
+     |                                      |
+     v                                      v
 crates/core  (Rust, purdungeon-core)
+  formats/    the registry of everything readable, the detector that tells files apart by content, and the
+              pure readers that turn a scan result or table into a neutral survey of devices
   ingest/     pcap-parser + etherparse: link-type normalisation, frame classification, VLAN, cooked captures;
-              the Ingester folds frames into the session from any source and checkpoints what changed
+              the Ingester folds frames into the session from any source and checkpoints what changed;
+              survey folds a scan or table in: identity (MAC, address, name), provenance, never a conversation
   protocols/  pure decoders, bytes in and facts out: Modbus, ARP, LLDP, CDP, DHCP, DNS/mDNS/LLMNR, NetBIOS, SNMP
-  store/      one SQLite file per session: hosts, connections, packets, evidence, modbus_events, findings, node_positions
-  analysis/   identity resolution, protocol naming, role and Purdue inference, findings
+  store/      one SQLite file per session: hosts, connections, packets, evidence, modbus_events, findings,
+              node_positions; sources (every file and live run), host_sources (who saw what), services (open
+              ports), route_hops, host_addresses; identity (merging and splitting devices)
+  analysis/   identity resolution, protocol naming, role and Purdue inference, findings, questions
   live/       writer (batches of live frames, analysis re-run when something changed), spool (every frame as a pcap),
               summary (one list row per packet), ring (the last 200k rows), driver (libpcap, behind the `capture` feature)
      |
-     |  Session { import, add_capture, live_writer, hosts, connections, host_detail, findings, ... }
+     |  Session { open, add, live_writer, hosts, connections, host_detail, findings, sources, route_links,
+     |            questions, answer_question, ... }
      v
 src-tauri  (Rust, Tauri 2)
-  commands/import.rs   runs an import on the blocking pool, emits import-progress and import-stage events
-  commands/query.rs    async read commands over the session, so a slow query never freezes the window
-  commands/open.rs     captures from the command line, OS "Open with", and the bundled samples
+  commands/import.rs   inspects dropped files and folders, runs an import on the blocking pool,
+                       emits import-progress and import-stage events
+  commands/query.rs    async read commands over the session, so a slow query never freezes the window;
+                       answers to questions
+  commands/open.rs     files from the command line, OS "Open with", and the bundled samples
   commands/capture.rs  interfaces, start/stop, packet pages, packet detail, save as pcap; emits capture-tick
      |
      |  invoke() / listen()
@@ -92,14 +132,21 @@ src  (TypeScript, Vue 3 + Pinia + Konva + Tailwind)
   composables/useTauri.ts        the IPC surface, the import queue (one worker, one row per file), the live refresh
   composables/useLiveCapture.ts  capture-tick -> at most one topology refresh a second
   stores/                        app (session, views, jobs, frame accounting), topology (graph, layout, filters,
-                                 search), timeline, capture (status, packet list state)
-  canvas/                        Konva renderers for nodes and links, palette from the CSS design tokens
-  components/                    canvas, panels, findings, filters, timeline, loading, capture/ (the Capture tab)
+                                 search, routes, questions), timeline, capture (status, packet list state)
+  canvas/                        Konva renderers for nodes, links and traced routes, palette from the CSS design tokens
+  components/                    canvas, panels, findings, questions, filters, timeline, loading, capture/ (the Capture tab)
 ```
 
 A few decisions worth knowing:
 
 - **Everything is a row.** Hosts, conversations, evidence and findings live in a per-session SQLite database, written once at the end of a parse. Every number in the UI is a query, and every claim in a report can be traced to the packets behind it.
+- **Every fact names its source.** Each capture, live run and imported file is a row in `sources`, and every sighting, piece of evidence, open port and traced hop points at the one that stated it.
+  That is what lets the device panel say which tool and file a name came from, and what lets a file be taken out of the session again with everything only it contributed.
+- **Listening is not talking.** Scans write to `services` and `route_hops`, never to `connections`.
+  The golden tests pin that importing a scan leaves the conversation count where it was.
+- **A device is an interface, found MAC first.** A source that asked the device or its segment (a scan, an ARP table) can tie a MAC to an address first hand, so it can merge two rows a capture kept apart; a capture alone never does, because beyond a router every frame carries the router's MAC.
+  A MAC that answers for several addresses in one file (proxy ARP, a NAT gateway) and the virtual MACs of VRRP, HSRP and GLBP are never an identity.
+- **Questions are derived, answers are kept.** Like findings, the list of open questions is rebuilt by every analysis run; what the user answered is stored on its own and re-applied to whatever arrives later.
 - **Frame accounting reconciles.** `frames_read == packet_count + skipped` always holds, and the header shows what was skipped and why.
 - **Roles are guesses, labelled as such.** Traffic outranks self-description, self-description outranks fingerprints, and each role quotes its reason. Overrides are stored, never inferred away.
 - **Colour means one thing.** Node colour is the Purdue level, link colour is the protocol family, and amber and coral are reserved for findings and cross-zone traffic. `src/style.css` is the single source of colour; the canvas reads the same tokens at runtime.
@@ -122,11 +169,19 @@ A few decisions worth knowing:
 | `just golden-update` | Rewrite the golden snapshots after an intended behaviour change |
 
 `cargo test -p purdungeon-core` runs unit tests, end-to-end imports of synthetic captures that exercise every frame type the reader handles, golden-file tests, and the live-ingest tests, which stream the same synthetic captures through the live writer in batches and compare the result with a one-shot import.
+`tests/sources.rs` does the same for everything that is not a capture: one made-up plant under `tests/fixtures/plant/`, described the way each tool would describe it, with a golden snapshot per format and tests for stitching, identity and each kind of question.
+Every fixture is synthetic; no real scan output is committed.
 `cargo test -p purdungeon-core --features capture` adds the libpcap driver's error paths, which need no capture rights.
 The driver tests that open an interface (a silent one must stop promptly; a loopback datagram must arrive whole and on time) are ignored by default; `sudo -E cargo test -p purdungeon-core --features capture --test live -- --ignored` runs them.
 A golden test imports a fixed capture, summarises what the core made of it (frame accounting, devices, conversations by protocol, VLANs, evidence) and compares that summary with a committed JSON snapshot under `crates/core/tests/golden/`.
 The committed captures are the ones in `examples/`, checked by sha256; larger ones are fetch-only and checked with `just golden-corpus` once downloaded.
 When a change intentionally alters what the core reports, `just golden-update` rewrites the snapshots; the diff is the behaviour change, review it as such.
+
+To see what the core makes of a set of files without the desktop app, the `dump` example prints, as JSON, the outcome of each import and the whole session after it:
+
+```bash
+cargo run -p purdungeon-core --example dump -- capture.pcap scan.xml inventory.csv
+```
 
 CI runs on Linux and Windows: fmt, clippy, the core tests (on Linux also the privileged driver tests, as root), cargo-deny, eslint and a frontend type-check and build.
 On Windows it also builds the app on a runner without Npcap, checks that it imports neither `wpcap.dll` nor the enclave runtime `vertdll.dll`, and that it starts.

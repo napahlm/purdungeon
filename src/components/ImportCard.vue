@@ -11,11 +11,12 @@ let closeTimer: ReturnType<typeof setTimeout> | null = null
 
 const title = computed(() => {
   const n = appStore.jobs.length
-  return n === 1 ? 'Adding a capture' : `Adding ${n} captures`
+  return n === 1 ? 'Adding a file' : `Adding ${n} files`
 })
 
 // Leave the completed rows up a moment so each outcome can be seen, then
-// close. A new drop restarts the batch and cancels the close.
+// close, unless one of them needs reading. A new drop restarts the batch and
+// cancels the close.
 watch(
   () => appStore.loading,
   (loading) => {
@@ -23,7 +24,10 @@ watch(
       clearTimeout(closeTimer)
       closeTimer = null
     }
-    if (!loading && appStore.jobs.length > 0) {
+    // A row that failed, or that has something to say about its file, is
+    // there to be read: it stays until dismissed.
+    const toRead = appStore.jobs.some((j) => j.status === 'failed' || j.notes.length > 0)
+    if (!loading && appStore.jobs.length > 0 && !toRead) {
       closeTimer = setTimeout(() => appStore.clearFinishedJobs(), CLOSE_AFTER_MS)
     }
   },
@@ -35,14 +39,14 @@ onUnmounted(() => {
 })
 </script>
 
-<!-- Captures being added to an open session. Blocks the canvas until the
+<!-- Files being added to an open session. Blocks the canvas until the
      batch is done; the graph rebuilds once at the end. -->
 <template>
   <div
     class="fixed inset-0 z-50 flex items-center justify-center bg-bg-primary/40 backdrop-blur-sm"
   >
     <div
-      class="flex w-80 flex-col gap-4 rounded-2xl border border-border bg-bg-secondary px-6 py-5 shadow-2xl"
+      class="flex w-96 flex-col gap-4 rounded-2xl border border-border bg-bg-secondary px-6 py-5 shadow-2xl"
     >
       <div class="flex items-baseline justify-between gap-3">
         <h2 class="text-sm font-semibold text-text-primary">{{ title }}</h2>

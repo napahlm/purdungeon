@@ -9,14 +9,20 @@ function fileName(path: string): string {
 }
 </script>
 
-<!-- One row per capture in the import queue: name, a bar that tracks bytes
-     read and then the analysis stages, and the stage or outcome beside it. -->
+<!-- One row per file in the import queue: name and what the file is, a bar
+     that tracks bytes read and then the analysis stages, and the stage or
+     outcome beside it. -->
 <template>
   <ul class="flex flex-col gap-3">
     <li v-for="job in appStore.jobs" :key="job.id" class="flex flex-col gap-1.5">
       <div class="flex items-baseline justify-between gap-3">
-        <span class="truncate font-mono text-xs text-text-primary" :title="job.path">
-          {{ fileName(job.path) }}
+        <span class="flex min-w-0 items-baseline gap-2" :title="job.path">
+          <span class="truncate font-mono text-xs text-text-primary">
+            {{ fileName(job.path) }}
+          </span>
+          <span v-if="job.formatLabel" class="shrink-0 text-xs text-text-muted">
+            {{ job.formatLabel }}
+          </span>
         </span>
         <span
           class="flex shrink-0 items-center gap-1 text-xs tabular-nums"
@@ -50,6 +56,14 @@ function fileName(path: string): string {
       </div>
       <p v-if="job.status === 'failed' && job.message" class="text-xs leading-relaxed text-alert">
         {{ job.message }}
+      </p>
+      <!-- What a file that did load wants known about it -->
+      <p
+        v-for="(note, i) in job.status === 'done' ? job.notes : []"
+        :key="i"
+        class="text-xs leading-relaxed text-text-muted"
+      >
+        {{ note }}
       </p>
     </li>
   </ul>

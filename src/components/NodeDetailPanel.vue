@@ -3,7 +3,14 @@ import { ref, computed, watch } from 'vue'
 import { useTopologyStore } from '@/stores/topology'
 import { useAppStore } from '@/stores/app'
 import { useTauri } from '@/composables/useTauri'
-import type { HostDetail, ModbusHostActivity, Role } from '@/types/network'
+import type {
+  Evidence,
+  HostDetail,
+  ModbusHostActivity,
+  Role,
+  ServiceInfo,
+  SourceKind,
+} from '@/types/network'
 import { ROLE_LABELS, ASSIGNABLE_ROLES, effectiveLevel, hostLabel } from '@/types/network'
 import { levelColorFor } from '@/canvas/palette'
 import { formatBytes, formatTime } from '@/utils/format'
@@ -24,6 +31,40 @@ const error = ref<string | null>(null)
 
 const host = computed(() => detail.value?.host ?? null)
 const speaksModbus = computed(() => host.value?.protocols.includes('modbus') ?? false)
+
+/** The tools that described a device no capture has seen talk. */
+const describedBy = computed(() => {
+  const tools: string[] = []
+  for (const sighting of detail.value?.sightings ?? []) {
+    if (sighting.kind !== 'capture' && sighting.kind !== 'live' && !tools.includes(sighting.tool)) {
+      tools.push(sighting.tool)
+    }
+  }
+  return tools
+})
+
+/** A scan's service line: what it is, then what the scanner identified. */
+function serviceText(service: ServiceInfo): string {
+  const product = [service.product, service.version].filter(Boolean).join(' ')
+  return product || service.extra || ''
+}
+
+/** Where a fact came from, for its tooltip: the files that said so. */
+function evidenceTitle(e: Evidence): string {
+  return e.sources.length > 0 ? `${e.value}\n\nfrom ${e.sources.join(', ')}` : e.value
+}
+
+const SIGHTING_KINDS: Record<SourceKind, string> = {
+  capture: 'capture',
+  live: 'live capture',
+  scan: 'scan',
+  table: 'table',
+  inventory: 'inventory',
+}
+
+function openHost(hostId: number | null) {
+  if (hostId !== null && topology.nodesByHostId.has(hostId)) topology.selectNode(hostId)
+}
 
 const levelBadgeColor = computed(() =>
   host.value ? levelColorFor(effectiveLevel(host.value)) : levelColorFor(null),
@@ -182,6 +223,20 @@ function close() {
           <p v-if="host.role_evidence" class="text-xs leading-relaxed text-text-muted">
             {{ host.role_evidence }}
           </p>
+          <!-- Drawn as an outline on the canvas: say what that means here -->
+          <p
+            v-if="!host.observed && !host.is_external"
+            class="flex items-start gap-2 text-xs leading-relaxed text-text-secondary"
+          >
+            <span
+              class="mt-1 inline-block h-2 w-2 shrink-0 rounded-full border"
+              :style="{ borderColor: levelBadgeColor }"
+            />
+            <span>
+              Known from {{ describedBy.join(' and ') || 'a scan' }} only. No capture has seen this
+              device talk.
+            </span>
+          </p>
         </div>
       </PanelSection>
 
@@ -190,6 +245,17 @@ function close() {
           <DetailRow v-if="host.hostname" label="Name" mono>
             {{ host.hostname }}
           </DetailRow>
+          <div
+            v-if="host.ip_address && host.addresses.length"
+            class="flex items-start justify-between gap-3"
+          >
+            <span class="shrink-0 text-text-secondary">Also at</span>
+            <span class="text-right font-mono text-xs leading-relaxed text-text-primary">
+              <template v-for="address in host.addresses" :key="address">
+                {{ address }}<br />
+              </template>
+            </span>
+          </div>
           <DetailRow label="MAC" mono>
             {{ host.mac_address || '-' }}
           </DetailRow>
@@ -215,17 +281,78 @@ function close() {
             {{ formatTime(host.last_seen) }}
           </DetailRow>
           <DetailRow label="Traffic">
-            {{ detail.total_packets.toLocaleString() }} packets ·
-            {{ formatBytes(detail.total_bytes) }}
+            <template v-if="host.observed || detail.total_packets > 0">
+              {{ detail.total_packets.toLocaleString() }} packets ·
+              {{ formatBytes(detail.total_bytes) }}
+            </template>
+            <template v-else>none seen</template>
+          </DetailRow>
+          <DetailRow v-if="detail.routes_through > 0" label="Routes">
+            a hop on the way to {{ detail.routes_through }}
+            {{ detail.routes_through === 1 ? 'device' : 'devices' }}
           </DetailRow>
         </div>
+      </PanelSection>
+
+      <!-- What scans found listening. Never a conversation: a scan proves a
+           port answers, not that anyone talks to it. -->
+      <PanelSection v-if="detail.services.length" :label="`Open ports (${detail.services.length})`">
+        <div class="space-y-1">
+          <div
+            v-for="service in detail.services"
+            :key="`${service.port}/${service.transport}`"
+            class="flex items-baseline gap-2 text-xs"
+            :title="`found by ${service.tools.join(', ')} in ${service.sources.join(', ')}`"
+          >
+            <span class="w-20 shrink-0 font-mono tabular-nums text-text-primary">
+              {{ service.port }}/{{ service.transport }}
+            </span>
+            <span class="w-16 shrink-0 truncate text-text-secondary">
+              {{ service.app_protocol ?? service.name ?? '-' }}
+            </span>
+            <span class="min-w-0 flex-1 truncate text-text-muted">
+              {{ serviceText(service) }}
+            </span>
+          </div>
+        </div>
+        <p class="mt-2 text-xs leading-relaxed text-text-muted">
+          Found open by a scan. Whether anything uses them shows under Conversations.
+        </p>
+      </PanelSection>
+
+      <PanelSection v-if="detail.route.length" label="Route from the scanner">
+        <ol class="space-y-0.5">
+          <li v-for="hop in detail.route" :key="hop.ttl" class="flex items-baseline gap-2 text-xs">
+            <span class="w-5 shrink-0 text-right tabular-nums text-text-muted">{{ hop.ttl }}</span>
+            <button
+              v-if="hop.host_id !== null && hop.host_id !== host.id"
+              class="min-w-0 flex-1 truncate text-left font-mono text-text-primary transition-colors hover:text-accent"
+              @click="openHost(hop.host_id)"
+            >
+              {{ hop.label }}
+            </button>
+            <span
+              v-else-if="hop.host_id !== null"
+              class="min-w-0 flex-1 truncate font-mono text-text-secondary"
+            >
+              {{ hop.label }} (this device)
+            </span>
+            <span v-else class="min-w-0 flex-1 text-text-muted">no answer</span>
+            <span v-if="hop.rtt_ms !== null" class="shrink-0 tabular-nums text-text-muted">
+              {{ hop.rtt_ms.toFixed(1) }} ms
+            </span>
+          </li>
+        </ol>
       </PanelSection>
 
       <PanelSection v-if="detail.evidence.length" :label="`Evidence (${detail.evidence.length})`">
         <div class="space-y-1">
           <div v-for="e in detail.evidence" :key="e.id" class="flex items-baseline gap-2 text-xs">
             <span class="w-24 shrink-0 text-text-secondary">{{ e.kind }}</span>
-            <span class="min-w-0 flex-1 truncate font-mono text-text-primary" :title="e.value">
+            <span
+              class="min-w-0 flex-1 truncate font-mono text-text-primary"
+              :title="evidenceTitle(e)"
+            >
               {{ e.value }}
             </span>
             <span class="shrink-0 tabular-nums text-text-muted">
@@ -234,6 +361,30 @@ function close() {
               >
                 · ×{{ e.count }}</template
               >
+            </span>
+          </div>
+        </div>
+      </PanelSection>
+
+      <PanelSection
+        v-if="detail.sightings.length > 1 || !host.observed"
+        :label="`Seen by (${detail.sightings.length})`"
+      >
+        <div class="space-y-1">
+          <div
+            v-for="sighting in detail.sightings"
+            :key="sighting.source_id"
+            class="flex items-baseline justify-between gap-3 text-xs"
+          >
+            <span class="min-w-0 truncate font-mono text-text-primary" :title="sighting.label">
+              {{ sighting.label }}
+            </span>
+            <span class="shrink-0 text-text-muted">
+              {{
+                sighting.tool === 'capture'
+                  ? SIGHTING_KINDS[sighting.kind]
+                  : `${sighting.tool} ${SIGHTING_KINDS[sighting.kind]}`
+              }}
             </span>
           </div>
         </div>

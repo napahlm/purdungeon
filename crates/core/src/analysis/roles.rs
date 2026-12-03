@@ -97,9 +97,9 @@ pub struct HostProfile {
     pub descriptions: Vec<(String, String)>,
     /// Vendor named by evidence (SNMP sysObjectID), with its source.
     pub evidence_vendor: Option<(String, String)>,
-    /// Services a scan found listening, by purdungeon's protocol name, each
-    /// with the tool that found it. Listening is weaker than serving: nobody
-    /// was seen talking to it.
+    /// Services scans found listening, by purdungeon's protocol name: one
+    /// entry per protocol and tool that found it. Listening is weaker than
+    /// serving: nobody was seen talking to it.
     pub listening: Vec<(String, String)>,
     /// What a scanner or an inventory calls the kind of machine, each with
     /// its source.
@@ -299,20 +299,24 @@ fn load_scan_knowledge(
     conn: &Connection,
     profiles: &mut HashMap<i64, HostProfile>,
 ) -> Result<(), CoreError> {
+    // One entry per protocol and tool that found it, protocols in name
+    // order and tools in the order their files were added.
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT v.host_id, v.app_protocol, s.tool
+        "SELECT v.host_id, v.app_protocol, s.tool, MIN(s.id)
          FROM services v JOIN sources s ON s.id = v.source_id
          WHERE v.app_protocol IS NOT NULL
-         ORDER BY v.host_id, v.app_protocol, s.tool",
+         GROUP BY v.host_id, v.app_protocol, s.tool
+         ORDER BY v.host_id, v.app_protocol, MIN(s.id)",
     )?;
     let rows: Vec<(i64, String, String)> = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (id, protocol, tool) in rows {
-        let listening = &mut profiles.entry(id).or_default().listening;
-        if !listening.iter().any(|(known, _)| *known == protocol) {
-            listening.push((protocol, tool));
-        }
+        profiles
+            .entry(id)
+            .or_default()
+            .listening
+            .push((protocol, tool));
     }
 
     let mut stmt = conn.prepare(
@@ -718,22 +722,23 @@ fn infer_it_role(
     })
 }
 
-/// `modbus, http (nmap)`: what a device listens on and who found it.
+/// `modbus, http (nmap, nessus)`: what a device listens on and who found it.
 fn listening_list(profile: &HostProfile, keep: impl Fn(&str) -> bool) -> Option<String> {
-    let names: Vec<&str> = profile
-        .listening
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .filter(|name| keep(name))
-        .collect();
-    if names.is_empty() {
-        return None;
-    }
+    let mut names: Vec<&str> = Vec::new();
     let mut tools: Vec<&str> = Vec::new();
     for (name, tool) in &profile.listening {
-        if keep(name) && !tools.contains(&tool.as_str()) {
+        if !keep(name) {
+            continue;
+        }
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+        if !tools.contains(&tool.as_str()) {
             tools.push(tool);
         }
+    }
+    if names.is_empty() {
+        return None;
     }
     Some(format!("{} ({})", names.join(", "), tools.join(", ")))
 }
