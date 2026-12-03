@@ -25,6 +25,9 @@ export function useLiveCapture() {
   let timer: ReturnType<typeof setTimeout> | null = null
   let inFlight = false
   let tickedMeanwhile = false
+  // A tick that ended the run arrived during a refresh: the follow-up must
+  // be the final one (histogram included), not a periodic one.
+  let finalMeanwhile = false
   let lastRefresh = 0
   let refreshes = 0
 
@@ -39,13 +42,18 @@ export function useLiveCapture() {
     } finally {
       inFlight = false
       lastRefresh = Date.now()
-      if (tickedMeanwhile) schedule(false)
+      if (tickedMeanwhile) {
+        const followUpIsFinal = finalMeanwhile
+        finalMeanwhile = false
+        schedule(followUpIsFinal)
+      }
     }
   }
 
   function schedule(final: boolean) {
     if (inFlight) {
       tickedMeanwhile = true
+      finalMeanwhile ||= final
       return
     }
     if (final) {

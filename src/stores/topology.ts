@@ -190,12 +190,27 @@ function reflowBands(nodes: CanvasNode[]): BandLayout[] {
 }
 
 /**
- * Identifies a finding by what it says rather than by its row id: the
- * analysis rewrites the findings table on every run during a live capture,
- * so ids churn while the finding itself stays the same.
+ * Identifies a finding by what it is about rather than by its row id or its
+ * text: the analysis rewrites the findings table on every run during a live
+ * capture, so ids churn, and titles and details quote packet, request, port
+ * and peer counts that grow while the finding itself stays the same. The
+ * kind and the hosts it names are unique per finding; host order is kept
+ * because write and scan findings are directional.
  */
 export function findingKey(finding: Finding): string {
-  return `${finding.kind}|${finding.title}|${finding.detail}`
+  return `${finding.kind}|${finding.host_ids.join(',')}`
+}
+
+/**
+ * Nudge `node` right along its band until it is clear of the `others`
+ * sharing that band, so it never lands on top of one and hides it.
+ */
+function clearInBand(node: CanvasNode, others: Iterable<CanvasNode>): void {
+  const taken: number[] = []
+  for (const other of others) {
+    if (other !== node && other.bandKey === node.bandKey) taken.push(other.x)
+  }
+  while (taken.some((t) => Math.abs(t - node.x) < NODE_SPACING * 0.75)) node.x += NODE_SPACING
 }
 
 /**
@@ -211,17 +226,14 @@ function placeNewNode(
 ): void {
   const inBand = placed.filter((n) => n.bandKey === node.bandKey)
   const elsewhere = peers.filter((p) => p.bandKey !== node.bandKey)
-  let x: number
   if (elsewhere.length > 0) {
-    x = elsewhere.reduce((sum, p) => sum + p.x, 0) / elsewhere.length
+    node.x = elsewhere.reduce((sum, p) => sum + p.x, 0) / elsewhere.length
   } else if (inBand.length > 0) {
-    x = Math.max(...inBand.map((n) => n.x)) + NODE_SPACING
+    node.x = Math.max(...inBand.map((n) => n.x)) + NODE_SPACING
   } else {
-    x = 0
+    node.x = 0
   }
-  const taken = inBand.map((n) => n.x)
-  while (taken.some((t) => Math.abs(t - x) < NODE_SPACING * 0.75)) x += NODE_SPACING
-  node.x = x
+  clearInBand(node, inBand)
   node.y = band.y + band.height / 2
 }
 
@@ -600,10 +612,21 @@ export const useTopologyStore = defineStore('topology', () => {
       }
     }
 
-    // New nodes are placed one at a time, each beside what is placed so far,
-    // in address order so the same traffic lands the same way.
-    added.sort((a, b) => compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? ''))
-    const placed = [...kept]
+    // A reclassified node keeps its x in its new band, nudged clear of the
+    // nodes already there (a new PLC must not land on an existing one), in
+    // address order so the same traffic lands the same way.
+    const byAddress = (a: CanvasNode, b: CanvasNode) =>
+      compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? '')
+    moved.sort(byAddress)
+    const movedSet = new Set(moved)
+    const placed = kept.filter((n) => !movedSet.has(n))
+    for (const node of moved) {
+      clearInBand(node, placed)
+      placed.push(node)
+    }
+
+    // New nodes are placed one at a time, each beside what is placed so far.
+    added.sort(byAddress)
     const byKey = new Map(bands.value.map((b) => [b.key, b]))
     for (const node of added) {
       const band = byKey.get(node.bandKey)
@@ -655,6 +678,7 @@ export const useTopologyStore = defineStore('topology', () => {
         const band = bands.value.find((b) => b.key === newBand)
         if (band) node.y = band.y + band.height / 2
       }
+      clearInBand(node, nodes.value)
     }
 
     for (const e of edges.value) {

@@ -6,6 +6,20 @@ import { useTauri } from '@/composables/useTauri'
 import { isCaptureFailure, type CaptureFailure } from '@/types/capture'
 import { isMac, isWindows } from '@/ui/platform'
 
+/**
+ * An interface name made safe to use inside a proposed filename. Windows
+ * names are device paths (`\Device\NPF_{GUID}`) whose backslashes would turn
+ * the name into nonexistent directories, so only the last path segment is
+ * kept and anything outside a portable filename alphabet becomes `_`.
+ */
+export function fileNamePart(name: string): string {
+  const last = name.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  return last
+    .replace(/[^A-Za-z0-9.-]+/g, '_')
+    .replace(/^[_.]+|_+$/g, '')
+    .slice(0, 64)
+}
+
 /** What to do about a failed start, by the backend's code. */
 export function captureAdvice(failure: CaptureFailure): string {
   switch (failure.code) {
@@ -121,7 +135,7 @@ export function useCaptureControls() {
   /** Pick a file and copy the capture there. Resolves to the bytes written,
    *  or null when the picker was dismissed. */
   async function saveAs(): Promise<{ path: string; bytes: number } | null> {
-    const iface = captureStore.status?.interface ?? 'capture'
+    const iface = fileNamePart(captureStore.status?.interface ?? '') || 'capture'
     const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')
     const path = await save({
       defaultPath: `purdungeon-${iface}-${stamp}.pcap`,
