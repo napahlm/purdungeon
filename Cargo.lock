@@ -2481,6 +2481,7 @@ name = "purdungeon-core"
 version = "0.1.0"
 dependencies = [
  "etherparse",
+ "libc",
  "pcap",
  "pcap-parser",
  "rusqlite",
@@ -2491,6 +2492,7 @@ dependencies = [
  "thiserror 2.0.18",
  "toml 0.8.2",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

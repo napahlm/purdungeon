@@ -56,7 +56,9 @@ Live capture needs the same rights Wireshark needs:
 - **Linux**: `sudo setcap cap_net_raw,cap_net_admin=eip /path/to/purdungeon`, or run it as root.
 - **Windows**: install [Npcap](https://npcap.com/). It is not bundled (its licence does not allow redistribution); without it the Capture tab says so and the rest of the app works as before.
 
-Building from source needs libpcap headers: they ship in the macOS SDK and with Npcap on Windows nothing is linked at build time, but Debian and Ubuntu need `libpcap-dev`.
+Building from source links libpcap: macOS has it in its SDK, Debian and Ubuntu need `libpcap-dev`, and Windows needs `wpcap.lib` from the [Npcap SDK](https://npcap.com/#download).
+On Windows, unpack the SDK, set `LIBPCAP_LIBDIR` to its `Lib\x64` folder, and set `LIBPCAP_VER=1.10.0` (the libpcap API Npcap provides, which the build cannot probe without Npcap installed).
+The Windows app delay-loads `wpcap.dll`, so on a machine without Npcap it still starts, imports files and explains how to enable capture.
 
 ## Architecture
 
@@ -122,11 +124,13 @@ A few decisions worth knowing:
 
 `cargo test -p purdungeon-core` runs unit tests, end-to-end imports of synthetic captures that exercise every frame type the reader handles, golden-file tests, and the live-ingest tests, which stream the same synthetic captures through the live writer in batches and compare the result with a one-shot import.
 `cargo test -p purdungeon-core --features capture` adds the libpcap driver's error paths, which need no capture rights.
+The driver tests that open an interface are ignored by default; `sudo -E cargo test -p purdungeon-core --features capture --test live -- --ignored` runs them.
 A golden test imports a fixed capture, summarises what the core made of it (frame accounting, devices, conversations by protocol, VLANs, evidence) and compares that summary with a committed JSON snapshot under `crates/core/tests/golden/`.
 The committed captures are the ones in `examples/`, checked by sha256; larger ones are fetch-only and checked with `just golden-corpus` once downloaded.
 When a change intentionally alters what the core reports, `just golden-update` rewrites the snapshots; the diff is the behaviour change, review it as such.
 
-CI runs on Linux and Windows: fmt, clippy, the core tests, cargo-deny, eslint and a frontend type-check and build.
+CI runs on Linux and Windows: fmt, clippy, the core tests (on Linux also the privileged driver tests, as root), cargo-deny, eslint and a frontend type-check and build.
+On Windows it also builds the app against the Npcap SDK on a runner without Npcap, and checks that `wpcap.dll` is only a delay-load dependency and that the app starts.
 
 ## License
 

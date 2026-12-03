@@ -10,6 +10,8 @@
 
 #[cfg(feature = "capture")]
 mod driver;
+#[cfg(feature = "capture")]
+mod npcap;
 mod ring;
 mod spool;
 mod summary;

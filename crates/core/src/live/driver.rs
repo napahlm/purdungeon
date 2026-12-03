@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use pcap::{Active, Capture, Device};
 
 use crate::ingest::Linktype;
+use crate::live::npcap;
 use crate::live::ring::{PacketRing, DEFAULT_RING_CAPACITY};
 use crate::live::spool::{self, SpoolWriter};
 use crate::live::summary;
@@ -26,9 +27,12 @@ use crate::live::types::{
 use crate::live::writer::{LiveWriter, OwnedFrame};
 use crate::types::ImportResult;
 
-/// How long `next_packet` waits before handing control back so the stop
-/// flag and the batch clock are checked on a quiet interface.
-const READ_TIMEOUT_MS: i32 = 200;
+/// The longest the capture thread waits on a quiet interface before it
+/// looks at the stop flag and the batch clock again. The wait is this
+/// process's own (the capture is nonblocking), because libpcap's packet
+/// buffer timeout cannot bound it: some platforms ignore it, and on others
+/// its timer only starts once a packet has arrived.
+const WAIT_SLICE: Duration = Duration::from_millis(100);
 const SNAPLEN: i32 = 65535;
 /// libpcap's kernel buffer. Generous, so a burst is dropped by neither the
 /// OS nor this process while a batch is being committed.
@@ -44,6 +48,7 @@ const MAX_PENDING_FRAMES: usize = 1_000_000;
 /// loopback last. Pseudo-interfaces that only confuse (macOS packet taps,
 /// Apple Wireless Direct Link, tunnels) are left out.
 pub fn list_interfaces() -> Result<Vec<InterfaceInfo>, CaptureError> {
+    npcap::ensure_loaded()?;
     let mut devices: Vec<InterfaceInfo> = Device::list()
         .map_err(|e| map_error(&e))?
         .into_iter()
@@ -93,12 +98,12 @@ fn map_error(error: &pcap::Error) -> CaptureError {
 }
 
 fn open(options: &CaptureOptions) -> Result<(Capture<Active>, bool), CaptureError> {
+    npcap::ensure_loaded()?;
     let configure = |promisc: bool| {
         Capture::from_device(options.interface.as_str())
             .map_err(|e| map_error(&e))?
             .promisc(promisc)
             .immediate_mode(true)
-            .timeout(READ_TIMEOUT_MS)
             .snaplen(SNAPLEN)
             .buffer_size(BUFFER_SIZE)
             .open()
@@ -121,7 +126,40 @@ fn open(options: &CaptureOptions) -> Result<(Capture<Active>, bool), CaptureErro
             .filter(filter, true)
             .map_err(|e| CaptureError::BadFilter(e.to_string()))?;
     }
+    // Reads return at once when nothing is waiting; `wait_for_traffic`
+    // does the waiting, with a bound this process controls.
+    let capture = capture.setnonblock().map_err(|e| map_error(&e))?;
     Ok((capture, promiscuous))
+}
+
+/// Sleep until the interface has something to read or `timeout` passes,
+/// whichever is first. Spurious wakeups are harmless: the next read simply
+/// finds nothing.
+#[cfg(unix)]
+fn wait_for_traffic(capture: &Capture<Active>, timeout: Duration) {
+    use std::os::unix::io::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: capture.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: one valid pollfd that outlives the call. An error (EINTR) only
+    // ends the wait early.
+    unsafe { libc::poll(&raw mut fd, 1, millis) };
+}
+
+/// Npcap signals this event when the driver has data for the reader (at
+/// once, in immediate mode).
+#[cfg(windows)]
+fn wait_for_traffic(capture: &Capture<Active>, timeout: Duration) {
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the event belongs to `capture`, which outlives the wait.
+    unsafe {
+        let event = capture.get_event();
+        WaitForSingleObject(event as _, millis);
+    }
 }
 
 /// What the capture thread and its handle share.
@@ -366,7 +404,12 @@ impl Worker {
                         data: data.to_vec(),
                     });
                 }
-                Err(pcap::Error::TimeoutExpired) => {}
+                // Nothing waiting: wait for the wire, but never past the next
+                // batch or for longer than a slice, so Stop is always heard.
+                Err(pcap::Error::TimeoutExpired) => {
+                    let until_batch = BATCH_INTERVAL.saturating_sub(self.last_batch.elapsed());
+                    wait_for_traffic(&self.capture, WAIT_SLICE.min(until_batch));
+                }
                 Err(e) => return Err(map_error(&e)),
             }
             if self.pending.len() >= BATCH_FRAMES || self.last_batch.elapsed() >= BATCH_INTERVAL {
@@ -384,7 +427,7 @@ impl Worker {
             .writer
             .as_mut()
             .ok_or_else(|| CaptureError::Pcap("the writer was already finished".into()))?;
-        let report = writer.commit_batch(self.linktype, &frames)?;
+        let report = writer.commit_batch(self.linktype, &frames, now())?;
         {
             let mut ring = lock(&self.shared.ring);
             for row in self.rows.drain(..) {

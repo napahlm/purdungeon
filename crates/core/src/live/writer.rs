@@ -31,7 +31,7 @@ use crate::CoreError;
 /// within this.
 pub const LIVE_GRACE_SECS: f64 = 5.0;
 
-/// The analysis never runs more often than this ...
+/// The analysis never runs more often than this by default ...
 const ANALYSIS_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// ... nor sooner than this many times its own last duration, so a capture
 /// whose analysis has grown slow spends most of its time ingesting.
@@ -67,6 +67,8 @@ pub struct LiveWriter {
     ingester: Ingester,
     grace: f64,
     last_analysis: Option<(Instant, Duration)>,
+    /// The analysis never runs more often than this.
+    min_interval: Duration,
     /// Something the analysis reads changed since it last ran.
     dirty: bool,
 }
@@ -96,17 +98,32 @@ impl LiveWriter {
             ingester,
             grace: grace_secs,
             last_analysis: None,
+            min_interval: ANALYSIS_MIN_INTERVAL,
             dirty: false,
         })
+    }
+
+    /// Re-derive roles and findings at most this often (two seconds by
+    /// default). The backoff on a slow analysis still applies on top.
+    #[must_use]
+    pub fn with_min_analysis_interval(mut self, interval: Duration) -> Self {
+        self.min_interval = interval;
+        self
     }
 
     /// Fold a batch into the session and commit it, then re-derive roles and
     /// findings if something they depend on changed and the backoff allows.
     /// The session lock is held only for those two windows.
+    ///
+    /// `clock` is the capture's wall clock in epoch seconds, the clock its
+    /// frames are stamped with. It closes the grace window on pending
+    /// identity facts while no frames arrive, so a batch may be empty and
+    /// still attribute something.
     pub fn commit_batch(
         &mut self,
         linktype: Linktype,
         frames: &[OwnedFrame],
+        clock: f64,
     ) -> Result<BatchReport, CoreError> {
         let started = Instant::now();
         let checkpoint = {
@@ -121,12 +138,14 @@ impl LiveWriter {
                     frame.timestamp,
                 )?;
             }
-            let report = self.ingester.checkpoint(&tx, self.grace)?;
+            let report = self.ingester.checkpoint_at(&tx, self.grace, clock)?;
             tx.commit()?;
             report
         };
         let db_ms = millis(started.elapsed());
 
+        // Stays set across batches the backoff skips, so the next due one
+        // catches up even if nothing new arrives by then.
         self.dirty |= checkpoint.changed();
         let mut analysed = false;
         let mut analysis_ms = 0;
@@ -150,7 +169,7 @@ impl LiveWriter {
     fn analysis_due(&self) -> bool {
         match self.last_analysis {
             None => true,
-            Some((at, took)) => at.elapsed() >= ANALYSIS_MIN_INTERVAL.max(took * ANALYSIS_BACKOFF),
+            Some((at, took)) => at.elapsed() >= self.min_interval.max(took * ANALYSIS_BACKOFF),
         }
     }
 

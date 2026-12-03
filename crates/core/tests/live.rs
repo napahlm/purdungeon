@@ -10,6 +10,7 @@ use purdungeon_core::ingest::Linktype;
 use purdungeon_core::live::{LiveWriter, OwnedFrame, LIVE_GRACE_SECS};
 use purdungeon_core::types::ImportResult;
 use purdungeon_core::Session;
+use std::time::{Duration, Instant};
 
 /// libpcap hands over seconds and microseconds, the same resolution a pcap
 /// file stores, so a stream quantises its timestamps the way a file does.
@@ -29,12 +30,23 @@ fn owned(frames: &[(f64, Vec<u8>)]) -> Vec<OwnedFrame> {
         .collect()
 }
 
+/// The capture's wall clock when a batch is committed: a moment after its
+/// newest frame.
+fn clock_after(batch: &[OwnedFrame]) -> f64 {
+    batch
+        .iter()
+        .map(|f| f.timestamp)
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
 /// Stream `frames` through a fresh live session in batches of `chunk`.
 fn stream(frames: &[(f64, Vec<u8>)], chunk: usize, grace: f64) -> (Session, ImportResult) {
     let session = Session::empty().unwrap();
     let mut writer: LiveWriter = session.live_writer(grace).unwrap();
     for batch in owned(frames).chunks(chunk) {
-        writer.commit_batch(Linktype::ETHERNET, batch).unwrap();
+        writer
+            .commit_batch(Linktype::ETHERNET, batch, clock_after(batch))
+            .unwrap();
     }
     let result = writer.finish().unwrap();
     assert_reconciles(&result);
@@ -107,10 +119,10 @@ fn grace_window_keeps_dhcp_client_whole() {
         let session = Session::empty().unwrap();
         let mut writer = session.live_writer(grace).unwrap();
         writer
-            .commit_batch(Linktype::ETHERNET, &owned(&discover))
+            .commit_batch(Linktype::ETHERNET, &owned(&discover), BASE_TS)
             .unwrap();
         writer
-            .commit_batch(Linktype::ETHERNET, &owned(&ack))
+            .commit_batch(Linktype::ETHERNET, &owned(&ack), BASE_TS + 1.5)
             .unwrap();
         writer.finish().unwrap();
         let hosts: Vec<_> = session
@@ -142,13 +154,18 @@ fn grace_window_keeps_dhcp_client_whole() {
     assert!(hosts.iter().any(|h| h.ip_address.is_none()));
 }
 
-/// The analysis is a whole-dataset pass; it runs when a batch brought
-/// something it reads (a host, a flow, evidence, a Modbus event) and is
-/// skipped for a batch that only added packets to known flows.
+/// The analysis is a whole-dataset pass; it runs when a batch changed
+/// something it reads (a host, a flow, evidence, a Modbus event, or a known
+/// flow's packet count, which findings quote), no more often than its
+/// interval allows, and not at all while nothing changes.
 #[test]
-fn analysis_runs_when_dirty_and_is_skipped_when_idle() {
+fn analysis_follows_every_change_and_rests_when_idle() {
+    const INTERVAL: Duration = Duration::from_millis(100);
     let session = Session::empty().unwrap();
-    let mut writer = session.live_writer(LIVE_GRACE_SECS).unwrap();
+    let mut writer = session
+        .live_writer(LIVE_GRACE_SECS)
+        .unwrap()
+        .with_min_analysis_interval(INTERVAL);
     let web = |ts: f64| {
         (
             ts,
@@ -165,19 +182,49 @@ fn analysis_runs_when_dirty_and_is_skipped_when_idle() {
     };
 
     let first = writer
-        .commit_batch(Linktype::ETHERNET, &owned(&[web(BASE_TS)]))
+        .commit_batch(Linktype::ETHERNET, &owned(&[web(BASE_TS)]), BASE_TS)
         .unwrap();
     assert!(first.checkpoint.changed());
     assert!(first.analysed, "the first batch derives roles: {first:?}");
     assert_eq!(first.counts.host_count, 2);
 
+    // More packets on the known flow: a change, but too soon to analyse.
     let again = writer
-        .commit_batch(Linktype::ETHERNET, &owned(&[web(BASE_TS + 1.0)]))
+        .commit_batch(
+            Linktype::ETHERNET,
+            &owned(&[web(BASE_TS + 0.01)]),
+            BASE_TS + 0.01,
+        )
         .unwrap();
-    assert!(!again.checkpoint.changed());
-    assert!(!again.analysed, "nothing new to derive: {again:?}");
+    assert!(again.checkpoint.changed());
     assert_eq!(again.checkpoint.packets, 1);
+    assert!(!again.analysed, "held back by the interval: {again:?}");
     assert_eq!(again.counts.packet_count, 2);
+
+    // The wire goes quiet. The change is still owed an analysis, and the
+    // first batch the interval allows delivers it.
+    let quiet = |writer: &mut LiveWriter| {
+        std::thread::sleep(INTERVAL / 5);
+        writer
+            .commit_batch(Linktype::ETHERNET, &[], BASE_TS + 0.02)
+            .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let report = quiet(&mut writer);
+        assert!(!report.checkpoint.changed());
+        if report.analysed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the owed analysis never ran");
+    }
+
+    // Nothing has changed since: idle batches never analyse.
+    let idle_until = Instant::now() + INTERVAL * 3;
+    while Instant::now() < idle_until {
+        let report = quiet(&mut writer);
+        assert!(!report.analysed, "nothing changed: {report:?}");
+    }
 
     let result = writer.finish().unwrap();
     assert_reconciles(&result);
@@ -185,6 +232,56 @@ fn analysis_runs_when_dirty_and_is_skipped_when_idle() {
     assert_eq!(flows.len(), 1);
     assert_eq!(flows[0].packet_count, 2);
     assert_eq!(flows[0].app_protocol.as_deref(), Some("http"));
+}
+
+/// A device that announces itself by MAC alone (here a DHCP Discover that
+/// is never answered) on an otherwise quiet link: no later frame moves the
+/// newest timestamp on, so only the capture's own clock can close the grace
+/// window. Empty batches carry that clock, and the device appears without
+/// waiting for Stop.
+#[test]
+fn quiet_wire_still_closes_the_grace_window() {
+    let ws_mac = "00:50:56:01:02:03";
+    let session = Session::empty().unwrap();
+    let mut writer = session.live_writer(LIVE_GRACE_SECS).unwrap();
+    let devices = |session: &Session| -> Vec<_> {
+        session
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .filter(|h| h.mac_address == ws_mac && h.ip_address.as_deref() != Some("0.0.0.0"))
+            .collect()
+    };
+
+    let discover = owned(&[(BASE_TS, dhcp_discover_frame(WS_MAC, "ENG-WS-01"))]);
+    writer
+        .commit_batch(Linktype::ETHERNET, &discover, BASE_TS)
+        .unwrap();
+    writer
+        .commit_batch(Linktype::ETHERNET, &[], BASE_TS + LIVE_GRACE_SECS / 2.0)
+        .unwrap();
+    assert!(
+        devices(&session).is_empty(),
+        "still inside the window, waiting for an IP"
+    );
+
+    let expired = writer
+        .commit_batch(Linktype::ETHERNET, &[], BASE_TS + LIVE_GRACE_SECS + 0.5)
+        .unwrap();
+    assert!(expired.checkpoint.changed(), "{expired:?}");
+    let hosts = devices(&session);
+    assert_eq!(hosts.len(), 1, "one MAC-only device: {hosts:?}");
+    assert!(hosts[0].ip_address.is_none());
+    let detail = session.host_detail(hosts[0].id).unwrap();
+    assert!(detail
+        .evidence
+        .iter()
+        .any(|e| e.kind == "hostname" && e.value == "ENG-WS-01" && e.source_protocol == "dhcp"));
+
+    writer.finish().unwrap();
+    let hosts = devices(&session);
+    assert_eq!(hosts.len(), 1, "Stop adds no second one: {hosts:?}");
+    assert_eq!(hosts[0].hostname.as_deref(), Some("ENG-WS-01"));
 }
 
 /// The spool a capture writes is a pcap the reader (and Wireshark) opens:
@@ -231,13 +328,45 @@ fn spool_round_trips_through_the_reader() {
 /// The driver's error paths, which need no privileges: interfaces can be
 /// listed, a bad name is reported as such, and a bad filter (or a lack of
 /// permission, on a machine without BPF access) comes back from `start`
-/// before any thread runs.
+/// before any thread runs. On Windows without Npcap, every way in says the
+/// driver is missing instead (and this binary starting at all shows that
+/// `wpcap.dll` is delay-loaded). CI sets `PURDUNGEON_EXPECT_NO_NPCAP` on its
+/// Npcap-less Windows runner so that path cannot pass by accident.
 #[cfg(feature = "capture")]
 #[test]
 fn driver_reports_what_a_user_can_act_on() {
     use purdungeon_core::live::{list_interfaces, start, CaptureError, CaptureOptions};
 
-    let interfaces = list_interfaces().unwrap();
+    let expect_no_npcap = std::env::var_os("PURDUNGEON_EXPECT_NO_NPCAP").is_some();
+    let listed = list_interfaces();
+    if expect_no_npcap || (cfg!(windows) && matches!(listed, Err(CaptureError::DriverMissing))) {
+        assert!(
+            matches!(listed, Err(CaptureError::DriverMissing)),
+            "{listed:?}"
+        );
+        let session = Session::empty().unwrap();
+        let spool =
+            std::env::temp_dir().join(format!("purdungeon-npcap-{}.pcap", std::process::id()));
+        let options = CaptureOptions {
+            interface: "anything".into(),
+            filter: None,
+            promiscuous: false,
+        };
+        let error = start(
+            &options,
+            session.live_writer(LIVE_GRACE_SECS).unwrap(),
+            spool.clone(),
+            Box::new(|_| {}),
+        )
+        .err()
+        .expect("nothing starts without the driver");
+        assert!(matches!(error, CaptureError::DriverMissing), "{error}");
+        assert_eq!(error.code(), "driver-missing");
+        assert!(!spool.exists());
+        return;
+    }
+
+    let interfaces = listed.unwrap();
     #[cfg(target_os = "linux")]
     assert!(interfaces.iter().any(|i| i.name == "lo"), "{interfaces:?}");
     let loopback = interfaces
@@ -300,4 +429,64 @@ fn driver_reports_what_a_user_can_act_on() {
         !spool.exists(),
         "no spool is created for a capture that never started"
     );
+}
+
+/// Stop must come back promptly however quiet the interface is, and the
+/// batch cadence must keep ticking meanwhile: the capture thread waits on
+/// the wire itself, for at most a slice, never inside libpcap alone, which
+/// on some platforms blocks until a packet arrives. Opening an interface
+/// needs capture rights, so this is ignored by default; CI runs it as root
+/// on Linux, and `sudo -E cargo test --features capture --test live --
+/// --ignored` runs it anywhere.
+#[cfg(feature = "capture")]
+#[test]
+#[ignore = "needs capture rights"]
+fn stop_is_prompt_on_a_silent_interface() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use purdungeon_core::live::{list_interfaces, start, CaptureOptions, CaptureState};
+
+    let loopback = list_interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.is_loopback)
+        .expect("a loopback interface")
+        .name;
+    let session = Session::empty().unwrap();
+    let spool = std::env::temp_dir().join(format!("purdungeon-silent-{}.pcap", std::process::id()));
+    // Discard to discard: nothing sends that, so not one packet is read.
+    let options = CaptureOptions {
+        interface: loopback,
+        filter: Some("udp src port 9 and udp dst port 9".into()),
+        promiscuous: false,
+    };
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ticks);
+    let mut handle = start(
+        &options,
+        session.live_writer(LIVE_GRACE_SECS).unwrap(),
+        spool.clone(),
+        Box::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .unwrap();
+
+    std::thread::sleep(Duration::from_millis(1600));
+    assert!(
+        ticks.load(Ordering::SeqCst) >= 2,
+        "batches keep committing on a silent interface: {} ticks",
+        ticks.load(Ordering::SeqCst)
+    );
+
+    let asked = Instant::now();
+    let status = handle.stop().unwrap();
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(2), "stop took {took:?}");
+    assert_eq!(status.state, CaptureState::Stopped);
+    assert_eq!(status.counts.frames_read, 0, "{status:?}");
+
+    drop(handle);
+    assert!(!spool.exists(), "dropping a capture removes its spool");
 }

@@ -236,10 +236,11 @@ pub struct CheckpointReport {
 
 impl CheckpointReport {
     /// Whether roles, levels or findings could come out differently now.
-    /// Packets alone cannot: the analysis never reads them.
+    /// Packets on known flows count too: they raise the flows' packet
+    /// counts, which findings quote.
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.new_hosts + self.new_flows + self.evidence_rows + self.modbus_events > 0
+        self.new_hosts + self.new_flows + self.evidence_rows + self.modbus_events + self.packets > 0
     }
 }
 
@@ -305,13 +306,30 @@ impl Ingester {
     /// arrive, so a device is not split into a MAC-only asset and an IP one.
     /// A file import, which has seen everything, passes `0.0`; a live capture
     /// passes a few seconds. `f64::INFINITY` attributes nothing yet.
+    ///
+    /// The window is measured back from the newest frame seen, which is all
+    /// a file has. A live source uses [`checkpoint_at`](Self::checkpoint_at)
+    /// instead, so the window keeps closing while the wire is quiet.
     pub fn checkpoint(
         &mut self,
         conn: &rusqlite::Connection,
         grace: f64,
     ) -> Result<CheckpointReport, CoreError> {
+        self.checkpoint_at(conn, grace, f64::NEG_INFINITY)
+    }
+
+    /// [`checkpoint`](Self::checkpoint) for a source whose clock runs on
+    /// when no frame arrives: `now` (epoch seconds) stands in for the newest
+    /// frame whenever it is later, so a lone LLDP announcement on a quiet
+    /// link still becomes a device once its grace window has passed.
+    pub fn checkpoint_at(
+        &mut self,
+        conn: &rusqlite::Connection,
+        grace: f64,
+        now: f64,
+    ) -> Result<CheckpointReport, CoreError> {
         let state = &mut self.state;
-        let cutoff = state.max_ts - grace;
+        let cutoff = state.max_ts.max(now) - grace;
         resolve_pending(conn, state, cutoff)?;
         flush_aggregates(conn, state)?;
         let evidence_rows = state.evidence.flush(conn)?;
@@ -1214,7 +1232,10 @@ mod tests {
             (0, 0, 1)
         );
         assert!(first.changed());
-        assert!(!second.changed());
+        // A known flow's packet count moved, and findings quote it.
+        assert!(second.changed());
+        let idle = ingester.checkpoint(&conn, 0.0).unwrap();
+        assert!(!idle.changed(), "{idle:?}");
 
         let flow: (i64, i64, f64, f64) = conn
             .query_row(

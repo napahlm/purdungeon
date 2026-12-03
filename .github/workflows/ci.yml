@@ -26,6 +26,11 @@ jobs:
       # reflected in tests/golden/*.json fails the build.
       - run: cargo test -p purdungeon-core
       - run: cargo test -p purdungeon-core --features capture
+      # The live tests that open an interface need capture rights. Only the
+      # test process runs as root; the build stays the runner user's.
+      - run: cargo test -p purdungeon-core --features capture --test live -- --ignored
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
 
   licences:
     name: Licences (cargo-deny)
@@ -53,9 +58,12 @@ jobs:
   windows:
     # The client-laptop reality: the core must pass on Windows (this is also
     # where a line-ending conversion of a sample pcap would show up), and the
-    # Tauri shell must at least type-check there.
+    # app must build and start on a machine without Npcap, which the runner
+    # is: wpcap.dll is delay-loaded and only touched once capture asks for it.
     name: Core + shell (Windows)
     runs-on: windows-latest
+    env:
+      NPCAP_SDK_VERSION: "1.15"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -66,9 +74,46 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: cargo test -p purdungeon-core
-      # tauri::generate_context! embeds ../dist at compile time. The pcap
-      # crate links nothing at build time on Windows (wpcap.dll is resolved
-      # when first called), so no Npcap SDK is needed to check the shell.
+      # Linking the capture driver needs wpcap.lib, the import library in the
+      # Npcap SDK. Npcap itself stays uninstalled. LIBPCAP_VER tells the pcap
+      # crate which libpcap API Npcap provides, since it cannot probe a DLL
+      # that is not there.
+      - name: Npcap SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP npcap-sdk
+          Invoke-WebRequest "https://npcap.com/dist/npcap-sdk-$env:NPCAP_SDK_VERSION.zip" -OutFile "$sdk.zip"
+          Expand-Archive "$sdk.zip" -DestinationPath $sdk
+          "LIBPCAP_LIBDIR=$sdk\Lib\x64" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LIBPCAP_VER=1.10.0" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      # These binaries only start because wpcap.dll is delay-loaded, and
+      # every way into capture must report the missing driver.
+      - run: cargo test -p purdungeon-core --features capture
+        env:
+          PURDUNGEON_EXPECT_NO_NPCAP: "1"
+      # tauri::generate_context! embeds ../dist at compile time.
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:vite
-      - run: cargo check -p purdungeon
+      - run: cargo build -p purdungeon
+      - name: The app does not need Npcap to start
+        shell: pwsh
+        run: |
+          $exe = "target\debug\purdungeon.exe"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe |
+            Where-Object FullName -like '*\Hostx64\x64\*' | Select-Object -First 1
+          $deps = & $dumpbin.FullName /dependents $exe | Out-String
+          Write-Output $deps
+          $parts = $deps -split 'delay load dependencies'
+          if ($parts[0] -match 'wpcap\.dll') { throw 'wpcap.dll is a load-time import' }
+          if ($parts.Count -lt 2 -or $parts[1] -notmatch 'wpcap\.dll') { throw 'wpcap.dll is not delay-loaded' }
+          # A missing load-time DLL ends the process at once with
+          # STATUS_DLL_NOT_FOUND (0xC0000135).
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($app.HasExited) {
+            if ($app.ExitCode -eq -1073741515) { throw 'purdungeon cannot start without Npcap' }
+            Write-Output "::warning::purdungeon exited during startup with code $($app.ExitCode)"
+          } else {
+            Stop-Process -Id $app.Id
+          }
