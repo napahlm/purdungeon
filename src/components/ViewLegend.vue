@@ -33,34 +33,40 @@ const VIEWS: { id: ViewMode; label: string; title: string }[] = [
       </button>
     </div>
 
-    <!-- The bands of the active view; click one to hide it. A long list of
-         networks scrolls inside the card instead of running off the window.
-         The padding, taken back by the negative margin, keeps a row's focus
-         ring from being clipped by the scroll box. -->
+    <!-- What the active view groups the devices into: the network view's
+         bubbles, the Purdue view's bands. Click one to hide it. A long list
+         of networks scrolls inside the card instead of running off the
+         window. The padding, taken back by the negative margin, keeps a
+         row's focus ring from being clipped by the scroll box. -->
     <div
-      v-if="topology.bands.length"
+      v-if="topology.legend.length"
       class="-m-1 flex max-h-[40vh] flex-col gap-0.5 overflow-y-auto p-1"
     >
       <button
-        v-for="band in topology.bands"
-        :key="band.key"
+        v-for="group in topology.legend"
+        :key="group.key"
         class="flex shrink-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-bg-elevated"
-        :class="topology.hiddenBands.has(band.key) ? 'text-text-muted' : 'text-text-secondary'"
-        :title="`${topology.hiddenBands.has(band.key) ? 'Show' : 'Hide'} ${band.label}`"
-        @click="topology.toggleBand(band.key)"
+        :class="topology.hiddenBands.has(group.key) ? 'text-text-muted' : 'text-text-secondary'"
+        :title="`${topology.hiddenBands.has(group.key) ? 'Show' : 'Hide'} ${group.label}`"
+        @click="topology.toggleBand(group.key)"
       >
         <span
           class="inline-block h-2 w-2 shrink-0 rounded-full transition-opacity"
           :style="{
-            backgroundColor: band.color,
-            opacity: topology.hiddenBands.has(band.key) ? 0.25 : 1,
+            backgroundColor: group.color,
+            opacity: topology.hiddenBands.has(group.key) ? 0.25 : 1,
           }"
         />
         <span
-          class="truncate"
-          :class="{ 'line-through opacity-60': topology.hiddenBands.has(band.key) }"
+          class="min-w-0 flex-1 truncate"
+          :class="{ 'line-through opacity-60': topology.hiddenBands.has(group.key) }"
         >
-          {{ band.label }}
+          {{ group.label }}
+        </span>
+        <!-- How many devices a bubble has in view. The bands say so on the
+             canvas, beside their names. -->
+        <span v-if="group.count !== null" class="shrink-0 text-text-muted tabular-nums">
+          {{ group.count }}
         </span>
       </button>
     </div>

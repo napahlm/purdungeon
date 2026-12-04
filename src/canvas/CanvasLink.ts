@@ -4,15 +4,36 @@ import { UI, FONTS } from '@/ui/tokens'
 
 const BASE_OPACITY = 0.72
 const CROSS_ZONE_OPACITY = 0.92
+const FADED_OPACITY = 0.06
+const GREYED_OPACITY = 0.28
 const EMPHASIS_WIDTH = 1.5
 
+/** How far a link between bubbles bows off the straight line, as a share
+ *  of its length and at most. */
+const BOW = 0.1
+const BOW_MAX = 34
+
 /**
- * Control points of the cubic curve that draws a link. A link between bands
- * leaves and enters its devices vertically, so the links fanning into one
- * device converge there instead of crossing each other; a link inside a band
- * arcs over the band, clear of the devices and labels between its endpoints.
+ * How a link stands against the rest, strongest first: it is in the
+ * highlight that is showing, it is lit by the search or the finding being
+ * looked at, it is faded because something else is, it was greyed out, or
+ * none of these.
  */
-export function linkCurve(link: { source: CanvasNode; target: CanvasNode }): number[] {
+export type LinkEmphasis = 'highlight' | 'lit' | 'faded' | 'greyed' | 'none'
+
+interface Ends {
+  source: CanvasNode
+  target: CanvasNode
+}
+
+/**
+ * Control points of the cubic curve that draws a link in the Purdue view. A
+ * link between bands leaves and enters its devices vertically, so the links
+ * fanning into one device converge there instead of crossing each other; a
+ * link inside a band arcs over the band, clear of the devices and labels
+ * between its endpoints.
+ */
+export function bandCurve(link: Ends): number[] {
   const { x: x0, y: y0 } = link.source
   const { x: x1, y: y1 } = link.target
   if (link.source.bandKey === link.target.bandKey) {
@@ -22,6 +43,36 @@ export function linkCurve(link: { source: CanvasNode; target: CanvasNode }): num
   }
   const ym = (y0 + y1) / 2
   return [x0, y0, x0, ym, x1, ym, x1, y1]
+}
+
+/**
+ * Control points of the curve that draws a link in the network view, where
+ * devices sit anywhere: nearly straight, with a slight bow. Devices in a
+ * bubble sit in rows, and a straight link between the ends of a row would
+ * run through the device in the middle and read as two links; the bow
+ * carries it past. It is measured from the lower device id, so a pair's
+ * link bows the same way whichever conversation it was built from.
+ */
+export function bubbleCurve(link: Ends): number[] {
+  const forward = link.source.host.id < link.target.host.id
+  const from = forward ? link.source : link.target
+  const to = forward ? link.target : link.source
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const length = Math.hypot(dx, dy) || 1
+  const bow = Math.min(BOW_MAX, length * BOW)
+  const ox = (-dy / length) * bow
+  const oy = (dx / length) * bow
+  return [
+    from.x,
+    from.y,
+    from.x + dx / 3 + ox,
+    from.y + dy / 3 + oy,
+    from.x + (dx * 2) / 3 + ox,
+    from.y + (dy * 2) / 3 + oy,
+    to.x,
+    to.y,
+  ]
 }
 
 /** The point halfway along the curve (t = 0.5), where the badge sits. */
@@ -36,24 +87,41 @@ function baseOpacity(link: CanvasLink): number {
   return link.crossZone ? CROSS_ZONE_OPACITY : BASE_OPACITY
 }
 
-/** Selection and hover are stored on the shape, so either can be restyled
- *  without the other's caller having to know about it. */
+/** Selection, hover and emphasis are stored on the shape, so each can be
+ *  restyled without the others' caller having to know about it. */
 function applyLinkStyle(line: Konva.Line, link: CanvasLink) {
   const selected = line.getAttr('selected') === true
   const hovered = line.getAttr('hovered') === true
-  const forced = line.getAttr('forcedOpacity') as number | null
-  line.stroke(selected ? UI.selection : link.color)
-  line.strokeWidth(selected || hovered ? link.width + EMPHASIS_WIDTH : link.width)
-  if (selected || hovered) line.opacity(1)
-  else line.opacity(forced ?? baseOpacity(link))
+  const emphasis = (line.getAttr('emphasis') as LinkEmphasis | undefined) ?? 'none'
+  const highlighted = emphasis === 'highlight'
+
+  let stroke = link.color
+  if (selected) stroke = UI.selection
+  else if (highlighted) stroke = UI.accent
+  else if (emphasis === 'greyed') stroke = UI.textMuted
+  line.stroke(stroke)
+  line.strokeWidth(selected || hovered || highlighted ? link.width + EMPHASIS_WIDTH : link.width)
+
+  let opacity = baseOpacity(link)
+  if (selected || hovered || highlighted || emphasis === 'lit') opacity = 1
+  else if (emphasis === 'faded') opacity = FADED_OPACITY
+  else if (emphasis === 'greyed') opacity = GREYED_OPACITY
+  line.opacity(opacity)
+}
+
+/** How visible a link's badge is beside it. */
+export function badgeOpacity(emphasis: LinkEmphasis): number {
+  if (emphasis === 'faded') return FADED_OPACITY
+  return emphasis === 'greyed' ? GREYED_OPACITY : 1
 }
 
 export function createLinkLine(
   link: CanvasLink,
+  points: number[],
   callbacks?: { onClick?: (key: string) => void },
 ): Konva.Line {
   const line = new Konva.Line({
-    points: linkCurve(link),
+    points,
     bezier: true,
     lineCap: 'round',
     stroke: link.color,
@@ -62,7 +130,6 @@ export function createLinkLine(
     hitStrokeWidth: 14,
     id: `link-${link.key}`,
     perfectDrawEnabled: false,
-    forcedOpacity: null,
   })
   // The current link lives on the shape: the store derives a fresh link
   // object on every change, and the hover handlers must restyle from the
@@ -95,26 +162,27 @@ export function createLinkLine(
 }
 
 /**
- * Re-point and restyle a link. `forcedOpacity` is what a search or an active
- * finding wants (dimmed or lit); `undefined` keeps whatever was set last, so a
- * drag mid-search does not undo the dimming.
+ * Re-point and restyle a link. `emphasis` is what a highlight, a search, an
+ * active finding or a greyed-out device wants; `undefined` keeps whatever
+ * was set last, so a drag mid-search does not undo the fading.
  */
 export function updateLinkLine(
   line: Konva.Line,
   link: CanvasLink,
+  points: number[],
   selected: boolean,
-  forcedOpacity?: number | null,
+  emphasis?: LinkEmphasis,
 ) {
-  line.points(linkCurve(link))
+  line.points(points)
   line.setAttr('link', link)
   line.setAttr('selected', selected)
-  if (forcedOpacity !== undefined) line.setAttr('forcedOpacity', forcedOpacity)
+  if (emphasis !== undefined) line.setAttr('emphasis', emphasis)
   applyLinkStyle(line, link)
 }
 
 /** A small pill at the link midpoint showing how many conversations it carries.
  *  Only created for links with more than one conversation. */
-export function createLinkBadge(link: CanvasLink): Konva.Label {
+export function createLinkBadge(link: CanvasLink, points: number[]): Konva.Label {
   const label = new Konva.Label({ id: `badge-${link.key}`, listening: false })
   label.add(
     new Konva.Tag({
@@ -133,11 +201,11 @@ export function createLinkBadge(link: CanvasLink): Konva.Label {
       padding: 3,
     }),
   )
-  positionBadge(label, link)
+  positionBadge(label, points)
   return label
 }
 
-export function updateLinkBadge(label: Konva.Label, link: CanvasLink) {
+export function updateLinkBadge(label: Konva.Label, link: CanvasLink, points: number[]) {
   // A stitched capture can change how many conversations a pair carries.
   const text = label.getText() as Konva.Text | undefined
   if (text && text.text() !== String(link.conversationCount)) {
@@ -145,11 +213,16 @@ export function updateLinkBadge(label: Konva.Label, link: CanvasLink) {
   }
   const tag = label.getTag() as Konva.Tag | undefined
   if (tag) tag.stroke(link.color)
-  positionBadge(label, link)
+  positionBadge(label, points)
 }
 
-function positionBadge(label: Konva.Label, link: CanvasLink) {
-  label.position(curveMidpoint(linkCurve(link)))
+function positionBadge(label: Konva.Label, points: number[]) {
   label.offsetX(label.width() / 2)
   label.offsetY(label.height() / 2)
+  moveLinkBadge(label, points)
+}
+
+/** Keep a badge on the middle of its link as the link moves. */
+export function moveLinkBadge(label: Konva.Label, points: number[]) {
+  label.position(curveMidpoint(points))
 }

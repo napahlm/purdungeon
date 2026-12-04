@@ -8,6 +8,17 @@ const LABEL_GAP = 9
 const LABEL_PAD_X = 5
 const LABEL_PAD_Y = 2
 
+/**
+ * How a device stands against the rest, strongest first: it is in the
+ * highlight that is showing, it matches the search or the finding being
+ * looked at, it steps back because something else is being looked at, it
+ * was greyed out, or none of these.
+ */
+export type NodeEmphasis = 'highlight' | 'match' | 'dim' | 'greyed' | 'none'
+
+const DIM_OPACITY = 0.18
+const GREYED_OPACITY = 0.45
+
 /** Three letters inside the shape, so a role reads at a glance without the
  *  legend. Empty for a device the analysis could not place. */
 const ROLE_GLYPH: Record<Role, string> = {
@@ -34,15 +45,7 @@ const ROLE_GLYPH: Record<Role, string> = {
  * the parent group stay untouched.
  */
 function makeShape(node: CanvasNode): Konva.Shape {
-  // Two kinds of device are drawn as an outline instead of a filled shape:
-  // an external host (dashed), and one known from scans alone (solid), which
-  // fills in as soon as a capture sees it talk.
-  const outlined = node.dashed || node.hollow
   const common = {
-    fill: outlined ? UI.bgPrimary : node.color,
-    // On a filled shape, a halo in the background colour separates it from
-    // the links passing under it; an outlined one is its own outline.
-    stroke: outlined ? node.color : UI.bgPrimary,
     strokeWidth: node.dashed ? 1.5 : 2,
     dash: node.dashed ? [4, 3] : undefined,
     name: 'node-shape',
@@ -82,8 +85,6 @@ function makeGlyph(node: CanvasNode): Konva.Text | null {
     fontStyle: 'bold',
     fontFamily: FONTS.sans,
     letterSpacing: 0.2,
-    // Dark on a filled shape; the node's own colour on an outlined one.
-    fill: node.dashed || node.hollow ? node.color : UI.bgPrimary,
     align: 'center',
     verticalAlign: 'middle',
     x: -NODE_RADIUS,
@@ -94,6 +95,24 @@ function makeGlyph(node: CanvasNode): Konva.Text | null {
     listening: false,
     perfectDrawEnabled: false,
   })
+}
+
+/**
+ * Colour the shape and its glyph. Two kinds of device are drawn as an
+ * outline instead of a filled shape: an external host (dashed), and one
+ * known from scans alone (solid), which fills in as soon as a capture sees
+ * it talk.
+ */
+function paint(group: Konva.Group, node: CanvasNode, color: string) {
+  const outlined = node.dashed || node.hollow
+  const shape = group.findOne('.node-shape') as Konva.Shape
+  shape.fill(outlined ? UI.bgPrimary : color)
+  // On a filled shape, a halo in the background colour separates it from
+  // the links passing under it; an outlined one is its own outline.
+  shape.stroke(outlined ? color : UI.bgPrimary)
+  // Dark on a filled shape; the node's own colour on an outlined one.
+  const glyph = group.findOne('.node-glyph') as Konva.Text | undefined
+  glyph?.fill(outlined ? color : UI.bgPrimary)
 }
 
 /** Address on the first line, name or role on the second, on a plate so the
@@ -148,9 +167,9 @@ function makeLabel(node: CanvasNode): Konva.Group {
 export function createNodeGroup(
   node: CanvasNode,
   callbacks: {
-    /** Returns where the node ended up, which the store may have clamped. */
+    /** Returns where the node ended up, which the store may have held back. */
     onDragMove: (hostId: number, x: number, y: number) => { x: number; y: number }
-    onDragEnd: (hostId: number, x: number, y: number) => void
+    onDragEnd: (hostId: number) => void
     onClick: (hostId: number) => void
   },
 ): Konva.Group {
@@ -161,6 +180,16 @@ export function createNodeGroup(
     id: `node-${node.host.id}`,
   })
 
+  // A soft disc behind a device that is in the highlight being shown.
+  const halo = new Konva.Circle({
+    radius: NODE_RADIUS + 11,
+    fill: UI.accent,
+    opacity: 0.2,
+    visible: false,
+    name: 'node-halo',
+    listening: false,
+    perfectDrawEnabled: false,
+  })
   // Selection ring, hidden until selected
   const ring = new Konva.Circle({
     radius: NODE_RADIUS + 6,
@@ -172,25 +201,26 @@ export function createNodeGroup(
     perfectDrawEnabled: false,
   })
 
-  group.add(ring)
+  group.add(halo, ring)
   group.add(makeShape(node))
   const glyph = makeGlyph(node)
   if (glyph) group.add(glyph)
   group.add(makeLabel(node))
+  paint(group, node, node.color)
 
   // Only the id is captured: the store's node object for this host can be
   // replaced by a later import, and reading a stale one here would snap the
   // group back to wherever that object last was.
   const hostId = node.host.id
   group.on('dragmove', () => {
-    // The store may clamp y to the band; reflect it immediately
-    const clamped = callbacks.onDragMove(hostId, group.x(), group.y())
-    group.x(clamped.x)
-    group.y(clamped.y)
+    // The store may keep it inside its band or bubble; reflect it immediately
+    const held = callbacks.onDragMove(hostId, group.x(), group.y())
+    group.x(held.x)
+    group.y(held.y)
   })
 
   group.on('dragend', () => {
-    callbacks.onDragEnd(hostId, group.x(), group.y())
+    callbacks.onDragEnd(hostId)
   })
 
   group.on('click tap', (e) => {
@@ -214,17 +244,19 @@ export function updateNodeGroup(
   group: Konva.Group,
   node: CanvasNode,
   selected: boolean,
-  searchState: 'match' | 'dim' | 'none' = 'none',
+  emphasis: NodeEmphasis = 'none',
 ) {
   group.x(node.x)
   group.y(node.y)
 
+  const lit = emphasis === 'highlight' || emphasis === 'match'
   const ring = group.findOne('.node-ring') as Konva.Circle | undefined
   if (ring) {
-    const show = selected || searchState === 'match'
+    const show = selected || lit
     const appearing = show && !ring.visible()
     ring.visible(show)
-    ring.stroke(searchState === 'match' ? UI.accent : UI.selection)
+    ring.stroke(lit ? UI.accent : UI.selection)
+    ring.strokeWidth(emphasis === 'highlight' ? 2 : 1.5)
     if (appearing) {
       // A quick settle-in so selection feels acknowledged, not switched.
       ring.scale({ x: 0.6, y: 0.6 })
@@ -239,5 +271,13 @@ export function updateNodeGroup(
       }).play()
     }
   }
-  group.opacity(searchState === 'dim' ? 0.18 : 1)
+  group.findOne('.node-halo')?.visible(emphasis === 'highlight')
+
+  // Greyed out, a device gives up its colour as well as its weight.
+  const greyed = emphasis === 'greyed'
+  if (group.getAttr('greyed') !== greyed) {
+    group.setAttr('greyed', greyed)
+    paint(group, node, greyed ? UI.textMuted : node.color)
+  }
+  group.opacity(emphasis === 'dim' ? DIM_OPACITY : greyed ? GREYED_OPACITY : 1)
 }

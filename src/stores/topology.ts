@@ -10,23 +10,43 @@ import type {
   ViewMode,
 } from '@/types/network'
 import { effectiveRole, hostLabel, ROLE_LABELS } from '@/types/network'
-import type { CanvasNode, CanvasEdge, CanvasLink, CanvasRoute, BandLayout } from '@/types/canvas'
+import type {
+  CanvasNode,
+  CanvasEdge,
+  CanvasLink,
+  CanvasRoute,
+  CanvasBubble,
+  CanvasLeg,
+  BandLayout,
+  LegendGroup,
+  LayoutChanges,
+} from '@/types/canvas'
 import { protoFamily, PROTO_COLORS, type ProtoFamily } from '@/canvas/palette'
-import { groupingFor, type Grouping } from '@/canvas/views'
+import { groupingFor } from '@/canvas/views'
+import {
+  stackBands,
+  layoutBands,
+  centreInBands,
+  clampToBand,
+  applySavedPositions,
+  clearInBand,
+  placeNewNode,
+  type SavedPosition,
+} from '@/canvas/bands'
+import { BubbleLayout, type LayoutInput } from '@/canvas/bubbles/layout'
+import { bubbleTitle, compareBubbles, hostLegs } from '@/canvas/bubbles/membership'
 import { UI } from '@/ui/tokens'
 import { parseCidr, ipInCidr, compareAddresses, TRANSPORT_TOKENS } from '@/utils/search'
 import { shortAddress } from '@/utils/format'
 import { useTauri } from '@/composables/useTauri'
 import { useTimelineStore } from './timeline'
 
-const BAND_HEIGHT = 200
-/** How close to its band's edge a node may sit. */
-const BAND_PAD = 28
-const NODE_SPACING = 120
-const BARYCENTER_SWEEPS = 4
+/** A bubble's saved spot: its key, x, y. */
+type SavedBubble = [string, number, number]
 
-/** A node's saved spot: host id, x, y. */
-type SavedPosition = [number, number, number]
+/** How long the bubble layout rests before where it came to rest is
+ *  written to the project, so a run of changes is one write. */
+const SAVE_DELAY = 300
 
 function nodeShape(host: Host): CanvasNode['shape'] {
   const role = effectiveRole(host)
@@ -72,7 +92,40 @@ function addAdjacency(adjacency: Map<number, number[]>, a: number, b: number): v
   else adjacency.set(a, [b])
 }
 
-/** Collapse every conversation between a host pair into one straight link. */
+/**
+ * Whether two rows from the backend say the same thing. Their fields are
+ * plain values or lists of plain values, and both rows have the same fields.
+ */
+function sameRecord(a: object, b: object): boolean {
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  for (const key in left) {
+    const x = left[key]
+    const y = right[key]
+    if (x === y) continue
+    if (!Array.isArray(x) || !Array.isArray(y) || x.length !== y.length) return false
+    for (let i = 0; i < x.length; i++) {
+      if (x[i] !== y[i]) return false
+    }
+  }
+  return true
+}
+
+/** Whether a fresh list of rows is what the store already holds. */
+function sameRows<T extends { id: number }>(rows: T[], known: Map<number, T>): boolean {
+  if (rows.length !== known.size) return false
+  for (const row of rows) {
+    const old = known.get(row.id)
+    if (!old || !sameRecord(old, row)) return false
+  }
+  return true
+}
+
+function sameList<T extends object>(rows: T[], known: T[]): boolean {
+  return rows.length === known.length && rows.every((row, i) => sameRecord(row, known[i]))
+}
+
+/** Collapse every conversation between a host pair into one link. */
 function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
   const groups = new Map<string, CanvasEdge[]>()
   for (const e of edgeList) {
@@ -87,10 +140,12 @@ function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
     const bytesByFamily = new Map<ProtoFamily, number>()
     let totalBytes = 0
     let crossZone = false
+    let allDimmed = true
     for (const e of edges) {
       totalBytes += e.connection.byte_count
       bytesByFamily.set(e.family, (bytesByFamily.get(e.family) ?? 0) + e.connection.byte_count)
       if (e.crossZone) crossZone = true
+      if (e.connection.display !== 'dimmed') allDimmed = false
     }
     // Dominant protocol family by volume drives the link colour, unless the
     // pair crosses a zone - a security signal that always wins.
@@ -102,121 +157,21 @@ function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
         dominantFamily = family
       }
     }
+    const { source, target } = edges[0]
     links.push({
       key,
-      source: edges[0].source,
-      target: edges[0].target,
+      source,
+      target,
       edges,
       crossZone,
       dominantFamily,
       conversationCount: edges.length,
       color: crossZone ? UI.alert : PROTO_COLORS[dominantFamily],
       width: linkWidth(totalBytes),
+      dimmed: allDimmed || source.dimmed || target.dimmed,
     })
   }
   return links
-}
-
-/** The bands the nodes occupy, as the view orders them, stacked top to bottom. */
-function stackBands(nodes: CanvasNode[], view: Grouping): BandLayout[] {
-  const occupied = new Set(nodes.map((n) => n.bandKey))
-  return view.bands(occupied).map((band, index) => ({
-    ...band,
-    y: index * BAND_HEIGHT,
-    height: BAND_HEIGHT,
-    index,
-  }))
-}
-
-/**
- * Static banded layout. Hosts sit in the horizontal bands the view groups
- * them into: networks in address order, or Purdue levels with the process at
- * the bottom and enterprise at the top. Within a band, a few barycenter
- * sweeps pull connected nodes toward their peers in other bands, then nodes
- * are spaced evenly - deterministic and overlap-free.
- */
-function layoutBands(
-  nodes: CanvasNode[],
-  adjacency: Map<number, number[]>,
-  view: Grouping,
-): BandLayout[] {
-  const byBand = new Map<string, CanvasNode[]>()
-  for (const node of nodes) {
-    let arr = byBand.get(node.bandKey)
-    if (!arr) {
-      arr = []
-      byBand.set(node.bandKey, arr)
-    }
-    arr.push(node)
-  }
-
-  const layouts = stackBands(nodes, view)
-
-  const nodeById = new Map<number, CanvasNode>()
-  for (const node of nodes) nodeById.set(node.host.id, node)
-
-  // Initial order: by IP, spaced around x = 0
-  for (const layout of layouts) {
-    const band = byBand.get(layout.key)!
-    band.sort((a, b) => compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? ''))
-    respace(band, layout)
-  }
-
-  // Barycenter sweeps: pull nodes under their neighbors, keep even spacing
-  for (let sweep = 0; sweep < BARYCENTER_SWEEPS; sweep++) {
-    for (const layout of layouts) {
-      const band = byBand.get(layout.key)!
-      const desired = new Map<number, number>()
-      for (const node of band) {
-        const peers = adjacency.get(node.host.id) ?? []
-        const xs = peers
-          .map((id) => nodeById.get(id))
-          .filter((n): n is CanvasNode => !!n && n.bandKey !== node.bandKey)
-          .map((n) => n.x)
-        desired.set(
-          node.host.id,
-          xs.length > 0 ? xs.reduce((a, b) => a + b, 0) / xs.length : node.x,
-        )
-      }
-      band.sort((a, b) => desired.get(a.host.id)! - desired.get(b.host.id)!)
-      respace(band, layout)
-    }
-  }
-
-  return layouts
-}
-
-/** Drop each node onto its band's centre line, keeping its x. */
-function centreInBands(nodes: CanvasNode[], layouts: BandLayout[]): void {
-  const byKey = new Map(layouts.map((l) => [l.key, l]))
-  for (const node of nodes) {
-    const layout = byKey.get(node.bandKey)
-    if (layout) node.y = layout.y + layout.height / 2
-  }
-}
-
-/**
- * Move laid-out nodes to the spots the user arranged in this view; a node
- * without one keeps its computed spot. A saved height only counts inside the
- * node's band: bands restack when a network or level appears, and a height
- * saved before that would strand the node in a neighbouring band.
- */
-function applySavedPositions(
-  nodes: CanvasNode[],
-  positions: SavedPosition[],
-  layouts: BandLayout[],
-): void {
-  const saved = new Map(positions.map(([id, x, y]) => [id, { x, y }]))
-  const byKey = new Map(layouts.map((l) => [l.key, l]))
-  for (const node of nodes) {
-    const spot = saved.get(node.host.id)
-    if (!spot) continue
-    node.x = spot.x
-    const band = byKey.get(node.bandKey)
-    if (band && spot.y >= band.y + BAND_PAD && spot.y <= band.y + band.height - BAND_PAD) {
-      node.y = spot.y
-    }
-  }
 }
 
 /**
@@ -231,72 +186,38 @@ export function findingKey(finding: Finding): string {
   return `${finding.kind}|${finding.host_ids.join(',')}`
 }
 
-/**
- * Nudge `node` right along its band until it is clear of the `others`
- * sharing that band, so it never lands on top of one and hides it.
- */
-function clearInBand(node: CanvasNode, others: Iterable<CanvasNode>): void {
-  const taken: number[] = []
-  for (const other of others) {
-    if (other !== node && other.bandKey === node.bandKey) taken.push(other.x)
-  }
-  while (taken.some((t) => Math.abs(t - node.x) < NODE_SPACING * 0.75)) node.x += NODE_SPACING
-}
-
-/**
- * Where a node that just appeared goes: under the neighbours it talks to
- * in other bands if any are placed, else to the right of its band, nudged
- * right until it is clear of the nodes already there. Nothing else moves.
- */
-function placeNewNode(
-  node: CanvasNode,
-  placed: CanvasNode[],
-  peers: CanvasNode[],
-  band: BandLayout,
-): void {
-  const inBand = placed.filter((n) => n.bandKey === node.bandKey)
-  const elsewhere = peers.filter((p) => p.bandKey !== node.bandKey)
-  if (elsewhere.length > 0) {
-    node.x = elsewhere.reduce((sum, p) => sum + p.x, 0) / elsewhere.length
-  } else if (inBand.length > 0) {
-    node.x = Math.max(...inBand.map((n) => n.x)) + NODE_SPACING
-  } else {
-    node.x = 0
-  }
-  clearInBand(node, inBand)
-  node.y = band.y + band.height / 2
-}
-
-function respace(band: CanvasNode[], layout: BandLayout): void {
-  const n = band.length
-  for (let i = 0; i < n; i++) {
-    band[i].x = (i - (n - 1) / 2) * NODE_SPACING
-    band[i].y = layout.y + layout.height / 2
-  }
-}
-
 /** Kinds of finding that are about the Purdue mapping rather than the network. */
 const LEVEL_FINDING_KINDS = new Set(['cross-zone'])
 
 export const useTopologyStore = defineStore('topology', () => {
-  const { getNodePositions } = useTauri()
+  const {
+    getNodePositions,
+    getBubblePositions,
+    saveNodePosition,
+    saveNodePositions,
+    saveBubblePositions,
+  } = useTauri()
 
   // Which grouping the canvas shows the session through. The network view
   // comes first: what is there, before how it maps onto the Purdue model.
   const viewMode = ref<ViewMode>('network')
-  // The session's networks, for the names the network view puts on its bands.
+  // The session's networks, for the names the network view puts on its bubbles.
   const networks = shallowRef<NetworkInfo[]>([])
-  const grouping = computed(() => groupingFor(viewMode.value, networks.value))
+  const grouping = computed(() => groupingFor(viewMode.value))
 
   const nodes = shallowRef<CanvasNode[]>([])
   const edges = shallowRef<CanvasEdge[]>([])
+  // The Purdue view's bands; empty in the network view.
   const bands = shallowRef<BandLayout[]>([])
+  // The network view's bubbles; empty in the Purdue view.
+  const bubbles = shallowRef<CanvasBubble[]>([])
   // Canvas nodes by host id, so per-pointermove work (drag) is O(1), not a
   // scan of every node.
   const nodesByHostId = shallowRef(new Map<number, CanvasNode>())
   // Every host and connection from the capture, including broadcast/multicast
-  // pseudo-hosts and self-loops that never become canvas nodes or edges. The
-  // detail panels resolve from these so a selection is never a dead end.
+  // pseudo-hosts, hidden devices and self-loops that never become canvas
+  // nodes or edges. The detail panels resolve from these so a selection is
+  // never a dead end.
   const hostsById = shallowRef(new Map<number, Host>())
   const connectionsById = shallowRef(new Map<number, Connection>())
   const layoutVersion = ref(0)
@@ -307,6 +228,7 @@ export const useTopologyStore = defineStore('topology', () => {
 
   // Filters: empty sets mean "show everything"
   const hiddenFamilies = ref(new Set<ProtoFamily>())
+  // Bands or bubbles switched off in the legend, by key.
   const hiddenBands = ref(new Set<string>())
   const crossZoneOnly = ref(false)
 
@@ -371,16 +293,25 @@ export const useTopologyStore = defineStore('topology', () => {
 
   const timelineStore = useTimelineStore()
 
+  /** Whether the legend leaves a device showing. One between networks goes
+   *  only when every network it has an address in is switched off. */
+  function shownInLegend(node: CanvasNode, hidden: Set<string>): boolean {
+    if (!node.ties) return !hidden.has(node.bandKey)
+    return node.ties.some((tie) => tie.kind === 'member' && !hidden.has(tie.bubble))
+  }
+
   const visibleNodes = computed(() => {
-    if (hiddenBands.value.size === 0) return nodes.value
-    return nodes.value.filter((n) => !hiddenBands.value.has(n.bandKey))
+    const hidden = hiddenBands.value
+    if (hidden.size === 0) return nodes.value
+    return nodes.value.filter((n) => shownInLegend(n, hidden))
   })
 
   const filteredEdges = computed(() => {
     let result = edges.value
-    if (hiddenBands.value.size > 0) {
+    const hidden = hiddenBands.value
+    if (hidden.size > 0) {
       result = result.filter(
-        (e) => !hiddenBands.value.has(e.source.bandKey) && !hiddenBands.value.has(e.target.bandKey),
+        (e) => shownInLegend(e.source, hidden) && shownInLegend(e.target, hidden),
       )
     }
     if (hiddenFamilies.value.size > 0) {
@@ -470,7 +401,7 @@ export const useTopologyStore = defineStore('topology', () => {
     return byHost
   })
 
-  /** One straight link per host pair, derived from the visible conversations. */
+  /** One link per host pair, derived from the visible conversations. */
   const links = computed<CanvasLink[]>(() => buildLinks(filteredEdges.value))
 
   /** Links touching each host, so a drag only updates the dragged node's links. */
@@ -498,6 +429,317 @@ export const useTopologyStore = defineStore('topology', () => {
   })
 
   const crossZoneCount = computed(() => edges.value.filter((e) => e.crossZone).length)
+
+  // ── The network view's bubbles ────────────────────────────────────────
+
+  const bubblesByKey = computed(() => new Map(bubbles.value.map((b) => [b.key, b])))
+
+  /** The bubbles the legend leaves showing. */
+  const shownBubbles = computed(() =>
+    hiddenBands.value.size === 0
+      ? bubbles.value
+      : bubbles.value.filter((b) => !hiddenBands.value.has(b.key)),
+  )
+
+  /** Devices in view per bubble, for its label. One between networks counts
+   *  in every network it has an address in. */
+  const bubbleCounts = computed(() => {
+    const counts = new Map<string, number>()
+    const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1)
+    for (const node of filteredNodes.value) {
+      if (!node.ties) count(node.bandKey)
+      else for (const tie of node.ties) if (tie.kind === 'member') count(tie.bubble)
+    }
+    return counts
+  })
+
+  /** The lines from the devices between networks to the rims of those
+   *  networks. A network that is not on the canvas gets none. */
+  const legs = computed<CanvasLeg[]>(() => {
+    const list: CanvasLeg[] = []
+    const hidden = hiddenBands.value
+    for (const node of filteredNodes.value) {
+      if (!node.ties) continue
+      for (const tie of node.ties) {
+        const bubble = bubblesByKey.value.get(tie.bubble)
+        if (!bubble || hidden.has(tie.bubble)) continue
+        list.push({ key: `${node.host.id}>${tie.bubble}`, node, bubble, kind: tie.kind })
+      }
+    }
+    return list
+  })
+
+  /** Legs by device and by bubble, so a move redraws only its own. */
+  const legsByHostId = computed(() => {
+    const byHost = new Map<number, CanvasLeg[]>()
+    for (const leg of legs.value) {
+      const list = byHost.get(leg.node.host.id)
+      if (list) list.push(leg)
+      else byHost.set(leg.node.host.id, [leg])
+    }
+    return byHost
+  })
+  const legsByBubble = computed(() => {
+    const byBubble = new Map<string, CanvasLeg[]>()
+    for (const leg of legs.value) {
+      const list = byBubble.get(leg.bubble.key)
+      if (list) list.push(leg)
+      else byBubble.set(leg.bubble.key, [leg])
+    }
+    return byBubble
+  })
+
+  /** What the legend lists for the active view: its bands or its bubbles. */
+  const legend = computed<LegendGroup[]>(() =>
+    viewMode.value === 'network'
+      ? bubbles.value.map((b) => ({
+          key: b.key,
+          label: b.title,
+          color: UI.textSecondary,
+          count: hiddenBands.value.has(b.key) ? null : (bubbleCounts.value.get(b.key) ?? 0),
+        }))
+      : bands.value.map((b) => ({ key: b.key, label: b.label, color: b.color, count: null })),
+  )
+
+  // The layout itself is plain, unobserved state: it changes sixty times a
+  // second while it moves, and the canvas is told what moved directly.
+  let layout: BubbleLayout | null = null
+  // Bumped when the layout has been given something to do; the canvas
+  // starts its loop on it.
+  const layoutWake = ref(0)
+  // What the project holds, so that only what changed is written.
+  const savedBubbles = new Map<string, string>()
+  const savedNodes = new Map<number, string>()
+  let seenRevision = 0
+  let saveTimer: ReturnType<typeof setTimeout> | null = null
+  const changes: LayoutChanges = { moving: false, nodes: [], bubbles: [] }
+
+  /** What the layout arranges, from the nodes and conversations held. */
+  function layoutInput(): LayoutInput {
+    const keys = new Set<string>()
+    const members: CanvasNode[] = []
+    const joints: LayoutInput['joints'] = []
+    for (const node of nodes.value) {
+      if (node.ties) {
+        joints.push({ id: node.host.id, legs: node.ties })
+        // A network exists on the canvas for the devices with an address in
+        // it, also when every one of them sits between networks.
+        for (const tie of node.ties) if (tie.kind === 'member') keys.add(tie.bubble)
+      } else {
+        keys.add(node.bandKey)
+        members.push(node)
+      }
+    }
+    members.sort((a, b) => compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? ''))
+
+    // Who relates to whom: conversations, and routes, which place a router
+    // by what is reached through it even when nothing was seen talking.
+    const pairs = new Map<string, [number, number]>()
+    for (const edge of edges.value) {
+      const a = edge.source.host.id
+      const b = edge.target.host.id
+      pairs.set(pairKey(a, b), [a, b])
+    }
+    for (const link of routeLinks.value) {
+      pairs.set(pairKey(link.from_host_id, link.to_host_id), [link.from_host_id, link.to_host_id])
+    }
+    return {
+      bubbles: [...keys].sort(compareBubbles),
+      members: members.map((node) => ({ id: node.host.id, bubble: node.bandKey })),
+      joints,
+      links: [...pairs.values()],
+    }
+  }
+
+  /** Bring the layout and the list of bubbles in line with the nodes held. */
+  function syncBubbles(): void {
+    if (!layout) return
+    const input = layoutInput()
+    layout.sync(input)
+
+    const names = new Map(networks.value.map((n) => [n.cidr, n.name]))
+    const known = bubblesByKey.value
+    let changed = input.bubbles.length !== bubbles.value.length
+    const next = input.bubbles.map((key, index) => {
+      const title = bubbleTitle(key, names)
+      let bubble = known.get(key)
+      if (!bubble) {
+        bubble = { key, title, x: 0, y: 0, r: 0 }
+        changed = true
+      } else if (bubble.title !== title) {
+        bubble.title = title
+        changed = true
+      }
+      if (bubbles.value[index] !== bubble) changed = true
+      return bubble
+    })
+    if (changed) bubbles.value = next
+    readLayout()
+    noteRest()
+  }
+
+  /** Copy where the layout has put things onto the nodes and bubbles the
+   *  canvas draws, and collect which of them moved. */
+  function readLayout(): LayoutChanges {
+    changes.nodes.length = 0
+    changes.bubbles.length = 0
+    changes.moving = false
+    if (!layout) return changes
+    const byKey = bubblesByKey.value
+    const byId = nodesByHostId.value
+    for (const b of layout.bubbles) {
+      const carried = b.moved
+      b.moved = false
+      const bubble = byKey.get(b.key)
+      if (bubble && (carried || bubble.r === 0)) {
+        bubble.x = b.x
+        bubble.y = b.y
+        bubble.r = b.r
+        changes.bubbles.push(bubble)
+      }
+      for (const d of b.devices) {
+        if (!carried && !d.moved) continue
+        d.moved = false
+        const node = byId.get(d.id)
+        if (!node) continue
+        node.x = b.x + d.x
+        node.y = b.y + d.y
+        changes.nodes.push(node)
+      }
+    }
+    for (const j of layout.joints) {
+      if (!j.moved) continue
+      j.moved = false
+      const node = byId.get(j.id)
+      if (!node) continue
+      node.x = j.x
+      node.y = j.y
+      changes.nodes.push(node)
+    }
+    changes.moving = !layout.resting
+    return changes
+  }
+
+  /** The layout came to rest somewhere new: write it down, a moment later. */
+  function noteRest(): void {
+    if (!layout || layout.revision === seenRevision) return
+    seenRevision = layout.revision
+    if (saveTimer !== null) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      void saveLayout()
+    }, SAVE_DELAY)
+  }
+
+  /** Write where the bubbles and their devices belong, as far as it differs
+   *  from what the project holds. Positions are a convenience, not critical
+   *  state: a write that fails leaves a trace and is tried again with the
+   *  next one. */
+  async function saveLayout(): Promise<void> {
+    if (!layout) return
+    const snapshot = layout.snapshot()
+    const bubbleRows = snapshot.bubbles.filter(([key, x, y]) => {
+      const at = `${x},${y}`
+      if (savedBubbles.get(key) === at) return false
+      savedBubbles.set(key, at)
+      return true
+    })
+    const nodeRows = snapshot.nodes.filter(([id, x, y]) => {
+      const at = `${x},${y}`
+      if (savedNodes.get(id) === at) return false
+      savedNodes.set(id, at)
+      return true
+    })
+    // Both writes are sent before either is waited for: by the time one
+    // answers, another project may be the open one.
+    const writes: Promise<void>[] = []
+    if (bubbleRows.length > 0) {
+      writes.push(
+        saveBubblePositions(bubbleRows).catch((e: unknown) => {
+          console.warn('failed to save bubble positions', e)
+          for (const [key] of bubbleRows) savedBubbles.delete(key)
+        }),
+      )
+    }
+    if (nodeRows.length > 0) {
+      writes.push(
+        saveNodePositions('network', nodeRows).catch((e: unknown) => {
+          console.warn('failed to save node positions', e)
+          for (const [id] of nodeRows) savedNodes.delete(id)
+        }),
+      )
+    }
+    await Promise.all(writes)
+  }
+
+  /** Write a pending save now, before what it belongs to goes away. */
+  async function flushLayout(): Promise<void> {
+    if (saveTimer === null) return
+    clearTimeout(saveTimer)
+    saveTimer = null
+    await saveLayout()
+  }
+
+  function dropLayout(): void {
+    if (saveTimer !== null) clearTimeout(saveTimer)
+    saveTimer = null
+    layout = null
+    seenRevision = 0
+    savedBubbles.clear()
+    savedNodes.clear()
+    bubbles.value = []
+  }
+
+  /**
+   * Lay the network view out for the nodes held: everything that was saved
+   * exactly where it was, and whatever was not, settled before it is first
+   * seen. Nothing moves on the canvas when a project opens.
+   */
+  function startLayout(positions: SavedPosition[], bubblePositions: SavedBubble[]): void {
+    dropLayout()
+    layout = new BubbleLayout()
+    layout.restore({ bubbles: bubblePositions, nodes: positions })
+    for (const [key, x, y] of bubblePositions) savedBubbles.set(key, `${x},${y}`)
+    for (const [id, x, y] of positions) savedNodes.set(id, `${x},${y}`)
+    syncBubbles()
+    layout.settle()
+    readLayout()
+    noteRest()
+  }
+
+  /** Advance the bubble layout a sixtieth of a second. Says what moved and
+   *  whether there is more to come; the lists are reused by the next call. */
+  function advanceLayout(): LayoutChanges {
+    if (!layout) return readLayout()
+    layout.step()
+    const changes = readLayout()
+    noteRest()
+    return changes
+  }
+
+  /** Run the bubble layout to rest in one go, for when motion is unwanted. */
+  function settleLayout(): LayoutChanges {
+    if (!layout) return readLayout()
+    layout.settle()
+    const changes = readLayout()
+    noteRest()
+    return changes
+  }
+
+  /** Carry a bubble to a place on the canvas; its devices come along. */
+  function dragBubble(key: string, x: number, y: number): LayoutChanges {
+    layout?.dragBubble(key, x, y)
+    layoutWake.value++
+    return readLayout()
+  }
+
+  /** Let go of the bubble or device being carried: it stays where it is. */
+  function dropBubble(): void {
+    layout?.release()
+    layoutWake.value++
+  }
+
+  // ── Search ────────────────────────────────────────────────────────────
 
   /**
    * Search understands more than substrings: a CIDR like `10.0.0.0/25` matches
@@ -570,171 +812,69 @@ export const useTopologyStore = defineStore('topology', () => {
   const matchedNodeIds = computed(() => searchMatch.value.nodeIds)
   const matchedLinkKeys = computed(() => searchMatch.value.linkKeys)
 
-  /** Take a snapshot of the session and lay it out from scratch. `positions`
-   *  are the ones saved for the active view. */
-  function buildGraph(
-    hosts: Host[],
-    connections: Connection[],
-    known: NetworkInfo[],
-    positions: SavedPosition[] = [],
-    traced: RouteLink[] = [],
-  ) {
-    routeLinks.value = traced
-    networks.value = known
-    hostsById.value = new Map(hosts.map((h) => [h.id, h]))
-    connectionsById.value = new Map(connections.map((c) => [c.id, c]))
-    layoutGraph(positions)
+  // ── Building the graph ────────────────────────────────────────────────
+
+  /** The band or bubble a host is drawn in; null for one that is not drawn:
+   *  broadcast noise, and anything hidden. */
+  function groupOf(host: Host): string | null {
+    return host.display === 'hidden' ? null : grouping.value.bandKey(host)
+  }
+
+  /** Set everything about a node that follows from its host and the view. */
+  function describe(node: CanvasNode, host: Host, bandKey: string): void {
+    node.host = host
+    node.bandKey = bandKey
+    node.color = grouping.value.nodeColor(host)
+    node.label = host.ip_address ? shortAddress(host.ip_address) : hostLabel(host)
+    node.sublabel = nodeSublabel(host)
+    node.shape = nodeShape(host)
+    node.dashed = host.is_external
+    node.hollow = nodeHollow(host)
+    node.dimmed = host.display === 'dimmed'
+    node.ties = viewMode.value === 'network' ? hostLegs(host, bandKey) : null
+  }
+
+  function newNode(host: Host, bandKey: string): CanvasNode {
+    const node: CanvasNode = {
+      host,
+      x: 0,
+      y: 0,
+      bandKey,
+      color: '',
+      label: '',
+      sublabel: null,
+      shape: 'circle',
+      dashed: false,
+      hollow: false,
+      dimmed: false,
+      ties: null,
+    }
+    describe(node, host, bandKey)
+    return node
   }
 
   /**
-   * Group, colour and lay out the session the store holds for the active
-   * view, then re-fit the canvas. Everything it needs is already here, so a
-   * view switch rebuilds the graph without importing anything again.
+   * The conversations to draw, between nodes that are drawn. A conversation
+   * known only from hidden files is not one of them. Edges that exist keep
+   * their objects, so link widths follow the byte counts in place.
    */
-  function layoutGraph(positions: SavedPosition[]) {
+  function buildEdges(
+    connections: Iterable<Connection>,
+    nodeMap: Map<number, CanvasNode>,
+    previous: Map<number, CanvasEdge>,
+    adjacency: Map<number, number[]>,
+  ): CanvasEdge[] {
     const view = grouping.value
-    const nodeMap = new Map<number, CanvasNode>()
-    const built: CanvasNode[] = []
-
-    for (const host of hostsById.value.values()) {
-      const bandKey = view.bandKey(host)
-      if (!bandKey) continue // broadcast/multicast pseudo-hosts stay out of the view
-      const node: CanvasNode = {
-        host,
-        x: 0,
-        y: 0,
-        bandKey,
-        color: view.nodeColor(host),
-        label: host.ip_address ? shortAddress(host.ip_address) : hostLabel(host),
-        sublabel: nodeSublabel(host),
-        shape: nodeShape(host),
-        dashed: host.is_external,
-        hollow: nodeHollow(host),
-      }
-      nodeMap.set(host.id, node)
-      built.push(node)
-    }
-
-    const adjacency = new Map<number, number[]>()
-    const builtEdges: CanvasEdge[] = []
-    for (const conn of connectionsById.value.values()) {
-      const source = nodeMap.get(conn.src_host_id)
-      const target = nodeMap.get(conn.dst_host_id)
-      if (!source || !target || source === target) continue
-
-      const family = protoFamily(conn.app_protocol)
-      const crossZone = view.crossZone(source.host, target.host)
-      builtEdges.push({
-        connection: conn,
-        source,
-        target,
-        color: crossZone ? UI.alert : PROTO_COLORS[family],
-        family,
-        crossZone,
-      })
-      addAdjacency(adjacency, conn.src_host_id, conn.dst_host_id)
-      addAdjacency(adjacency, conn.dst_host_id, conn.src_host_id)
-    }
-
-    // Routes pull devices together the way conversations do: a router sits
-    // above what is reached through it even when nothing was seen talking.
-    for (const link of routeLinks.value) {
-      if (nodeMap.has(link.from_host_id) && nodeMap.has(link.to_host_id)) {
-        addAdjacency(adjacency, link.from_host_id, link.to_host_id)
-        addAdjacency(adjacency, link.to_host_id, link.from_host_id)
-      }
-    }
-
-    const layouts = layoutBands(built, adjacency, view)
-    applySavedPositions(built, positions, layouts)
-    bands.value = layouts
-    nodes.value = built
-    nodesByHostId.value = nodeMap
-    edges.value = builtEdges
-    layoutVersion.value++
-  }
-
-  /**
-   * Restack the bands for where the nodes now sit. When a band appeared or
-   * emptied, every node drops onto its band's new centre line, keeping its
-   * x; otherwise only `moved`, the nodes that changed band, do. Labels are
-   * refreshed either way: a network can be given a name at any time.
-   */
-  function restack(all: CanvasNode[], moved: CanvasNode[]) {
-    const next = stackBands(all, grouping.value)
-    const sameStack =
-      next.length === bands.value.length && next.every((b, i) => b.key === bands.value[i].key)
-    bands.value = next
-    centreInBands(sameStack ? moved : all, next)
-  }
-
-  /**
-   * Fold a newer snapshot of the session into the graph in place: live
-   * traffic has added hosts and conversations, or changed what is known
-   * about the existing ones. Nodes keep their objects (so the canvas keeps
-   * their groups and the user keeps pan, zoom and positions), edges keep
-   * theirs (so link widths follow the byte counts), new nodes are placed
-   * beside what is already there, and bands only restack when one appears
-   * or empties. `layoutVersion` is untouched: nothing re-fits.
-   */
-  function mergeGraph(hosts: Host[], connections: Connection[], known: NetworkInfo[]) {
-    networks.value = known
-    hostsById.value = new Map(hosts.map((h) => [h.id, h]))
-    connectionsById.value = new Map(connections.map((c) => [c.id, c]))
-
-    const view = grouping.value
-    const previous = nodesByHostId.value
-    const nodeMap = new Map<number, CanvasNode>()
-    const kept: CanvasNode[] = []
-    const added: CanvasNode[] = []
-    const moved: CanvasNode[] = []
-    for (const host of hosts) {
-      const bandKey = view.bandKey(host)
-      if (!bandKey) continue
-      const node = previous.get(host.id)
-      if (node) {
-        node.host = host
-        node.color = view.nodeColor(host)
-        node.label = host.ip_address ? shortAddress(host.ip_address) : hostLabel(host)
-        node.sublabel = nodeSublabel(host)
-        node.shape = nodeShape(host)
-        node.dashed = host.is_external
-        node.hollow = nodeHollow(host)
-        if (node.bandKey !== bandKey) {
-          node.bandKey = bandKey
-          moved.push(node)
-        }
-        nodeMap.set(host.id, node)
-        kept.push(node)
-      } else {
-        const fresh: CanvasNode = {
-          host,
-          x: 0,
-          y: 0,
-          bandKey,
-          color: view.nodeColor(host),
-          label: host.ip_address ? shortAddress(host.ip_address) : hostLabel(host),
-          sublabel: nodeSublabel(host),
-          shape: nodeShape(host),
-          dashed: host.is_external,
-          hollow: nodeHollow(host),
-        }
-        nodeMap.set(host.id, fresh)
-        added.push(fresh)
-      }
-    }
-
-    const previousEdges = new Map(edges.value.map((e) => [e.connection.id, e]))
-    const nextEdges: CanvasEdge[] = []
-    const adjacency = new Map<number, number[]>()
+    const built: CanvasEdge[] = []
     for (const conn of connections) {
+      if (conn.display === 'hidden') continue
       const source = nodeMap.get(conn.src_host_id)
       const target = nodeMap.get(conn.dst_host_id)
       if (!source || !target || source === target) continue
       const family = protoFamily(conn.app_protocol)
       const crossZone = view.crossZone(source.host, target.host)
       const color = crossZone ? UI.alert : PROTO_COLORS[family]
-      const edge = previousEdges.get(conn.id)
+      const edge = previous.get(conn.id)
       if (edge) {
         edge.connection = conn
         edge.source = source
@@ -742,47 +882,245 @@ export const useTopologyStore = defineStore('topology', () => {
         edge.family = family
         edge.crossZone = crossZone
         edge.color = color
-        nextEdges.push(edge)
+        built.push(edge)
       } else {
-        nextEdges.push({ connection: conn, source, target, color, family, crossZone })
+        built.push({ connection: conn, source, target, color, family, crossZone })
       }
       addAdjacency(adjacency, conn.src_host_id, conn.dst_host_id)
       addAdjacency(adjacency, conn.dst_host_id, conn.src_host_id)
     }
+    return built
+  }
 
-    const all = [...kept, ...added]
+  /** Take a snapshot of the session and lay it out from scratch. `positions`
+   *  and `bubblePositions` are the ones saved for the active view. */
+  function buildGraph(
+    hosts: Host[],
+    connections: Connection[],
+    known: NetworkInfo[],
+    positions: SavedPosition[] = [],
+    traced: RouteLink[] = [],
+    bubblePositions: SavedBubble[] = [],
+  ) {
+    routeLinks.value = traced
+    networks.value = known
+    hostsById.value = new Map(hosts.map((h) => [h.id, h]))
+    connectionsById.value = new Map(connections.map((c) => [c.id, c]))
+    layoutGraph(positions, bubblePositions)
+  }
+
+  /**
+   * Group, colour and lay out the session the store holds for the active
+   * view, then re-fit the canvas. Everything it needs is already here, so a
+   * view switch rebuilds the graph without importing anything again.
+   */
+  function layoutGraph(
+    positions: SavedPosition[],
+    bubblePositions: SavedBubble[] = [],
+    keepLayout = false,
+  ) {
+    const nodeMap = new Map<number, CanvasNode>()
+    const built: CanvasNode[] = []
+    for (const host of hostsById.value.values()) {
+      const bandKey = groupOf(host)
+      if (!bandKey) continue
+      const node = newNode(host, bandKey)
+      nodeMap.set(host.id, node)
+      built.push(node)
+    }
+
+    const adjacency = new Map<number, number[]>()
+    const builtEdges = buildEdges(connectionsById.value.values(), nodeMap, new Map(), adjacency)
+    if (!keepLayout) parked.clear()
+    nodes.value = built
+    nodesByHostId.value = nodeMap
+    edges.value = builtEdges
+
+    if (viewMode.value === 'network') {
+      bands.value = []
+      if (keepLayout && layout) {
+        // The layout remembers where things that left the canvas were.
+        syncBubbles()
+        layout.settle()
+        readLayout()
+        noteRest()
+      } else {
+        startLayout(positions, bubblePositions)
+      }
+    } else {
+      dropLayout()
+      // Routes pull devices together the way conversations do: a router sits
+      // above what is reached through it even when nothing was seen talking.
+      for (const link of routeLinks.value) {
+        if (nodeMap.has(link.from_host_id) && nodeMap.has(link.to_host_id)) {
+          addAdjacency(adjacency, link.from_host_id, link.to_host_id)
+          addAdjacency(adjacency, link.to_host_id, link.from_host_id)
+        }
+      }
+      const layouts = layoutBands(built, adjacency)
+      applySavedPositions(built, positions, layouts)
+      bands.value = layouts
+    }
+    layoutVersion.value++
+  }
+
+  /**
+   * Restack the bands for where the nodes now sit. When a band appeared or
+   * emptied, every node drops onto its band's new centre line, keeping its
+   * x; otherwise only `moved`, the nodes that changed band, do.
+   */
+  function restack(all: CanvasNode[], moved: CanvasNode[]) {
+    const next = stackBands(all)
+    const sameStack =
+      next.length === bands.value.length && next.every((b, i) => b.key === bands.value[i].key)
+    bands.value = next
+    centreInBands(sameStack ? moved : all, next)
+  }
+
+  // Where devices that left the Purdue view's canvas last sat (hidden, say),
+  // so one that comes back returns to its place.
+  const parked = new Map<number, { x: number; y: number }>()
+
+  function parkedPositions(): SavedPosition[] {
+    return [...parked].map(([id, at]) => [id, at.x, at.y])
+  }
+
+  /**
+   * Fold a newer snapshot of the session into the graph in place: live
+   * traffic has added hosts and conversations, a file was added, or a
+   * device or a file was greyed out or hidden. Nodes and edges keep their
+   * objects (so the canvas keeps what it drew and the user keeps pan, zoom
+   * and positions), new ones are placed beside what is already there, and
+   * `layoutVersion` is untouched: nothing re-fits.
+   *
+   * Called once a second during a capture, so a snapshot that says nothing
+   * new changes nothing here and nothing is redrawn. `traced` are the
+   * routes, where they may have changed too.
+   */
+  function mergeGraph(
+    hosts: Host[],
+    connections: Connection[],
+    known: NetworkInfo[],
+    traced?: RouteLink[],
+  ) {
+    const hostsSame = sameRows(hosts, hostsById.value)
+    const connectionsSame = sameRows(connections, connectionsById.value)
+    const networksSame = sameList(known, networks.value)
+    const routesSame = traced === undefined || sameList(traced, routeLinks.value)
+    if (hostsSame && connectionsSame && networksSame && routesSame) return
+
+    if (!networksSame) networks.value = known
+    if (traced && !routesSame) routeLinks.value = traced
+    if (!connectionsSame) connectionsById.value = new Map(connections.map((c) => [c.id, c]))
+    if (!hostsSame) hostsById.value = new Map(hosts.map((h) => [h.id, h]))
+
+    if (nodes.value.length === 0) {
+      // Nothing is on the canvas, so there is nothing to fold into: the
+      // first devices of a live session, or the first shown again after
+      // everything was hidden. Lay out what there is and fit the view once,
+      // as opening it would.
+      layoutGraph(parkedPositions(), [], true)
+      return
+    }
+
+    let nodeMap = nodesByHostId.value
+    let all = nodes.value
+    const added: CanvasNode[] = []
+    const moved: CanvasNode[] = []
+    if (!hostsSame) {
+      const previous = nodeMap
+      nodeMap = new Map()
+      all = []
+      for (const host of hosts) {
+        const bandKey = groupOf(host)
+        if (!bandKey) continue
+        let node = previous.get(host.id)
+        if (node) {
+          if (node.bandKey !== bandKey) moved.push(node)
+          describe(node, host, bandKey)
+        } else {
+          node = newNode(host, bandKey)
+          added.push(node)
+        }
+        nodeMap.set(host.id, node)
+        all.push(node)
+      }
+      // The bubble layout keeps its own memory of what left it.
+      if (!layout) {
+        for (const [id, node] of previous) {
+          if (!nodeMap.has(id)) parked.set(id, { x: node.x, y: node.y })
+        }
+      }
+    }
+
+    let nextEdges = edges.value
+    const adjacency = new Map<number, number[]>()
+    if (!hostsSame || !connectionsSame) {
+      const previousEdges = new Map(edges.value.map((e) => [e.connection.id, e]))
+      nextEdges = buildEdges(connections, nodeMap, previousEdges, adjacency)
+    }
+
+    if (!hostsSame) {
+      nodes.value = all
+      nodesByHostId.value = nodeMap
+    }
+    edges.value = nextEdges
+
+    if (viewMode.value === 'network') {
+      syncBubbles()
+      if (layout && !layout.resting) layoutWake.value++
+    } else if (!hostsSame) {
+      placeInBands(all, added, moved, adjacency)
+    }
+  }
+
+  /** The Purdue view's part of a merge: restack the bands, and give the
+   *  nodes that are new or changed band a place among those already there. */
+  function placeInBands(
+    all: CanvasNode[],
+    added: CanvasNode[],
+    moved: CanvasNode[],
+    adjacency: Map<number, number[]>,
+  ) {
     restack(all, moved)
 
-    // A node that changed band (reclassified, or found to sit in another
-    // network) keeps its x in its new band, nudged clear of the nodes already
-    // there (a new PLC must not land on an existing one), in address order so
-    // the same traffic lands the same way.
+    // A node that changed band (reclassified) keeps its x in its new band,
+    // nudged clear of the nodes already there (a new PLC must not land on
+    // an existing one), in address order so the same traffic lands the
+    // same way.
     const byAddress = (a: CanvasNode, b: CanvasNode) =>
       compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? '')
     moved.sort(byAddress)
-    const movedSet = new Set(moved)
-    const placed = kept.filter((n) => !movedSet.has(n))
+    const settled = new Set(all)
+    for (const node of moved) settled.delete(node)
+    for (const node of added) settled.delete(node)
+    const placed = [...settled]
     for (const node of moved) {
       clearInBand(node, placed)
       placed.push(node)
     }
 
-    // New nodes are placed one at a time, each beside what is placed so far.
+    // New nodes are placed one at a time, each beside what is placed so far;
+    // one that was here before goes back where it was.
     added.sort(byAddress)
     const byKey = new Map(bands.value.map((b) => [b.key, b]))
     for (const node of added) {
       const band = byKey.get(node.bandKey)
       if (!band) continue
-      const peers = (adjacency.get(node.host.id) ?? [])
-        .map((id) => nodeMap.get(id))
-        .filter((n): n is CanvasNode => !!n && placed.includes(n))
-      placeNewNode(node, placed, peers, band)
+      const was = parked.get(node.host.id)
+      if (was) {
+        parked.delete(node.host.id)
+        node.x = was.x
+        node.y = was.y === clampToBand(band, was.y) ? was.y : band.y + band.height / 2
+        clearInBand(node, placed)
+      } else {
+        const peers = (adjacency.get(node.host.id) ?? [])
+          .map((id) => nodesByHostId.value.get(id))
+          .filter((n): n is CanvasNode => !!n && placed.includes(n))
+        placeNewNode(node, placed, peers, band)
+      }
       placed.push(node)
     }
-
-    nodes.value = all
-    nodesByHostId.value = nodeMap
-    edges.value = nextEdges
   }
 
   /**
@@ -791,7 +1129,7 @@ export const useTopologyStore = defineStore('topology', () => {
    * (to its new band); everyone keeps their horizontal position, and the view
    * is not re-fit. Bands are restacked vertically only when the override adds
    * or empties one. In the network view an override moves nothing: a device's
-   * band is its network.
+   * bubble is its network.
    */
   function refreshHost(updated: Host) {
     const view = grouping.value
@@ -802,15 +1140,10 @@ export const useTopologyStore = defineStore('topology', () => {
     hostsById.value = nextHosts
     const node = nodesByHostId.value.get(updated.id)
     if (!node) return
-    node.host = updated
-    node.color = view.nodeColor(updated)
-    node.shape = nodeShape(updated)
-    node.hollow = nodeHollow(updated)
-    node.sublabel = nodeSublabel(updated)
-
-    const newBand = view.bandKey(updated)
-    if (newBand && newBand !== node.bandKey) {
-      node.bandKey = newBand
+    const newBand = groupOf(updated) ?? node.bandKey
+    const rehomed = newBand !== node.bandKey
+    describe(node, updated, newBand)
+    if (rehomed && viewMode.value === 'purdue') {
       restack(nodes.value, [node])
       clearInBand(node, nodes.value)
     }
@@ -827,17 +1160,42 @@ export const useTopologyStore = defineStore('topology', () => {
     edges.value = [...edges.value]
   }
 
-  /** Drag: free horizontally, clamped to the node's band vertically. */
+  /**
+   * Carry a device toward a place on the canvas. In the Purdue view it moves
+   * freely along its band and no further than the band's edges; in the
+   * network view one inside a bubble cannot leave it, and one between
+   * bubbles goes anywhere. The node then says where it ended up.
+   */
   function moveNode(hostId: number, x: number, y: number) {
     const node = nodesByHostId.value.get(hostId)
     if (!node) return
+    if (layout) {
+      const at = layout.dragNode(hostId, x, y)
+      if (!at) return
+      node.x = at.x
+      node.y = at.y
+      layoutWake.value++
+      return
+    }
     const band = bands.value.find((b) => b.key === node.bandKey)
     node.x = x
-    if (band) {
-      node.y = Math.max(band.y + BAND_PAD, Math.min(band.y + band.height - BAND_PAD, y))
-    } else {
-      node.y = y
+    node.y = band ? clampToBand(band, y) : y
+  }
+
+  /** Let go of a device: it stays where it was dropped, and that is
+   *  remembered for the view it was arranged in. */
+  function dropNode(hostId: number) {
+    if (layout) {
+      dropBubble()
+      return
     }
+    const node = nodesByHostId.value.get(hostId)
+    if (!node) return
+    // Position saving is a convenience, not critical state - don't interrupt
+    // the user over it, but leave a trace for debugging.
+    saveNodePosition(hostId, viewMode.value, node.x, node.y).catch((e: unknown) =>
+      console.warn('failed to save node position', e),
+    )
   }
 
   /** The colour a device is drawn in under the active view. */
@@ -852,23 +1210,34 @@ export const useTopologyStore = defineStore('topology', () => {
   /**
    * Show the session through another view: the same devices, regrouped and
    * laid out again, at the spots the user arranged in that view. Hidden bands
-   * and the cross-zone filter name things of the view being left, so they
-   * are cleared. Asking for the active view only cancels a pending switch.
+   * and bubbles and the cross-zone filter name things of the view being left,
+   * so they are cleared. Asking for the active view only cancels a pending
+   * switch.
    */
   async function setViewMode(mode: ViewMode) {
     const request = ++viewRequest
     if (mode === viewMode.value) return
+    // Where the bubbles came to rest is written before it is read back.
+    await flushLayout()
     // Saved positions are a convenience: without them the view still opens,
     // in its computed arrangement.
-    const positions = await getNodePositions(mode).catch((e: unknown): SavedPosition[] => {
-      console.warn('failed to load node positions', e)
-      return []
-    })
+    const [positions, bubblePositions] = await Promise.all([
+      getNodePositions(mode).catch((e: unknown): SavedPosition[] => {
+        console.warn('failed to load node positions', e)
+        return []
+      }),
+      mode === 'network'
+        ? getBubblePositions().catch((e: unknown): SavedBubble[] => {
+            console.warn('failed to load bubble positions', e)
+            return []
+          })
+        : Promise.resolve<SavedBubble[]>([]),
+    ])
     if (request !== viewRequest) return
     viewMode.value = mode
     hiddenBands.value = new Set()
     crossZoneOnly.value = false
-    layoutGraph(positions)
+    layoutGraph(positions, bubblePositions)
   }
 
   function toggleFamily(family: ProtoFamily) {
@@ -878,6 +1247,7 @@ export const useTopologyStore = defineStore('topology', () => {
     hiddenFamilies.value = s
   }
 
+  /** Hide or show a band or a bubble, from the legend. */
   function toggleBand(key: string) {
     const s = new Set(hiddenBands.value)
     if (s.has(key)) s.delete(key)
@@ -928,6 +1298,8 @@ export const useTopologyStore = defineStore('topology', () => {
   /** Forget the session. The view mode is a choice about the project, not
    *  about what is loaded, so it stays. */
   function reset() {
+    dropLayout()
+    parked.clear()
     networks.value = []
     nodes.value = []
     edges.value = []
@@ -946,6 +1318,7 @@ export const useTopologyStore = defineStore('topology', () => {
     activeFindingKey.value = null
     routeLinks.value = []
     questions.value = []
+    focusTarget.value = null
   }
 
   return {
@@ -956,10 +1329,23 @@ export const useTopologyStore = defineStore('topology', () => {
     nodes,
     edges,
     bands,
+    bubbles,
+    shownBubbles,
+    bubbleCounts,
+    legs,
+    legsByHostId,
+    legsByBubble,
+    legend,
     nodesByHostId,
     hostsById,
     connectionsById,
     layoutVersion,
+    layoutWake,
+    advanceLayout,
+    settleLayout,
+    flushLayout,
+    dragBubble,
+    dropBubble,
     selectedNodeId,
     selectedEdgeId,
     selectedLinkKey,
@@ -992,6 +1378,7 @@ export const useTopologyStore = defineStore('topology', () => {
     mergeGraph,
     refreshHost,
     moveNode,
+    dropNode,
     toggleFamily,
     toggleBand,
     selectNode,

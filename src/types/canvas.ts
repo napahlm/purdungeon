@@ -1,10 +1,13 @@
 import type { Host, Connection } from './network'
 import type { ProtoFamily } from '@/canvas/palette'
+import type { Leg } from '@/canvas/bubbles/layout'
 
 export interface CanvasNode {
   host: Host
   x: number
   y: number
+  /** The group the device belongs to: its band in the Purdue view, its
+   *  bubble in the network view. */
   bandKey: string
   color: string
   /** First label line: the address, else the name, else the MAC. */
@@ -16,6 +19,12 @@ export interface CanvasNode {
   /** Known from scans, tables or inventories only: no capture has seen it
    *  talk. Drawn as an outline that fills in once one does. */
   hollow: boolean
+  /** Greyed out: by the user, or because every file that knows it is. */
+  dimmed: boolean
+  /** In the network view, the bubbles a device that sits between networks
+   *  is tied to (a router, a firewall, a gateway); its own first. Null for
+   *  a device inside its one bubble, and always in the Purdue view. */
+  ties: Leg[] | null
 }
 
 export interface CanvasEdge {
@@ -29,7 +38,7 @@ export interface CanvasEdge {
 
 /**
  * All conversations between one unordered pair of hosts, collapsed into a
- * single straight link. The canvas draws links, not individual edges; the
+ * single link. The canvas draws links, not individual edges; the
  * underlying `edges` drive the conversations list and finding highlights.
  */
 export interface CanvasLink {
@@ -42,6 +51,8 @@ export interface CanvasLink {
   crossZone: boolean
   dominantFamily: ProtoFamily
   conversationCount: number
+  /** Greyed out: every conversation in it is, or one of its two devices. */
+  dimmed: boolean
 }
 
 /**
@@ -60,15 +71,13 @@ export interface CanvasRoute {
 }
 
 /**
- * A populated horizontal band in the laid-out view. It carries everything the
- * canvas needs to draw it, so the canvas never asks which view is active.
+ * A populated horizontal band in the laid-out Purdue view. It carries
+ * everything the canvas needs to draw it.
  */
 export interface BandLayout {
   key: string
+  /** A zone heading, which the canvas sets in spaced capitals. */
   label: string
-  /** Set the label in capitals, as a zone heading. Off for a label holding an
-   *  address or a name someone typed, which must read exactly as written. */
-  uppercase: boolean
   /** Colour of the band's wash, accent bar and label. */
   color: string
   /** The IT/OT boundary runs along this band's top edge. */
@@ -76,4 +85,47 @@ export interface BandLayout {
   y: number
   height: number
   index: number
+}
+
+/**
+ * A bubble of the network view: one network, the hosts outside the site, or
+ * the devices without an address. Where it is and how large is the
+ * layout's to decide; the canvas reads it from here.
+ */
+export interface CanvasBubble {
+  /** `net:<cidr>`, `external` or `no-address`: what its position is saved under. */
+  key: string
+  /** The network's name and range, as written. */
+  title: string
+  x: number
+  y: number
+  r: number
+}
+
+/** The line from a device between networks to the rim of one of them. */
+export interface CanvasLeg {
+  key: string
+  node: CanvasNode
+  bubble: CanvasBubble
+  /** Solid for a network the device has an address in, dashed for one it
+   *  only forwards to. */
+  kind: Leg['kind']
+}
+
+/** One line of the legend: a band or a bubble that can be hidden. */
+export interface LegendGroup {
+  key: string
+  label: string
+  color: string
+  /** Devices in view in a bubble; null for a band, which says so on the
+   *  canvas, and for a bubble that is switched off. */
+  count: number | null
+}
+
+/** What a step of the bubble layout moved, for the canvas to redraw. */
+export interface LayoutChanges {
+  /** Whether the layout is still in motion. */
+  moving: boolean
+  nodes: CanvasNode[]
+  bubbles: CanvasBubble[]
 }

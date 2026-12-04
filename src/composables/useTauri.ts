@@ -469,21 +469,29 @@ export function useTauri() {
     ])
     timelineStore.extendFullRange(timeRange[0], timeRange[1])
     if (histogram) timelineStore.histogram = histogram
-    if (topologyStore.nodes.length === 0) {
-      // The first devices of a fresh live session: lay them out and fit
-      // the view once, as a file import would.
-      topologyStore.buildGraph(hosts, connections, networks)
-    } else {
-      topologyStore.mergeGraph(hosts, connections, networks)
-    }
+    // The store folds it in where it changed anything, and lays the first
+    // devices of an empty canvas out and fits the view once.
+    topologyStore.mergeGraph(hosts, connections, networks)
     topologyStore.findings = findings
     appStore.liveTick += 1
   }
 
-  /** Fetch the (possibly merged) session and rebuild the topology from it. */
+  /**
+   * Fetch the (possibly merged) session and show it. A network view that is
+   * open takes it in place: what is new appears among what is there, and
+   * pan, zoom and the arrangement stay as they are. A session just opened,
+   * and the Purdue view, are laid out from the saved positions and fitted.
+   */
   async function refreshView(reset: boolean) {
     const topologyStore = useTopologyStore()
     const timelineStore = useTimelineStore()
+    // Where things were left, for the view given: the bubbles have places
+    // of their own in the network view.
+    const savedFor = (view: ViewMode) =>
+      Promise.all([
+        getNodePositions(view),
+        view === 'network' ? getBubblePositions() : Promise.resolve([]),
+      ])
     const layout = topologyStore.viewMode
     const [hosts, connections, networks, timeRange, findings, saved, histogram, routes, questions] =
       await Promise.all([
@@ -492,22 +500,27 @@ export function useTauri() {
         getNetworks(),
         getTimeRange(),
         getFindings(),
-        getNodePositions(layout),
+        savedFor(layout),
         getTrafficHistogram(HISTOGRAM_BUCKETS),
         getRouteLinks(),
         getQuestions(),
       ])
-    // The user may have switched views while the session loaded, and the
-    // positions fetched belong to the view that was showing when it began.
-    const positions =
-      topologyStore.viewMode === layout ? saved : await getNodePositions(topologyStore.viewMode)
     if (reset) {
       // Clear selection, filters, and findings left over from a previous session
       topologyStore.reset()
     }
-    timelineStore.setFullRange(timeRange[0], timeRange[1])
     timelineStore.histogram = histogram
-    topologyStore.buildGraph(hosts, connections, networks, positions, routes)
+    if (!reset && topologyStore.viewMode === 'network' && topologyStore.nodes.length > 0) {
+      timelineStore.extendFullRange(timeRange[0], timeRange[1])
+      topologyStore.mergeGraph(hosts, connections, networks, routes)
+    } else {
+      // The user may have switched views while the session loaded, and the
+      // positions fetched belong to the view that was showing when it began.
+      const [positions, bubblePositions] =
+        topologyStore.viewMode === layout ? saved : await savedFor(topologyStore.viewMode)
+      timelineStore.setFullRange(timeRange[0], timeRange[1])
+      topologyStore.buildGraph(hosts, connections, networks, positions, routes, bubblePositions)
+    }
     topologyStore.findings = findings
     topologyStore.questions = questions
     // A file added or taken out can change which devices a highlight still has.

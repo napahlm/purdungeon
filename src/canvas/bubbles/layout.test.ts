@@ -1,0 +1,562 @@
+import { describe, expect, it } from 'vitest'
+import { BubbleLayout, type LayoutInput, type Leg } from './layout'
+import { radiusFor, slotsFor } from './slots'
+import { TUNING as T } from './tuning'
+
+/** Slack allowed on a distance that should hold exactly, in pixels. */
+const HAIR = 0.1
+
+/**
+ * A session to lay out: `sizes` devices in bubbles `b0`, `b1`, ..., ids
+ * counted up from 1 bubble by bubble; then the joints, with the ids after
+ * those.
+ */
+function session(
+  sizes: number[],
+  joints: Leg[][] = [],
+  links: [number, number][] = [],
+): LayoutInput {
+  const input: LayoutInput = { bubbles: [], members: [], joints: [], links }
+  let id = 1
+  sizes.forEach((size, index) => {
+    const bubble = `b${index}`
+    input.bubbles.push(bubble)
+    for (let n = 0; n < size; n++) input.members.push({ id: id++, bubble })
+  })
+  for (const legs of joints) input.joints.push({ id: id++, legs })
+  return input
+}
+
+function settled(input: LayoutInput): BubbleLayout {
+  const layout = new BubbleLayout()
+  layout.sync(input)
+  layout.settle()
+  return layout
+}
+
+/** A chain of networks with a router between each neighbouring pair, and
+ *  the first device of every network talking to the first of the next. */
+function chain(count: number, size: (index: number) => number): LayoutInput {
+  const sizes = Array.from({ length: count }, (_, i) => size(i))
+  const joints: Leg[][] = []
+  const links: [number, number][] = []
+  let first = 1
+  for (let i = 0; i + 1 < count; i++) {
+    if (i % 2 === 0) {
+      joints.push([
+        { bubble: `b${i}`, kind: 'member' },
+        { bubble: `b${i + 1}`, kind: 'member' },
+      ])
+    }
+    const next = first + sizes[i]
+    links.push([first, next])
+    first = next
+  }
+  return session(sizes, joints, links)
+}
+
+function expectNoBubbleOverlap(layout: BubbleLayout) {
+  const { bubbles } = layout
+  for (let i = 0; i < bubbles.length; i++) {
+    for (let k = i + 1; k < bubbles.length; k++) {
+      const a = bubbles[i]
+      const b = bubbles[k]
+      const apart = Math.hypot(a.x - b.x, a.y - b.y)
+      expect(apart, `${a.key} and ${b.key}`).toBeGreaterThanOrEqual(a.r + b.r + T.bubbleGap - HAIR)
+    }
+  }
+}
+
+function expectDevicesSeated(layout: BubbleLayout) {
+  for (const b of layout.bubbles) {
+    for (let i = 0; i < b.devices.length; i++) {
+      const d = b.devices[i]
+      // Inside the rim with room to spare for its label.
+      expect(Math.hypot(d.x, d.y + T.labelShift), `device ${d.id}`).toBeLessThanOrEqual(
+        b.r - T.rimPad + HAIR,
+      )
+      for (let k = i + 1; k < b.devices.length; k++) {
+        const other = b.devices[k]
+        expect(
+          Math.hypot(d.x - other.x, d.y - other.y),
+          `devices ${d.id} and ${other.id}`,
+        ).toBeGreaterThanOrEqual(T.deviceSpacing - HAIR)
+      }
+    }
+  }
+}
+
+function expectJointsClear(layout: BubbleLayout) {
+  for (const j of layout.joints) {
+    for (const b of layout.bubbles) {
+      expect(Math.hypot(j.x - b.x, j.y - b.y), `joint ${j.id}`).toBeGreaterThanOrEqual(
+        b.r + T.jointClearance - HAIR,
+      )
+    }
+  }
+}
+
+describe('slots', () => {
+  it('seats two devices side by side, centred', () => {
+    const [left, right] = slotsFor(2).points
+    expect(left.x).toBeCloseTo(-T.slotSpacing / 2)
+    expect(right.x).toBeCloseTo(T.slotSpacing / 2)
+    expect(left.y).toBeCloseTo(right.y)
+  })
+
+  it('keeps every slot a full slot apart, row by row', () => {
+    const points = slotsFor(40).points
+    for (let i = 0; i < points.length; i++) {
+      for (let k = i + 1; k < points.length; k++) {
+        const apart = Math.hypot(points[i].x - points[k].x, points[i].y - points[k].y)
+        expect(apart).toBeGreaterThanOrEqual(T.slotSpacing - 1e-6)
+      }
+      // Reading order: never back up a row.
+      if (i > 0) expect(points[i].y).toBeGreaterThanOrEqual(points[i - 1].y - 1e-6)
+    }
+  })
+
+  it('never shrinks a bubble for a device added, and fits its slots', () => {
+    let last = 0
+    for (let n = 0; n <= 300; n++) {
+      const r = radiusFor(n)
+      expect(r).toBeGreaterThanOrEqual(last)
+      last = r
+      for (const p of slotsFor(n).points) {
+        expect(Math.hypot(p.x, p.y + T.labelShift)).toBeLessThanOrEqual(r - T.rimPad + 1e-6)
+      }
+    }
+  })
+})
+
+describe('bubble layout at rest', () => {
+  it('keeps bubbles apart', () => {
+    const layout = settled(chain(12, (i) => 1 + ((i * 7) % 23)))
+    expect(layout.resting).toBe(true)
+    expectNoBubbleOverlap(layout)
+  })
+
+  it('keeps every device inside its bubble and apart from the others', () => {
+    const layout = settled(chain(8, (i) => 3 + i * 9))
+    expectDevicesSeated(layout)
+  })
+
+  it('rests a joint outside every bubble, between the two it joins', () => {
+    const layout = settled(
+      session(
+        [12, 30, 5],
+        [
+          [
+            { bubble: 'b0', kind: 'member' },
+            { bubble: 'b1', kind: 'member' },
+          ],
+        ],
+      ),
+    )
+    expectJointsClear(layout)
+    const joint = layout.joints[0]
+    const a = layout.bubble('b0')!
+    const b = layout.bubble('b1')!
+    // Its two networks lie on opposite sides of it.
+    const dot = (a.x - joint.x) * (b.x - joint.x) + (a.y - joint.y) * (b.y - joint.y)
+    expect(dot).toBeLessThan(0)
+    // And it sits in the gap, not far off to one side of the line between them.
+    const along = Math.hypot(b.x - a.x, b.y - a.y)
+    const off = Math.abs((b.x - a.x) * (joint.y - a.y) - (b.y - a.y) * (joint.x - a.x)) / along
+    expect(off).toBeLessThan(T.legRest)
+    // The joined bubbles sit next to each other, with room for it.
+    expect(along - a.r - b.r).toBeLessThan(T.legRest * 2 + 30)
+  })
+
+  it('hangs a gateway to somewhere off the canvas on its own network', () => {
+    const layout = settled(
+      session(
+        [9, 4],
+        [
+          [
+            { bubble: 'b0', kind: 'member' },
+            { bubble: 'elsewhere', kind: 'gateway' },
+          ],
+        ],
+      ),
+    )
+    expectJointsClear(layout)
+    const joint = layout.joints[0]
+    const home = layout.bubble('b0')!
+    expect(joint.ties).toEqual([home])
+    expect(Math.hypot(joint.x - home.x, joint.y - home.y)).toBeLessThan(home.r + T.legRest + 20)
+  })
+
+  it('keeps several joints between the same bubbles apart', () => {
+    const legs: Leg[] = [
+      { bubble: 'b0', kind: 'member' },
+      { bubble: 'b1', kind: 'gateway' },
+    ]
+    const layout = settled(session([20, 20], [legs, legs, legs]))
+    expectJointsClear(layout)
+    const { joints } = layout
+    for (let i = 0; i < joints.length; i++) {
+      for (let k = i + 1; k < joints.length; k++) {
+        expect(
+          Math.hypot(joints[i].x - joints[k].x, joints[i].y - joints[k].y),
+        ).toBeGreaterThanOrEqual(T.jointSpacing - HAIR)
+      }
+    }
+  })
+
+  it('gives the same layout for the same input', () => {
+    const input = chain(14, (i) => 2 + ((i * 5) % 17))
+    expect(settled(input).snapshot()).toEqual(settled(input).snapshot())
+  })
+
+  it('puts related bubbles nearer than unrelated ones', () => {
+    // b0 and b3 are joined by a router; b1 and b2 relate to nothing.
+    const layout = settled(
+      session(
+        [10, 10, 10, 10],
+        [
+          [
+            { bubble: 'b0', kind: 'member' },
+            { bubble: 'b3', kind: 'member' },
+          ],
+        ],
+      ),
+    )
+    const a = layout.bubble('b0')!
+    const b = layout.bubble('b3')!
+    const gap = Math.hypot(a.x - b.x, a.y - b.y) - a.r - b.r
+    expect(gap).toBeLessThan(T.legRest * 2 + 30)
+  })
+})
+
+describe('coming to rest', () => {
+  const cases: [string, LayoutInput][] = [
+    ['one bubble', session([12])],
+    ['ten bubbles', chain(10, (i) => 4 + i * 3)],
+    ['sixty bubbles', chain(60, (i) => 1 + ((i * 11) % 14))],
+    ['a bubble of 250 devices', session([250])],
+  ]
+  for (const [name, input] of cases) {
+    it(`settles ${name} in a bounded number of steps`, () => {
+      const layout = new BubbleLayout()
+      layout.sync(input)
+      const steps = layout.settle(600)
+      expect(layout.resting).toBe(true)
+      expect(steps).toBeLessThan(400)
+      expectNoBubbleOverlap(layout)
+      expectDevicesSeated(layout)
+      expectJointsClear(layout)
+      // At rest a step does nothing at all.
+      const before = layout.snapshot()
+      expect(layout.step()).toBe(false)
+      expect(layout.snapshot()).toEqual(before)
+    })
+  }
+
+  it('seats a device that talks across at the rim facing its peers', () => {
+    // One device in the first bubble talks to everything in the second.
+    const sizes = [19, 19]
+    const links: [number, number][] = []
+    for (let peer = 20; peer <= 38; peer++) links.push([7, peer])
+    const layout = settled(session(sizes, [], links))
+    expectDevicesSeated(layout)
+    const a = layout.bubble('b0')!
+    const b = layout.bubble('b1')!
+    const along = (x: number, y: number) => (b.x - a.x) * x + (b.y - a.y) * (y + T.labelShift)
+    const talker = a.devices.find((d) => d.id === 7)!
+    // Nobody in its bubble sits further toward the other one.
+    for (const d of a.devices) {
+      expect(along(talker.x, talker.y)).toBeGreaterThanOrEqual(along(d.x, d.y) - 1e-6)
+    }
+    // The bubble they all talk to has no reason to rearrange: address order.
+    const rows = slotsFor(19).points
+    b.devices.forEach((d, i) => {
+      expect(d.x).toBeCloseTo(rows[i].x, 6)
+      expect(d.y).toBeCloseTo(rows[i].y, 6)
+    })
+  })
+})
+
+describe('changes to a settled layout', () => {
+  it('moves no other bubble far when a device is added', () => {
+    const input = chain(10, (i) => 6 + i * 2)
+    const layout = settled(input)
+    const before = new Map(layout.bubbles.map((b) => [b.key, { x: b.x, y: b.y, r: b.r }]))
+    const revision = layout.revision
+
+    const grown: LayoutInput = {
+      ...input,
+      members: [...input.members, { id: 9000, bubble: 'b4' }],
+    }
+    expect(layout.sync(grown)).toBe(true)
+    expect(layout.resting).toBe(false)
+    layout.settle()
+
+    const growth = layout.bubble('b4')!.r - before.get('b4')!.r
+    expect(growth).toBeLessThan(T.slotSpacing)
+    for (const b of layout.bubbles) {
+      const was = before.get(b.key)!
+      // The growing rim pushes its neighbours, and they push it back: no
+      // bubble ends up further off than the two together account for.
+      expect(Math.hypot(b.x - was.x, b.y - was.y), b.key).toBeLessThanOrEqual(growth * 2 + 1)
+    }
+    expect(layout.bubble('b4')!.devices.some((d) => d.id === 9000)).toBe(true)
+    expectNoBubbleOverlap(layout)
+    expectDevicesSeated(layout)
+    expect(layout.revision).toBeGreaterThan(revision)
+  })
+
+  it('does nothing when the same session is given again', () => {
+    const input = chain(6, (i) => 5 + i)
+    const layout = settled(input)
+    expect(layout.sync(input)).toBe(false)
+    expect(layout.resting).toBe(true)
+  })
+
+  it('puts a new bubble beside the one it relates to, moving nothing else', () => {
+    const input = session([15, 15, 15])
+    const layout = settled(input)
+    const before = layout.snapshot()
+
+    const next: LayoutInput = {
+      bubbles: [...input.bubbles, 'new'],
+      members: [...input.members, { id: 500, bubble: 'new' }, { id: 501, bubble: 'new' }],
+      joints: [],
+      links: [[500, 1]],
+    }
+    layout.sync(next)
+    layout.settle()
+    const fresh = layout.bubble('new')!
+    const related = layout.bubble('b0')!
+    expect(Math.hypot(fresh.x - related.x, fresh.y - related.y)).toBeLessThan(
+      fresh.r + related.r + T.bubbleGap + 60,
+    )
+    const after = layout.snapshot()
+    for (const [key, x, y] of before.bubbles) {
+      const now = after.bubbles.find((b) => b[0] === key)!
+      expect(now[1]).toBeCloseTo(x, 6)
+      expect(now[2]).toBeCloseTo(y, 6)
+    }
+    expectNoBubbleOverlap(layout)
+  })
+
+  it('shrinks a bubble when devices leave, and is as it was when they are back', () => {
+    const input = session([20, 8])
+    const layout = settled(input)
+    const bubble = layout.bubble('b0')!
+    const radius = bubble.r
+    const before = layout.snapshot()
+
+    // Hidden: half its devices take no room.
+    const fewer: LayoutInput = {
+      ...input,
+      members: input.members.filter((m) => m.bubble !== 'b0' || m.id > 10),
+    }
+    layout.sync(fewer)
+    layout.settle()
+    expect(bubble.r).toBeLessThan(radius)
+    expectDevicesSeated(layout)
+    // Those left closed up in rows: still a full slot apart, not huddled.
+    for (let i = 0; i < bubble.devices.length; i++) {
+      for (let k = i + 1; k < bubble.devices.length; k++) {
+        const a = bubble.devices[i]
+        const b = bubble.devices[k]
+        expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(T.slotSpacing - HAIR)
+      }
+    }
+
+    // Some of them shown again, then the rest: exactly the arrangement left.
+    layout.sync({
+      ...input,
+      members: input.members.filter((m) => m.bubble !== 'b0' || m.id > 4),
+    })
+    layout.settle()
+    expectDevicesSeated(layout)
+    layout.sync(input)
+    layout.settle()
+    expect(bubble.r).toBe(radius)
+    const after = layout.snapshot()
+    expect(after.nodes.length).toBe(before.nodes.length)
+    for (const [id, x, y] of before.nodes) {
+      const now = after.nodes.find((n) => n[0] === id)!
+      expect(now[1]).toBeCloseTo(x, 6)
+      expect(now[2]).toBeCloseTo(y, 6)
+    }
+  })
+
+  it('keeps a bubble in rows as devices trickle in', () => {
+    const input = session([3, 6])
+    const layout = settled(input)
+    const members = [...input.members]
+    for (let n = 0; n < 30; n++) {
+      members.push({ id: 700 + n, bubble: 'b0' })
+      layout.sync({ ...input, members: [...members] })
+      layout.settle()
+    }
+    const bubble = layout.bubble('b0')!
+    expect(bubble.devices.length).toBe(33)
+    expectDevicesSeated(layout)
+    // Every device sits on one of the places a bubble of this size has.
+    const rows = slotsFor(33).points
+    for (const d of bubble.devices) {
+      const nearest = Math.min(...rows.map((p) => Math.hypot(p.x - d.x, p.y - d.y)))
+      expect(nearest).toBeLessThan(0.01)
+    }
+  })
+
+  it('loads a saved layout at rest, exactly where it was', () => {
+    const input = chain(9, (i) => 3 + i * 4)
+    const saved = settled(input).snapshot()
+
+    const reopened = new BubbleLayout()
+    reopened.restore(saved)
+    reopened.sync(input)
+    expect(reopened.resting).toBe(true)
+    expect(reopened.snapshot()).toEqual(saved)
+    expect(reopened.step()).toBe(false)
+    expect(reopened.revision).toBe(0)
+  })
+
+  it('settles only what a saved layout does not cover', () => {
+    // A size one more device fits into without the bubble growing.
+    let size = 8
+    while (radiusFor(size) !== radiusFor(size + 1)) size++
+    const input = session([10, size])
+    const saved = settled(input).snapshot()
+
+    const more: LayoutInput = {
+      ...input,
+      members: [...input.members, { id: 77, bubble: 'b1' }],
+    }
+    const reopened = new BubbleLayout()
+    reopened.restore(saved)
+    reopened.sync(more)
+    expect(reopened.resting).toBe(false)
+    reopened.settle()
+    expectDevicesSeated(reopened)
+    const first = reopened.bubble('b0')!
+    const was = saved.bubbles.find((b) => b[0] === 'b0')!
+    expect(first.x).toBeCloseTo(was[1], 6)
+    expect(first.y).toBeCloseTo(was[2], 6)
+  })
+})
+
+describe('dragging', () => {
+  it('pushes a bubble out of the way, which returns when the way is clear', () => {
+    const layout = settled(session([10, 10]))
+    const moved = layout.bubble('b0')!
+    const other = layout.bubble('b1')!
+    const home = { x: other.x, y: other.y }
+    const start = { x: moved.x, y: moved.y }
+
+    // Carried right onto the other bubble.
+    layout.dragBubble('b0', home.x, home.y)
+    for (let i = 0; i < 120; i++) layout.step()
+    expect(moved.x).toBe(home.x)
+    expect(moved.y).toBe(home.y)
+    expect(Math.hypot(other.x - home.x, other.y - home.y)).toBeGreaterThan(other.r)
+    expectNoBubbleOverlap(layout)
+
+    // Carried back and dropped: the other one goes home.
+    layout.dragBubble('b0', start.x, start.y)
+    layout.release()
+    layout.settle()
+    expect(layout.resting).toBe(true)
+    expect(Math.hypot(other.x - home.x, other.y - home.y)).toBeLessThan(0.5)
+    expect(moved.ax).toBe(start.x)
+  })
+
+  it('leaves a dropped bubble where it was dropped and takes its devices along', () => {
+    const layout = settled(session([10, 10, 10]))
+    const bubble = layout.bubble('b2')!
+    const device = bubble.devices[0]
+    const offset = { x: device.x, y: device.y }
+    layout.dragBubble('b2', bubble.x + 2000, bubble.y - 700)
+    const dropped = { x: bubble.x, y: bubble.y }
+    layout.release()
+    layout.settle()
+    expect({ x: bubble.x, y: bubble.y }).toEqual(dropped)
+    expect({ x: device.x, y: device.y }).toEqual(offset)
+    expect(layout.position(device.id)).toEqual({
+      x: dropped.x + offset.x,
+      y: dropped.y + offset.y,
+    })
+  })
+
+  it('does not let a device out of its bubble', () => {
+    const layout = settled(session([12]))
+    const bubble = layout.bubble('b0')!
+    const device = bubble.devices[0]
+    const where = layout.dragNode(device.id, bubble.x + 5000, bubble.y)!
+    expect(Math.hypot(where.x - bubble.x, where.y - bubble.y + T.labelShift)).toBeLessThanOrEqual(
+      bubble.r - T.rimPad + HAIR,
+    )
+    layout.release()
+    layout.settle()
+    expectDevicesSeated(layout)
+    // It stays near where it was dropped, at the rim.
+    expect(device.x).toBeGreaterThan(bubble.r - T.rimPad - T.deviceSpacing)
+  })
+
+  it('keeps a joint where it is dropped, and between its bubbles when one moves', () => {
+    const layout = settled(
+      session(
+        [10, 10],
+        [
+          [
+            { bubble: 'b0', kind: 'member' },
+            { bubble: 'b1', kind: 'gateway' },
+          ],
+        ],
+      ),
+    )
+    const joint = layout.joints[0]
+    const a = layout.bubble('b0')!
+    const b = layout.bubble('b1')!
+
+    // Dropped well clear of both bubbles, it stays.
+    const spot = { x: (a.x + b.x) / 2, y: Math.min(a.y - a.r, b.y - b.r) - 300 }
+    layout.dragNode(joint.id, spot.x, spot.y)
+    layout.release()
+    layout.settle()
+    expect(joint.x).toBeCloseTo(spot.x, 6)
+    expect(joint.y).toBeCloseTo(spot.y, 6)
+
+    // Put back between them; then one bubble is carried far off.
+    layout.dragNode(joint.id, (a.x + b.x) / 2, (a.y + b.y) / 2)
+    layout.release()
+    layout.settle()
+    layout.dragBubble('b1', b.x + 1500, b.y + 900)
+    layout.release()
+    layout.settle()
+    expectJointsClear(layout)
+    const dot = (a.x - joint.x) * (b.x - joint.x) + (a.y - joint.y) * (b.y - joint.y)
+    expect(dot).toBeLessThan(0)
+  })
+
+  it('goes quiet while a bubble is held still, without anchoring what it pushed', () => {
+    const layout = settled(session([10, 10]))
+    const other = layout.bubble('b1')!
+    const home = { x: other.ax, y: other.ay }
+    layout.dragBubble('b0', other.x, other.y)
+    let steps = 0
+    while (layout.step() && steps < 600) steps++
+    expect(layout.resting).toBe(true)
+    expect(steps).toBeLessThan(300)
+    expect({ x: other.ax, y: other.ay }).toEqual(home)
+  })
+})
+
+describe('cost', () => {
+  it('steps 500 devices in 60 bubbles well inside a frame', () => {
+    const layout = new BubbleLayout()
+    layout.sync(chain(60, (i) => 2 + ((i * 13) % 14)))
+    const started = performance.now()
+    let steps = 0
+    while (layout.step() && steps < 600) steps++
+    const perStep = (performance.now() - started) / Math.max(1, steps)
+    // A frame is 16 ms; the first settle, with every device awake, is the
+    // most a step ever does.
+    expect(perStep).toBeLessThan(4)
+  })
+})

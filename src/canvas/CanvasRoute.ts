@@ -1,21 +1,20 @@
 import Konva from 'konva'
 import type { CanvasRoute } from '@/types/canvas'
 import { UI } from '@/ui/tokens'
-import { linkCurve } from './CanvasLink'
 
 const ROUTE_OPACITY = 0.75
 
 /**
  * The visual for a traced route between two neighbouring devices: thin,
  * neutral and dotted, so it can never be mistaken for a conversation. It
- * follows the same curve a link would, and sits under the links. A hop that
- * did not answer in between loosens the dots.
+ * follows the same curve a link would (`points`), and sits under the links.
+ * A hop that did not answer in between loosens the dots.
  *
  * Not interactive for now: the route to a device is listed in its panel.
  */
-export function createRouteLine(route: CanvasRoute): Konva.Line {
+export function createRouteLine(route: CanvasRoute, points: number[]): Konva.Line {
   return new Konva.Line({
-    points: linkCurve(route),
+    points,
     bezier: true,
     lineCap: 'round',
     stroke: UI.textSecondary,
@@ -28,9 +27,15 @@ export function createRouteLine(route: CanvasRoute): Konva.Line {
   })
 }
 
-/** Re-point a route line. `dimmed` is what a search or finding wants. */
-export function updateRouteLine(line: Konva.Line, route: CanvasRoute, dimmed: boolean) {
-  line.points(linkCurve(route))
+/** Re-point a route line. `dimmed` is what a highlight, a search or a
+ *  finding wants. */
+export function updateRouteLine(
+  line: Konva.Line,
+  route: CanvasRoute,
+  points: number[],
+  dimmed: boolean,
+) {
+  line.points(points)
   line.dash(route.silentHops > 0 ? [1, 9] : [1, 5])
   line.opacity(dimmed ? 0.12 : ROUTE_OPACITY)
 }

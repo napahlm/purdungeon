@@ -3,27 +3,36 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import Konva from 'konva'
 import { useCanvas } from '@/composables/useCanvas'
 import { useTopologyStore } from '@/stores/topology'
+import { useHighlightsStore } from '@/stores/highlights'
 import { useAppStore } from '@/stores/app'
 import { useTimelineStore } from '@/stores/timeline'
-import { useTauri } from '@/composables/useTauri'
 import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH } from '@/ui/layout'
-import { createNodeGroup, updateNodeGroup } from '@/canvas/CanvasNode'
+import { createNodeGroup, updateNodeGroup, type NodeEmphasis } from '@/canvas/CanvasNode'
 import {
+  bandCurve,
+  bubbleCurve,
+  badgeOpacity,
   createLinkLine,
   updateLinkLine,
   createLinkBadge,
   updateLinkBadge,
+  moveLinkBadge,
+  type LinkEmphasis,
 } from '@/canvas/CanvasLink'
 import { createRouteLine, updateRouteLine } from '@/canvas/CanvasRoute'
+import { createBubbleGroup, moveBubbleGroup, updateBubbleGroup } from '@/canvas/CanvasBubble'
+import { createLeg, updateLeg } from '@/canvas/CanvasLeg'
+import type { CanvasLeg, CanvasLink, CanvasNode, CanvasRoute, LayoutChanges } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
 
 const containerRef = ref<HTMLDivElement | null>(null)
-const { stage, bandLayer, mainLayer, scale, fitToContent, zoomBy } = useCanvas(containerRef)
+const { stage, backLayer, mainLayer, scale, fitToContent, bringIntoView, zoomBy, reducedMotion } =
+  useCanvas(containerRef)
 
 const topology = useTopologyStore()
+const highlights = useHighlightsStore()
 const appStore = useAppStore()
 const timelineStore = useTimelineStore()
-const { saveNodePosition } = useTauri()
 
 // Filters or the time window can hide the whole graph - say so instead of
 // showing an unexplained blank canvas.
@@ -40,35 +49,68 @@ const nodeGroups = new Map<number, Konva.Group>()
 const linkLines = new Map<string, Konva.Line>()
 const linkBadges = new Map<string, Konva.Label>()
 const routeLines = new Map<string, Konva.Line>()
+const bubbleGroups = new Map<string, Konva.Group>()
+const legGroups = new Map<string, Konva.Group>()
 
-// Sub-groups inside the main layer keep z-order stable while the diff adds
-// and removes children: traced routes under links under badges under nodes.
+// Sub-groups keep z-order stable while the diff adds and removes children.
+// Behind everything, the Purdue view's bands or the network view's bubbles;
+// above them traced routes under links under legs under badges under nodes.
+// A leg lies over the links: the traffic between two networks runs through
+// the gap their router sits in, and must not bury what ties it to them.
+let bandsGroup: Konva.Group | null = null
+let bubblesGroup: Konva.Group | null = null
 let routesGroup: Konva.Group | null = null
 let linksGroup: Konva.Group | null = null
+let legsGroup: Konva.Group | null = null
 let badgesGroup: Konva.Group | null = null
 let nodesGroup: Konva.Group | null = null
 
-function ensureGroups(layer: Konva.Layer) {
+function ensureGroups(main: Konva.Layer, back: Konva.Layer) {
   if (linksGroup) return
+  bandsGroup = new Konva.Group({ listening: false })
+  bubblesGroup = new Konva.Group()
+  back.add(bandsGroup, bubblesGroup)
   routesGroup = new Konva.Group({ listening: false })
   linksGroup = new Konva.Group()
+  legsGroup = new Konva.Group({ listening: false })
   badgesGroup = new Konva.Group({ listening: false })
   nodesGroup = new Konva.Group()
-  layer.add(routesGroup, linksGroup, badgesGroup, nodesGroup)
+  main.add(routesGroup, linksGroup, legsGroup, badgesGroup, nodesGroup)
 }
 
 // Labels are unreadable when zoomed far out; hiding them keeps the far view
 // clean and skips rasterizing hundreds of tiny text nodes.
 const LABEL_MIN_SCALE = 0.45
+let labelsVisible = true
+
+// A bubble's label is the landmark of the far view, so it is drawn larger
+// as the view zooms out: at a steady size on screen down to half scale, and
+// shrinking with the view from there. In steps, so that a pinch does not
+// lay every label out again on every event.
+const BUBBLE_LABEL_MAX_SCALE = 2
+function bubbleLabelScale(viewScale: number): number {
+  const wanted = Math.max(1, Math.min(BUBBLE_LABEL_MAX_SCALE, 1 / viewScale))
+  return Math.round(wanted * 10) / 10
+}
+let labelScale = 1
 
 // Bands run well past the outermost device so panning never finds their edge;
 // the band labels sit a fixed distance left of the devices, inside the fitted
 // view.
 const BAND_OVERHANG = 2400
 const BAND_LABEL_INSET = 130
-let labelsVisible = true
 
-function contentBounds() {
+// Which of the two the scene shows, noted when it is reconciled: asking the
+// store for every link of every frame would cost more than drawing them.
+let bubbled = false
+
+/** The curve a link or a route takes between its two devices: bands are
+ *  stacked, so links there run vertically; bubbles lie anywhere. */
+function curveOf(ends: { source: CanvasNode; target: CanvasNode }): number[] {
+  return bubbled ? bubbleCurve(ends) : bandCurve(ends)
+}
+
+function bandBounds() {
   let minX = Infinity
   let maxX = -Infinity
   for (const node of topology.nodes) {
@@ -83,12 +125,41 @@ function contentBounds() {
   return { minX, maxX, height }
 }
 
-function renderBands() {
-  const layer = bandLayer.value
-  if (!layer) return
-  layer.destroyChildren()
+/** The rect that holds everything drawn, for fitting the view to. */
+function contentBounds(): { x: number; y: number; width: number; height: number } {
+  if (topology.bubbles.length === 0) {
+    const { minX, maxX, height } = bandBounds()
+    return {
+      x: minX - BAND_LABEL_INSET - 24,
+      y: -40,
+      width: maxX - minX + BAND_LABEL_INSET + 24 + 80,
+      height: height + 80,
+    }
+  }
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  const take = (x: number, y: number, reach: number) => {
+    minX = Math.min(minX, x - reach)
+    minY = Math.min(minY, y - reach)
+    maxX = Math.max(maxX, x + reach)
+    maxY = Math.max(maxY, y + reach)
+  }
+  // A bubble's label rides on top of its rim.
+  for (const bubble of topology.shownBubbles) take(bubble.x, bubble.y, bubble.r + 12)
+  for (const node of topology.filteredNodes) if (node.ties) take(node.x, node.y, 60)
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0 }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
 
-  const { minX, maxX } = contentBounds()
+function renderBands() {
+  const group = bandsGroup
+  if (!group) return
+  group.destroyChildren()
+  if (topology.bands.length === 0) return
+
+  const { minX, maxX } = bandBounds()
   const x = minX - BAND_OVERHANG
   const width = maxX - minX + BAND_OVERHANG * 2
   const labelX = minX - BAND_LABEL_INSET
@@ -101,7 +172,7 @@ function renderBands() {
   for (const band of topology.bands) {
     // A faint wash of the band's colour, so the bands read as zones even where
     // no device sits, alternating so neighbouring bands stay distinct.
-    layer.add(
+    group.add(
       new Konva.Rect({
         x,
         y: band.y,
@@ -115,7 +186,7 @@ function renderBands() {
     // The control/IT boundary is the line a consultant draws first; mark it
     // instead of a plain band edge.
     if (band.boundaryAbove) {
-      layer.add(
+      group.add(
         new Konva.Line({
           points: [x, band.y, x + width, band.y],
           stroke: UI.warn,
@@ -124,7 +195,7 @@ function renderBands() {
           opacity: 0.6,
         }),
       )
-      layer.add(
+      group.add(
         new Konva.Text({
           x: labelX,
           y: band.y - 16,
@@ -137,7 +208,7 @@ function renderBands() {
         }),
       )
     } else {
-      layer.add(
+      group.add(
         new Konva.Line({
           points: [x, band.y, x + width, band.y],
           stroke: UI.bandLine,
@@ -147,9 +218,8 @@ function renderBands() {
     }
 
     // Accent bar, name and device count at the label edge. A zone heading is
-    // set in spaced capitals; a label that holds an address or a name someone
-    // typed is set as written, a touch larger, so it reads exactly.
-    layer.add(
+    // set in spaced capitals.
+    group.add(
       new Konva.Rect({
         x: labelX - 12,
         y: band.y + 16,
@@ -160,19 +230,19 @@ function renderBands() {
         opacity: 0.85,
       }),
     )
-    layer.add(
+    group.add(
       new Konva.Text({
         x: labelX,
         y: band.y + 16,
-        text: band.uppercase ? band.label.toUpperCase() : band.label,
-        fontSize: band.uppercase ? 10 : 11,
-        letterSpacing: band.uppercase ? 1.2 : 0.3,
+        text: band.label.toUpperCase(),
+        fontSize: 10,
+        letterSpacing: 1.2,
         fontFamily: FONTS.sans,
         fill: band.color,
       }),
     )
     const n = counts.get(band.key) ?? 0
-    layer.add(
+    group.add(
       new Konva.Text({
         x: labelX,
         y: band.y + 32,
@@ -183,54 +253,131 @@ function renderBands() {
       }),
     )
   }
-  layer.batchDraw()
+}
+
+/** A failed write of a highlight is the highlights store's to recover from
+ *  (it reads the list back); here it only must not go unhandled. */
+function noteFailure(e: unknown) {
+  console.warn('failed to change the highlight', e)
 }
 
 const nodeCallbacks = {
   onDragMove(hostId: number, x: number, y: number) {
     topology.moveNode(hostId, x, y)
-    updateLinksFor(hostId)
+    repointAround(hostId)
     const node = topology.nodesByHostId.get(hostId)
     return node ? { x: node.x, y: node.y } : { x, y }
   },
-  onDragEnd(hostId: number, x: number, y: number) {
-    // Position saving is a convenience, not critical state - don't interrupt
-    // the user over it, but leave a trace for debugging. A spot belongs to
-    // the view it was arranged in.
-    saveNodePosition(hostId, topology.viewMode, x, y).catch((e) =>
-      console.warn('failed to save node position', e),
-    )
+  onDragEnd(hostId: number) {
+    topology.dropNode(hostId)
   },
   onClick(hostId: number) {
+    // While a highlight is being put together, a click puts the device in
+    // it or takes it out.
+    const editing = highlights.editingId
+    if (editing !== null) {
+      highlights.toggleHost(editing, hostId).catch(noteFailure)
+      return
+    }
     topology.selectNode(hostId === topology.selectedNodeId ? null : hostId)
+  },
+}
+
+function onLinkClick(key: string) {
+  const editing = highlights.editingId
+  if (editing !== null) {
+    const link = topology.links.find((l) => l.key === key)
+    if (link) {
+      highlights.toggleLink(editing, link.source.host.id, link.target.host.id).catch(noteFailure)
+    }
+    return
+  }
+  topology.selectLink(key === topology.selectedLinkKey ? null : key)
+}
+
+const bubbleCallbacks = {
+  onDragStart() {
+    // Nothing under the pointer matters while a bubble is carried, and
+    // without its hit graph the layer above redraws in half the time.
+    mainLayer.value?.listening(false)
+  },
+  onDragMove(key: string, x: number, y: number) {
+    applyChanges(topology.dragBubble(key, x, y))
+  },
+  onDragEnd() {
+    mainLayer.value?.listening(true)
+    topology.dropBubble()
+  },
+  // A click on a bubble's disc is a click on empty canvas.
+  onClick() {
+    topology.clearSelection()
   },
 }
 
 /**
  * Reconcile the Konva scene with the store: create what's new, keep what
- * stayed, destroy what's gone. Filter and timeline changes touch only the
- * delta - never a full teardown, which made scrubbing unusable.
+ * stayed, destroy what's gone. Filter and timeline changes, and the
+ * once-a-second refresh of a live capture, touch only the delta - never a
+ * full teardown, which would flash the scene.
  */
 function syncGraph() {
-  const layer = mainLayer.value
-  if (!layer) return
-  ensureGroups(layer)
+  const main = mainLayer.value
+  const back = backLayer.value
+  if (!main || !back) return
+  ensureGroups(main, back)
+  bubbled = topology.viewMode === 'network'
+
+  const liveBubbles = new Set<string>()
+  for (const bubble of topology.shownBubbles) {
+    liveBubbles.add(bubble.key)
+    if (!bubbleGroups.has(bubble.key)) {
+      const group = createBubbleGroup(bubble, bubbleCallbacks)
+      bubblesGroup!.add(group)
+      bubbleGroups.set(bubble.key, group)
+    }
+  }
+  for (const [key, group] of bubbleGroups) {
+    if (!liveBubbles.has(key)) {
+      retire(group)
+      bubbleGroups.delete(key)
+    }
+  }
+
+  const liveLegs = new Set<string>()
+  for (const leg of topology.legs) {
+    liveLegs.add(leg.key)
+    // A leg is solid or dashed by its kind, which can change as more is
+    // learnt about a device: then it is drawn anew.
+    const existing = legGroups.get(leg.key)
+    if (existing && existing.getAttr('kind') !== leg.kind) {
+      existing.destroy()
+      legGroups.delete(leg.key)
+    }
+    if (!legGroups.has(leg.key)) {
+      const group = createLeg(leg)
+      group.setAttr('kind', leg.kind)
+      legsGroup!.add(group)
+      legGroups.set(leg.key, group)
+    }
+  }
+  for (const [key, group] of legGroups) {
+    if (!liveLegs.has(key)) {
+      group.destroy()
+      legGroups.delete(key)
+    }
+  }
 
   const liveLinks = new Set<string>()
   for (const link of topology.links) {
     liveLinks.add(link.key)
     if (!linkLines.has(link.key)) {
-      const line = createLinkLine(link, {
-        onClick(key) {
-          topology.selectLink(key === topology.selectedLinkKey ? null : key)
-        },
-      })
+      const line = createLinkLine(link, curveOf(link), { onClick: onLinkClick })
       linksGroup!.add(line)
       linkLines.set(link.key, line)
     }
     const badge = linkBadges.get(link.key)
     if (link.conversationCount > 1 && !badge) {
-      const created = createLinkBadge(link)
+      const created = createLinkBadge(link, curveOf(link))
       badgesGroup!.add(created)
       linkBadges.set(link.key, created)
     } else if (link.conversationCount <= 1 && badge) {
@@ -255,7 +402,7 @@ function syncGraph() {
   for (const route of topology.routes) {
     liveRoutes.add(route.key)
     if (!routeLines.has(route.key)) {
-      const line = createRouteLine(route)
+      const line = createRouteLine(route, curveOf(route))
       routesGroup!.add(line)
       routeLines.set(route.key, line)
     }
@@ -277,7 +424,7 @@ function syncGraph() {
     const visual = `${node.shape}|${node.dashed}|${node.hollow}|${node.color}|${node.label}|${node.sublabel ?? ''}`
     const existing = nodeGroups.get(node.host.id)
     if (existing && existing.getAttr('visualKey') !== visual) {
-      existing.destroy()
+      retire(existing)
       nodeGroups.delete(node.host.id)
     }
     if (!nodeGroups.has(node.host.id)) {
@@ -290,7 +437,7 @@ function syncGraph() {
   }
   for (const [id, group] of nodeGroups) {
     if (!liveNodes.has(id)) {
-      group.destroy()
+      retire(group)
       nodeGroups.delete(id)
     }
   }
@@ -299,105 +446,311 @@ function syncGraph() {
   updateStyles()
 }
 
-function updateLinksFor(hostId: number) {
-  for (const link of topology.linksByHostId.get(hostId) ?? []) {
-    const line = linkLines.get(link.key)
-    if (line) updateLinkLine(line, link, link.key === topology.selectedLinkKey)
-    const badge = linkBadges.get(link.key)
-    if (badge) updateLinkBadge(badge, link)
-  }
-  for (const route of topology.routesByHostId.get(hostId) ?? []) {
-    const line = routeLines.get(route.key)
-    if (line) updateRouteLine(line, route, line.getAttr('dimmed') === true)
-  }
-  mainLayer.value?.batchDraw()
+/** Take a bubble or a device off the canvas. If it is being carried, the
+ *  drag is ended first, so the layout is told it was let go. */
+function retire(group: Konva.Group) {
+  if (group.isDragging()) group.stopDrag()
+  group.destroy()
 }
 
+// What follows moves things without restyling them: it runs for every device
+// the layout moves in every frame, and how a link or a leg looks does not
+// change with where it is.
+
+function repointLink(link: CanvasLink) {
+  const line = linkLines.get(link.key)
+  const badge = linkBadges.get(link.key)
+  if (!line && !badge) return
+  const points = curveOf(link)
+  line?.points(points)
+  if (badge) moveLinkBadge(badge, points)
+}
+
+function repointRoute(route: CanvasRoute) {
+  routeLines.get(route.key)?.points(curveOf(route))
+}
+
+function repointLeg(leg: CanvasLeg) {
+  const group = legGroups.get(leg.key)
+  if (group) updateLeg(group, leg, group.getAttr('dimmed') === true)
+}
+
+/** Re-point what hangs off one device that moved. */
+function repointAround(hostId: number) {
+  for (const link of topology.linksByHostId.get(hostId) ?? []) repointLink(link)
+  for (const route of topology.routesByHostId.get(hostId) ?? []) repointRoute(route)
+  for (const leg of topology.legsByHostId.get(hostId) ?? []) repointLeg(leg)
+}
+
+// The links and routes re-pointed in the pass under way: one between two
+// devices that both moved is done once, not twice.
+const repointed = new Set<string>()
+
+/**
+ * Move what the bubble layout moved, and nothing else: the bubbles and
+ * devices it names, and the links, routes and legs that end at them. Konva
+ * redraws once per frame however many of them there are.
+ */
+function applyChanges(changes: LayoutChanges) {
+  if (changes.bubbles.length === 0 && changes.nodes.length === 0) return
+  const linksOf = topology.linksByHostId
+  const routesOf = topology.routesByHostId
+  const legsOf = topology.legsByHostId
+  const legsAt = topology.legsByBubble
+  repointed.clear()
+  for (const bubble of changes.bubbles) {
+    const group = bubbleGroups.get(bubble.key)
+    if (group) moveBubbleGroup(group, bubble)
+    for (const leg of legsAt.get(bubble.key) ?? []) repointLeg(leg)
+  }
+  for (const node of changes.nodes) {
+    const id = node.host.id
+    nodeGroups.get(id)?.position({ x: node.x, y: node.y })
+    for (const link of linksOf.get(id) ?? []) {
+      if (repointed.has(link.key)) continue
+      repointed.add(link.key)
+      repointLink(link)
+    }
+    for (const route of routesOf.get(id) ?? []) {
+      // A route and a link between the same two devices share a key.
+      const key = `route ${route.key}`
+      if (repointed.has(key)) continue
+      repointed.add(key)
+      repointRoute(route)
+    }
+    for (const leg of legsOf.get(id) ?? []) repointLeg(leg)
+  }
+}
+
+// ── The bubble layout's loop ─────────────────────────────────────────────
+
+// The layout steps at a fixed sixty a second whatever the display's rate:
+// time owed is paid off in whole steps, a few a frame at most.
+const STEP_MS = 1000 / 60
+const MAX_STEPS_PER_FRAME = 3
+let frame = 0
+let lastFrame = 0
+let owed = 0
+
+/** Start the loop if it is not running. It stops by itself when the layout
+ *  comes to rest, and then does no work at all until it is woken again. */
+function runLayout() {
+  if (frame !== 0) return
+  if (reducedMotion()) {
+    applyChanges(topology.settleLayout())
+    layoutRested()
+    return
+  }
+  lastFrame = performance.now()
+  owed = 0
+  frame = requestAnimationFrame(tick)
+}
+
+function tick(now: number) {
+  frame = 0
+  owed = Math.min(owed + Math.max(0, now - lastFrame), STEP_MS * MAX_STEPS_PER_FRAME)
+  lastFrame = now
+  let moving = true
+  while (moving && owed >= STEP_MS) {
+    owed -= STEP_MS
+    const changes = topology.advanceLayout()
+    applyChanges(changes)
+    moving = changes.moving
+  }
+  if (moving) frame = requestAnimationFrame(tick)
+  else layoutRested()
+}
+
+/** A bubble that changed size has a different width for its label. */
+function layoutRested() {
+  updateBubbles()
+}
+
+// ── Emphasis ─────────────────────────────────────────────────────────────
+
+/** How each drawn device stands, kept for what follows it: its legs, and
+ *  the routes that end at it. */
+const emphasisOf = new Map<number, NodeEmphasis>()
+
+function isLit(hostId: number): boolean {
+  const emphasis = emphasisOf.get(hostId)
+  return emphasis === 'highlight' || emphasis === 'match'
+}
+
+/**
+ * Restyle everything for the highlight, search, finding and selection in
+ * force. They compose, the strongest winning where several apply to one
+ * thing: in the highlight being shown, then matching the search, then
+ * named by the finding, then greyed out. Anything none of them is about
+ * steps back while one of them is on. (What is hidden is not here at all.)
+ */
 function updateStyles() {
   const searching = topology.searchQuery.trim().length > 0
   const matched = topology.matchedNodeIds
+  const matchedLinks = topology.matchedLinkKeys
   const finding = topology.activeFinding
   const findingHosts = new Set(finding?.host_ids ?? [])
   const findingConns = new Set(finding?.connection_ids ?? [])
+  const highlighting = highlights.active !== null
+  const inHighlight = highlights.activeHostIds
+  const linksInHighlight = highlights.activeLinkKeys
 
-  for (const node of topology.filteredNodes) {
-    const group = nodeGroups.get(node.host.id)
-    if (!group) continue
-    let state: 'match' | 'dim' | 'none' = 'none'
-    if (finding && findingHosts.size > 0) {
-      state = findingHosts.has(node.host.id) ? 'match' : 'dim'
-    } else if (searching) {
-      state = matched.has(node.host.id) ? 'match' : 'dim'
+  // The two ends of a highlighted connection are part of the picture, also
+  // when the devices themselves were not picked.
+  const highlightEnds = new Set<number>()
+  if (highlighting) {
+    for (const link of topology.links) {
+      if (!linksInHighlight.has(link.key)) continue
+      highlightEnds.add(link.source.host.id)
+      highlightEnds.add(link.target.host.id)
     }
-    updateNodeGroup(group, node, node.host.id === topology.selectedNodeId, state)
   }
 
-  const matchedLinks = topology.matchedLinkKeys
-  for (const link of topology.links) {
-    const line = linkLines.get(link.key)
-    if (!line) continue
-    // A finding or search dims the links it is not about; the renderer keeps
-    // that dimming through hover and drag.
-    let opacity: number | null = null
-    if (finding && findingConns.size > 0) {
-      opacity = link.edges.some((e) => findingConns.has(e.connection.id)) ? 1 : 0.06
-    } else if (searching) {
-      opacity = matchedLinks.has(link.key) ? 1 : 0.06
+  const nodesFocused = highlighting || searching || findingHosts.size > 0
+  const bubblesInPicture = new Set<string>()
+  emphasisOf.clear()
+  for (const node of topology.filteredNodes) {
+    const id = node.host.id
+    let emphasis: NodeEmphasis = 'none'
+    if (highlighting && inHighlight.has(id)) emphasis = 'highlight'
+    else if (searching && matched.has(id)) emphasis = 'match'
+    else if (findingHosts.has(id)) emphasis = 'match'
+    else if (highlightEnds.has(id)) emphasis = 'none'
+    else if (nodesFocused) emphasis = 'dim'
+    else if (node.dimmed) emphasis = 'greyed'
+    emphasisOf.set(id, emphasis)
+    if (emphasis === 'highlight' || highlightEnds.has(id)) {
+      if (!node.ties) bubblesInPicture.add(node.bandKey)
+      else for (const tie of node.ties) if (tie.kind === 'member') bubblesInPicture.add(tie.bubble)
     }
-    updateLinkLine(line, link, link.key === topology.selectedLinkKey, opacity)
+    const group = nodeGroups.get(id)
+    if (group) updateNodeGroup(group, node, id === topology.selectedNodeId, emphasis)
+  }
+
+  const linksFocused = highlighting || searching || findingConns.size > 0
+  for (const link of topology.links) {
+    let emphasis: LinkEmphasis = 'none'
+    if (highlighting && linksInHighlight.has(link.key)) emphasis = 'highlight'
+    else if (searching && matchedLinks.has(link.key)) emphasis = 'lit'
+    else if (link.edges.some((e) => findingConns.has(e.connection.id))) emphasis = 'lit'
+    else if (linksFocused) emphasis = 'faded'
+    else if (link.dimmed) emphasis = 'greyed'
+    const points = curveOf(link)
+    const line = linkLines.get(link.key)
+    if (line) updateLinkLine(line, link, points, link.key === topology.selectedLinkKey, emphasis)
     const badge = linkBadges.get(link.key)
     if (badge) {
-      updateLinkBadge(badge, link)
-      badge.opacity(opacity ?? 1)
+      updateLinkBadge(badge, link, points)
+      badge.opacity(badgeOpacity(emphasis))
     }
   }
 
-  // A route stays lit only between two devices the search or finding is
-  // about; otherwise it steps back with everything else.
-  const focus = finding && findingHosts.size > 0 ? findingHosts : searching ? matched : null
+  // A route stays lit only between two devices the highlight, search or
+  // finding is about; otherwise it steps back with everything else. With
+  // none of them on, it steps back with a greyed-out device.
   for (const route of topology.routes) {
     const line = routeLines.get(route.key)
     if (!line) continue
-    const dimmed =
-      focus !== null && !(focus.has(route.source.host.id) && focus.has(route.target.host.id))
+    const dimmed = nodesFocused
+      ? !(isLit(route.source.host.id) && isLit(route.target.host.id))
+      : route.source.dimmed || route.target.dimmed
     line.setAttr('dimmed', dimmed)
-    updateRouteLine(line, route, dimmed)
+    updateRouteLine(line, route, curveOf(route), dimmed)
   }
 
-  mainLayer.value?.batchDraw()
+  // A leg follows its device.
+  for (const leg of topology.legs) {
+    const group = legGroups.get(leg.key)
+    if (!group) continue
+    const emphasis = emphasisOf.get(leg.node.host.id)
+    const dimmed = emphasis === 'dim' || emphasis === 'greyed'
+    group.setAttr('dimmed', dimmed)
+    updateLeg(group, leg, dimmed)
+  }
+
+  updateBubbles(highlighting ? bubblesInPicture : null)
 }
+
+// The bubbles a showing highlight has devices in; null while none is showing.
+let pictured: Set<string> | null = null
+
+/** Set each bubble's label, and step back those a highlight has nothing in. */
+function updateBubbles(inPicture: Set<string> | null = pictured) {
+  pictured = inPicture
+  for (const bubble of topology.shownBubbles) {
+    const group = bubbleGroups.get(bubble.key)
+    if (!group) continue
+    const count = topology.bubbleCounts.get(bubble.key) ?? 0
+    const dimmed = inPicture !== null && !inPicture.has(bubble.key)
+    updateBubbleGroup(group, bubble, count, dimmed, labelScale)
+  }
+}
+
+// ── Framing ──────────────────────────────────────────────────────────────
 
 // The findings panel overlays the canvas on the left; frame content into
 // the clear area beside it (narrower when it's collapsed to the rail).
-// The canvas stays mounted behind the capture tab (v-show), where it has no
-// size: a fit requested then would frame nothing. Hold it until the canvas
-// is visible again.
-let pendingFit = false
-let fitObserver: ResizeObserver | null = null
+function insetLeft(): number {
+  return appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH
+}
 
-function fitView() {
+// The canvas stays mounted behind the capture tab (v-show), where it has no
+// size: a fit or a focus requested then would frame nothing. Hold it until
+// the canvas is visible again.
+let pendingView: (() => void) | null = null
+let viewObserver: ResizeObserver | null = null
+
+/** Run a change of view now, or when the canvas next has a size. */
+function whenVisible(change: () => void) {
   const el = containerRef.value
   const s = stage.value
   if (!el || !s) return
   if (el.clientWidth === 0 || el.clientHeight === 0) {
-    pendingFit = true
+    pendingView = change
     return
   }
-  pendingFit = false
-  // useCanvas resizes the stage from its own observer; make sure the fit
+  pendingView = null
+  // useCanvas resizes the stage from its own observer; make sure the change
   // sees the current size whichever observer ran first.
   s.width(el.clientWidth)
   s.height(el.clientHeight)
-  const { minX, maxX, height } = contentBounds()
-  fitToContent(
-    {
-      x: minX - BAND_LABEL_INSET - 24,
-      y: -40,
-      width: maxX - minX + BAND_LABEL_INSET + 24 + 80,
-      height: height + 80,
-    },
-    appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH,
-  )
+  change()
+}
+
+function fitView() {
+  whenVisible(() => fitToContent(contentBounds(), insetLeft()))
+}
+
+/** Room left around devices brought into view, so they do not sit at the
+ *  very edge of it. */
+const FOCUS_MARGIN = 150
+
+/** Pan and zoom so that these devices are comfortably in view. */
+function focusOn(hostIds: number[]) {
+  whenVisible(() => {
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const id of hostIds) {
+      const node = topology.nodesByHostId.get(id)
+      if (!node) continue
+      minX = Math.min(minX, node.x)
+      minY = Math.min(minY, node.y)
+      maxX = Math.max(maxX, node.x)
+      maxY = Math.max(maxY, node.y)
+    }
+    if (!Number.isFinite(minX)) return
+    bringIntoView(
+      {
+        x: minX - FOCUS_MARGIN,
+        y: minY - FOCUS_MARGIN,
+        width: maxX - minX + FOCUS_MARGIN * 2,
+        height: maxY - minY + FOCUS_MARGIN * 2,
+      },
+      insetLeft(),
+    )
+  })
 }
 
 // Which layout generation the scene currently shows. Lets the graph watcher
@@ -410,29 +763,42 @@ let renderedVersion = 0
 // draw it now. useCanvas registered its onMounted first, so the stage exists.
 onMounted(() => {
   renderedVersion = topology.layoutVersion
+  labelScale = bubbleLabelScale(scale.value)
   syncGraph()
   fitView()
-  fitObserver = new ResizeObserver(() => {
-    if (pendingFit) fitView()
+  // A layout woken while the canvas was away still has its way to go.
+  runLayout()
+  viewObserver = new ResizeObserver(() => {
+    if (pendingView) whenVisible(pendingView)
   })
-  if (containerRef.value) fitObserver.observe(containerRef.value)
+  if (containerRef.value) viewObserver.observe(containerRef.value)
 })
 
 onUnmounted(() => {
-  fitObserver?.disconnect()
-  fitObserver = null
+  if (frame !== 0) cancelAnimationFrame(frame)
+  frame = 0
+  viewObserver?.disconnect()
+  viewObserver = null
 })
 
-// Reconcile when the visible graph changes (filters, timeline, overrides)
+// Reconcile when the visible graph changes (filters, timeline, overrides,
+// live traffic, a device or a file greyed out or hidden)
 watch(
-  () => [topology.filteredNodes, topology.links, topology.routes],
+  () => [
+    topology.filteredNodes,
+    topology.links,
+    topology.routes,
+    topology.shownBubbles,
+    topology.legs,
+    topology.bubbleCounts,
+  ],
   () => {
     if (topology.layoutVersion !== renderedVersion) return
     syncGraph()
   },
 )
 
-// New layout (fresh import or stitched capture): reconcile and fit the view
+// New layout (a session opened, a switch of view): reconcile and fit the view
 watch(
   () => topology.layoutVersion,
   async (version) => {
@@ -443,6 +809,12 @@ watch(
   },
 )
 
+// The bubble layout was given something to do: new devices, a drag.
+watch(
+  () => topology.layoutWake,
+  () => runLayout(),
+)
+
 // Re-frame when the findings panel opens or collapses, so content settles
 // into the newly available space.
 watch(
@@ -450,27 +822,38 @@ watch(
   () => fitView(),
 )
 
-// Zoomed far out, labels become noise - toggle them with the zoom level.
+watch(
+  () => topology.focusTarget,
+  (hostIds) => {
+    if (hostIds && hostIds.length > 0) focusOn(hostIds)
+  },
+)
+
+// Zoomed far out, device labels become noise - toggle them with the zoom
+// level - while the bubbles' labels grow to stay readable.
 watch(scale, (s) => {
+  const wanted = bubbleLabelScale(s)
+  if (wanted !== labelScale) {
+    labelScale = wanted
+    updateBubbles()
+  }
   const show = s >= LABEL_MIN_SCALE
   if (show === labelsVisible) return
   labelsVisible = show
   for (const group of nodeGroups.values()) {
     group.findOne('.node-label')?.visible(show)
   }
-  mainLayer.value?.batchDraw()
 })
 
 watch(
-  () => [topology.selectedNodeId, topology.selectedEdgeId, topology.selectedLinkKey],
-  () => updateStyles(),
-)
-watch(
-  () => topology.searchQuery,
-  () => updateStyles(),
-)
-watch(
-  () => topology.activeFindingKey,
+  () => [
+    topology.selectedNodeId,
+    topology.selectedEdgeId,
+    topology.selectedLinkKey,
+    topology.searchQuery,
+    topology.activeFindingKey,
+    highlights.active,
+  ],
   () => updateStyles(),
 )
 
