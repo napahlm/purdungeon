@@ -26,6 +26,8 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
    Everything outside the site is one Outside symbol, with one line to it from the device that leads there: the router, by its address where the capture shows that and by its MAC alone where it only ever forwards.
    Click it to see every address behind it and who talks to them, or open it up into a bubble of every address; the choice is kept with the project.
    Drag the bubbles and the devices in them wherever they make sense to you; a calm, damped physics keeps them from overlapping, makes room when a bubble grows, and comes to rest.
+   Click a bubble's title to give the network a name and one of seven colours, right where it is; the same can be done from its line in the legend and in the project settings, and it works while a capture runs.
+   The colours are olive, lime, green, cyan, violet, purple and pink: none of the hues that already mean something on the canvas.
    A device that belongs to more than one network, or that was seen forwarding for another (a router, a firewall, the way out), floats between the bubbles it joins, with a leg to each: solid where it has an address, dashed where it only leads.
    Nothing is coloured by level there, and nothing about levels is flagged.
    Switch to the Purdue levels view and the same devices sit in bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked, node colour as the level, and conversations that skip a level or cross the control/IT boundary in the alert colour.
@@ -33,6 +35,7 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
    A link is a straight line; it bows only as far as it takes to pass a device that sits in its way, or to part from another link that leaves the same device on top of it.
    Each view keeps its own arrangement, exactly as you left it, and the project remembers which view that was.
    On a trackpad two fingers pan and a pinch zooms; a mouse wheel zooms.
+   The arrow keys pan, `+` and `-` zoom and `0` fits the network in view, whatever the trackpad or mouse sends.
 5. **Surfaces findings.** A list of what a consultant checks first: cross-zone conduits, who writes to controllers, external addresses on OT segments, scan-like behaviour, cleartext control protocols.
    Each finding highlights its devices and conversations on the canvas.
 6. **Explains on click.** Any device or link opens a panel with identity, classification, the evidence behind both, per-register read/write activity, function-code breakdown and polling cadence.
@@ -63,6 +66,9 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
     A highlight is a named set of devices and connections with a note ("who can write to the PLCs"): make one, click what belongs in it, and showing it later dims everything else and brings it into view.
     Cmd-click, Ctrl-click or Shift-click selects several devices and connections at once, and a bar offers to add them all to a highlight, grey them out or hide them.
     Highlights are kept with the project, in an order of your own, so a handful of them is a walk-through of the evidence.
+15. **Has settings of its own, and a panel for the feel of the canvas.** App settings (the project menu, the start screen, or Cmd+, and Ctrl+,) belong to the person and the computer, not to a project: how scrolling is read (worked out from the input, always as a trackpad, or always as a mouse wheel), how fast the view pans and zooms, and whether things animate.
+    The physics panel floats on the canvas with a slider for every number of the bubble layout (spacing, gaps, damping, pulls), applied as it is moved, with Shake to watch the layout settle again, a reset for each number and for all, and Copy values to hand a feel you like to whoever maintains the defaults.
+    The same panel has an input readout: the last scroll and pinch events exactly as the webview handed them over, and how each was read, to copy out when a trackpad does not behave.
 
 ## What it reads
 
@@ -152,6 +158,7 @@ src-tauri  (Rust, Tauri 2)
                        answers to questions
   commands/open.rs     files from the command line, OS "Open with", and the bundled samples
   commands/capture.rs  interfaces, start/stop, packet pages, packet detail, save as pcap; emits capture-tick
+  commands/preferences.rs  the app's own settings, kept in its config folder
      |
      |  invoke() / listen()
      v
@@ -203,6 +210,12 @@ A few decisions worth knowing:
 - **Frame accounting reconciles.** `frames_read == packet_count + skipped` always holds, and the header shows what was skipped and why.
 - **Roles are guesses, labelled as such.** Traffic outranks self-description, self-description outranks fingerprints, and each role quotes its reason. Overrides are stored, never inferred away.
 - **Colour means one thing.** In the Purdue view node colour is the level (in the network view every node is the one neutral colour), link colour is the protocol family, and amber and coral are reserved for findings and cross-zone traffic. `src/style.css` is the single source of colour; the canvas reads the same tokens at runtime.
+- **Preferences are the computer's, settings are the project's.** What belongs to the person at this machine (how scrolling is read, speeds, motion, the feel of the bubble layout) is a `preferences.json` in the app's own config folder, written whole and renamed into place, and read forgivingly: a value it cannot use is the default and the rest is kept.
+  What belongs to the project travels in the project file.
+- **Trackpads differ by platform, and the app says what it gets.** One wheel event means a two-finger pan, a pinch or a turn of a mouse wheel, and nothing in it says which, so it is read from the numbers (`src/canvas/wheel.ts`) or as the settings say.
+  On Windows the webview only hands a touchpad pinch to the page when its zoom control is on, so a Windows-only config turns that on and a guard keeps the page itself from zooming.
+  Chromium locks a trackpad scroll to one axis when it starts along it; the canvas opts out with `scroll-axis-lock: none`, which only engines that know the property honour.
+  The physics panel's input readout shows the events as they arrive, because the only way to know what a touchpad sends is to look.
 - **A line bows for a reason.** How far each link bows is worked out for the whole picture by a pure module (`src/canvas/bows.ts`): the bow nearest to none that runs through no device, kept on the side it already has while devices drift, and where nothing clears a crowded bubble, the one that keeps furthest from what it passes.
   What is in a line's way changes when any device moves, so the lines whose bow changed are redrawn, not only those of the device that moved.
 - **The canvas is reconciled, not rebuilt.** Filter, search and timeline changes touch only the delta of the Konva scene, so scrubbing stays smooth on large captures.
