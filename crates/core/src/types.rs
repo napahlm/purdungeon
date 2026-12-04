@@ -359,6 +359,9 @@ pub struct Settings {
     pub view: ViewMode,
     /// Whether traced routes are drawn.
     pub show_routes: bool,
+    /// Whether everything outside the site is drawn as one node rather
+    /// than as a bubble of every outside address.
+    pub collapse_external: bool,
     pub networks: Vec<DeclaredNetwork>,
 }
 
@@ -369,6 +372,7 @@ impl Default for Settings {
             notes: String::new(),
             view: ViewMode::default(),
             show_routes: true,
+            collapse_external: true,
             networks: Vec::new(),
         }
     }

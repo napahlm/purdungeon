@@ -51,6 +51,11 @@ export interface Host {
    *  was seen forwarding for them, or it is the last hop on a traced route
    *  into them. `external` stands for everything outside the site. */
   gateway_to: string[]
+  /** The device this one is reached through, when it was only ever seen
+   *  from beyond a router: the device that owns the MAC its frames carried.
+   *  null for a device on the captured link itself, and when no known device
+   *  owns that MAC. For an address outside the site this is the way out. */
+  via: number | null
   /** What the user set on this device itself: greyed out, hidden, or
    *  nothing. */
   mark: Mark | null
@@ -70,9 +75,15 @@ export type Mark = 'dimmed' | 'hidden'
  *  in, or by the Purdue level they are mapped to. */
 export type ViewMode = 'network' | 'purdue'
 
-/** A network the session knows about. */
+/** A network the session knows about: one link (one broadcast domain), which
+ *  is what a bubble of the network view stands for. */
 export interface NetworkInfo {
+  /** The range the link is known by: its IPv4 subnet when it has one. */
   cidr: string
+  /** Other address ranges on the same link, such as the IPv6 prefix of a
+   *  dual-stack network. They are part of this bubble, not bubbles of their
+   *  own. */
+  also: string[]
   /** The user's or a file's name for it, e.g. "Control network". */
   name: string | null
   /** Whether the user declared it, a file stated it, or it was inferred from

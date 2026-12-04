@@ -57,6 +57,9 @@ export interface Settings {
   notes: string
   view: ViewMode
   show_routes: boolean
+  /** Whether everything outside the site is drawn as one node (the default)
+   *  rather than as a bubble of every outside address. */
+  collapse_external: boolean
   networks: DeclaredNetwork[]
 }
 

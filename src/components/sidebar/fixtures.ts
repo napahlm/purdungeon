@@ -32,6 +32,7 @@ export function host(id: number, over: Partial<Host> = {}): Host {
     network: '10.0.1.0/24',
     networks: ['10.0.1.0/24'],
     gateway_to: [],
+    via: null,
     mark: null,
     display: 'shown',
     ...over,
@@ -92,7 +93,14 @@ export const PROJECT: ProjectInfo = {
   path: null,
   name: 'Unsaved session',
   unsaved: true,
-  settings: { name: '', notes: '', view: 'network', show_routes: true, networks: [] },
+  settings: {
+    name: '',
+    notes: '',
+    view: 'network',
+    show_routes: true,
+    collapse_external: true,
+    networks: [],
+  },
 }
 
 /** What the capture tick says while an interface is being listened on. */

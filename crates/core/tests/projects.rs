@@ -224,6 +224,7 @@ fn a_project_opens_again_as_it_was() {
             notes: "Walkdown 12 March. Scan run from the engineering laptop.".into(),
             view: ViewMode::Purdue,
             show_routes: false,
+            collapse_external: false,
             networks: vec![declared("192.168.10.0/24", "Control network")],
         })
         .unwrap();
