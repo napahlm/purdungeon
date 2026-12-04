@@ -179,6 +179,7 @@ pub fn run() {
             commands::query::save_node_position,
             commands::query::get_node_positions,
             commands::query::get_host_detail,
+            commands::query::get_finding_detail,
             commands::query::set_role_override,
             commands::query::set_level_override,
             commands::query::get_modbus_host_activity,

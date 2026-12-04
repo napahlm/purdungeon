@@ -12,6 +12,7 @@ import type {
   ModbusHostActivity,
   ModbusConversation,
   Finding,
+  FindingDetail,
   NetworkInfo,
   Display,
   Mark,
@@ -198,6 +199,12 @@ export function useTauri() {
 
   async function getHostDetail(hostId: number): Promise<HostDetail> {
     return invoke<HostDetail>('get_host_detail', { hostId })
+  }
+
+  /** Everything one finding of a vulnerability scan says: the texts a
+   *  device's list of findings leaves out, fetched when one is opened. */
+  async function getFindingDetail(id: number): Promise<FindingDetail> {
+    return invoke<FindingDetail>('get_finding_detail', { id })
   }
 
   async function getFindings(): Promise<Finding[]> {
@@ -739,6 +746,7 @@ export function useTauri() {
     saveNodePosition,
     getNodePositions,
     getHostDetail,
+    getFindingDetail,
     getFindings,
     getModbusHostActivity,
     getModbusConversation,

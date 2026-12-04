@@ -35,6 +35,11 @@ export function host(id: number, over: Partial<Host> = {}): Host {
     via: null,
     mark: null,
     display: 'shown',
+    open_ports: 0,
+    open_ports_display: 'shown',
+    findings_critical: 0,
+    findings_high: 0,
+    findings_display: 'shown',
     ...over,
   }
 }

@@ -3,9 +3,9 @@
 //! the session mutex during an import) must never freeze the window.
 
 use purdungeon_core::types::{
-    Connection, Display, Finding, Highlight, HighlightDraft, HistogramBucket, Host, HostDetail,
-    Mark, ModbusConversation, ModbusHostActivity, NetworkInfo, Question, RouteLink, SourceInfo,
-    ViewMode,
+    Connection, Display, Finding, FindingDetail, Highlight, HighlightDraft, HistogramBucket, Host,
+    HostDetail, Mark, ModbusConversation, ModbusHostActivity, NetworkInfo, Question, RouteLink,
+    SourceInfo, ViewMode,
 };
 use purdungeon_core::{CoreError, Session};
 use tauri::State;
@@ -172,6 +172,16 @@ pub async fn get_host_detail(
     state: State<'_, AppState>,
 ) -> Result<HostDetail, CoreError> {
     state.with_session(|s| s.host_detail(host_id))
+}
+
+/// Everything one finding of a vulnerability scan says: the texts a list of
+/// findings leaves out, fetched when the finding is opened.
+#[tauri::command]
+pub async fn get_finding_detail(
+    id: i64,
+    state: State<'_, AppState>,
+) -> Result<FindingDetail, CoreError> {
+    state.with_session(|s| s.finding_detail(id))
 }
 
 #[tauri::command]

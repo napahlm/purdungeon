@@ -9,7 +9,6 @@ import type {
   Mark,
   ModbusHostActivity,
   Role,
-  ServiceInfo,
   SourceKind,
 } from '@/types/network'
 import { ROLE_LABELS, ASSIGNABLE_ROLES, hostLabel } from '@/types/network'
@@ -23,6 +22,10 @@ import WriteBadge from './ui/WriteBadge.vue'
 import ChipButton from './ui/ChipButton.vue'
 import Icon from './ui/Icon.vue'
 import HighlightMenu from './HighlightMenu.vue'
+import OpenPorts from './device/OpenPorts.vue'
+import ScanFindings from './device/ScanFindings.vue'
+import ScriptRow from './device/ScriptRow.vue'
+import { scanFacts, type ScanFacts } from './device/scan'
 
 const topology = useTopologyStore()
 const appStore = useAppStore()
@@ -48,11 +51,13 @@ const describedBy = computed(() => {
   return tools
 })
 
-/** A scan's service line: what it is, then what the scanner identified. */
-function serviceText(service: ServiceInfo): string {
-  const product = [service.product, service.version].filter(Boolean).join(' ')
-  return product || service.extra || ''
-}
+/** What scans worked out about the device as a whole: its system, its
+ *  type, how long it has been up, how far it is, and when it was scanned. */
+const scan = computed<ScanFacts>(() =>
+  detail.value
+    ? scanFacts(detail.value)
+    : { os: [], types: [], uptime: null, distance: null, scans: [] },
+)
 
 /** Where a fact came from, for its tooltip: the files that said so. */
 function evidenceTitle(e: Evidence): string {
@@ -393,33 +398,82 @@ function close() {
             a hop on the way to {{ detail.routes_through }}
             {{ detail.routes_through === 1 ? 'device' : 'devices' }}
           </DetailRow>
-        </div>
-      </PanelSection>
 
-      <!-- What scans found listening. Never a conversation: a scan proves a
-           port answers, not that anyone talks to it. -->
-      <PanelSection v-if="detail.services.length" :label="`Open ports (${detail.services.length})`">
-        <div class="space-y-1">
+          <!-- What scans worked out about the device as a whole. Guesses,
+               said as such: the scanner's own accuracy beside each. -->
           <div
-            v-for="service in detail.services"
-            :key="`${service.port}/${service.transport}`"
-            class="flex items-baseline gap-2 text-xs"
-            :title="`found by ${service.tools.join(', ')} in ${service.sources.join(', ')}`"
+            v-if="scan.os.length"
+            class="flex items-start justify-between gap-3"
+            data-test="scan-os"
           >
-            <span class="w-20 shrink-0 font-mono tabular-nums text-text-primary">
-              {{ service.port }}/{{ service.transport }}
+            <span class="shrink-0 text-text-secondary">System</span>
+            <span class="min-w-0 text-right text-text-primary">
+              <span
+                v-for="(guess, index) in scan.os"
+                :key="guess.name"
+                class="block"
+                :class="index > 0 ? 'text-xs text-text-secondary' : ''"
+                :title="`${guess.name}\n\naccording to ${guess.said}`"
+              >
+                {{ guess.name
+                }}<span v-if="guess.accuracy !== null" class="text-text-muted">
+                  · {{ guess.accuracy }}%</span
+                >
+              </span>
             </span>
-            <span class="w-16 shrink-0 truncate text-text-secondary">
-              {{ service.app_protocol ?? service.name ?? '-' }}
-            </span>
-            <span class="min-w-0 flex-1 truncate text-text-muted">
-              {{ serviceText(service) }}
+          </div>
+          <DetailRow v-if="scan.types.length" label="Device type">
+            {{ scan.types.join(', ') }}
+          </DetailRow>
+          <div v-if="scan.uptime" class="flex items-start justify-between gap-3">
+            <span class="shrink-0 text-text-secondary">Uptime</span>
+            <span class="min-w-0 text-right text-text-primary">{{ scan.uptime }}</span>
+          </div>
+          <DetailRow v-if="scan.distance" label="Distance">
+            {{ scan.distance }} from the scanner
+          </DetailRow>
+          <div
+            v-for="visit in scan.scans"
+            :key="visit.label"
+            class="flex items-start justify-between gap-3"
+            data-test="scan-visit"
+          >
+            <span class="shrink-0 text-text-secondary">Scanned</span>
+            <span class="min-w-0 text-right text-text-primary" :title="visit.label">
+              {{ formatTime(visit.from) }}
+              <span class="block text-xs text-text-secondary">
+                by {{ visit.tool
+                }}<template v-if="visit.credentialed === true"
+                  >, logged in<template v-if="visit.over">
+                    over {{ visit.over }}</template
+                  ></template
+                ><template v-else-if="visit.credentialed === false">, without logging in</template>
+              </span>
             </span>
           </div>
         </div>
-        <p class="mt-2 text-xs leading-relaxed text-text-muted">
-          Found open by a scan. Whether anything uses them shows under Conversations.
-        </p>
+      </PanelSection>
+
+      <!-- What scans found: the ports that answer, what a vulnerability scan
+           made of the device, and what scripts printed about it as a whole.
+           Up here, before the evidence and the traffic, because for a
+           device a scan described this is most of what is known. -->
+      <OpenPorts
+        v-if="detail.services.length"
+        :key="`ports-${host.id}`"
+        :services="detail.services"
+      />
+
+      <ScanFindings
+        v-if="detail.findings.length"
+        :key="`findings-${host.id}`"
+        :findings="detail.findings"
+      />
+
+      <PanelSection v-if="detail.scripts.length" :label="`Host scripts (${detail.scripts.length})`">
+        <div class="space-y-0.5">
+          <ScriptRow v-for="script in detail.scripts" :key="script.id" :script="script" />
+        </div>
       </PanelSection>
 
       <PanelSection v-if="detail.route.length" label="Route from the scanner">

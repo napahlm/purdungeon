@@ -62,6 +62,20 @@ export interface Host {
   /** How the device is to be drawn, all told: its own mark, and the files
    *  it is known from (a device only hidden files know is hidden). */
   display: Display
+  /** How many ports scans found open on the device, each counted once. The
+   *  canvas marks the device with it, so it follows the files like the rest
+   *  of the picture: a port only hidden files know is not counted, and the
+   *  mark is `dimmed` when every file left behind the count is greyed
+   *  (never `hidden`: then the count is zero). */
+  open_ports: number
+  open_ports_display: Display
+  /** How many critical and how many high findings vulnerability scans have
+   *  on the device, each check on a port counted once, from the files that
+   *  are not hidden, and how their mark is drawn. Compliance checks are not
+   *  counted. */
+  findings_critical: number
+  findings_high: number
+  findings_display: Display
 }
 
 /** How something is drawn: as usual, greyed out, or not at all. Hiding and
@@ -215,6 +229,136 @@ export interface ServiceInfo {
   tools: string[]
   /** The files that reported it. */
   sources: string[]
+  /** What scripts run against the port printed. */
+  scripts: ScriptOutput[]
+}
+
+/** What a scanner's script printed about a port or a device (an nmap NSE
+ *  script), merged across the files that have the same output. */
+export interface ScriptOutput {
+  /** The script's own name (`http-title`). */
+  id: string
+  /** What it printed, cut at 8 KiB. */
+  output: string
+  /** How long the output was in full, in bytes. */
+  bytes: number
+  sources: string[]
+}
+
+/** How severe a vulnerability scan rates a finding: 0 informational, 1 low,
+ *  2 medium, 3 high, 4 critical. */
+export type Severity = 0 | 1 | 2 | 3 | 4
+
+/** One thing a vulnerability scan found on a device, as a list shows it.
+ *  The texts behind it are a `FindingDetail`, fetched when it is opened. */
+export interface FindingRow {
+  /** The finding to open for the detail: the one from the latest scan when
+   *  several files report the same check on the same port. */
+  id: number
+  /** The scanner's number for the check (a Nessus plugin id). */
+  plugin_id: number
+  /** `compliance` is one check of an audit: a setting held against a policy. */
+  kind: 'vulnerability' | 'compliance'
+  name: string
+  family: string | null
+  severity: Severity
+  /** The port it was found on; 0 for the device as a whole. */
+  port: number
+  /** `tcp`, `udp`, `icmp`, or empty. */
+  protocol: string
+  /** The scanner's name for the service on that port. */
+  service: string | null
+  /** The CVSS base score, version 3 where the plugin has both. */
+  cvss: number | null
+  /** Whether an exploit is known to exist. */
+  exploit: boolean
+  cves: string[]
+  /** A compliance check's outcome: `PASSED`, `FAILED`, `WARNING`, `ERROR`. */
+  result: string | null
+  /** The files that report it. */
+  sources: string[]
+  /** How those files are drawn: hidden when every one of them is hidden,
+   *  greyed when every one left is greyed. */
+  display: Display
+}
+
+/** What a scanner's check is and says wherever it fires. Scores and dates
+ *  are as the scanner wrote them; a field the plugin does not have is
+ *  left out. */
+export interface Plugin {
+  plugin_id: number
+  kind: 'vulnerability' | 'compliance'
+  name: string
+  family?: string
+  /** `Critical`, `High`, `Medium`, `Low` or `None`, as the plugin rates
+   *  itself. A finding's own severity may differ: a scan can recast it. */
+  risk_factor?: string
+  synopsis?: string
+  description?: string
+  solution?: string
+  see_also?: string[]
+  cves?: string[]
+  bids?: string[]
+  /** Other references, as `SOURCE:id`. */
+  xrefs?: string[]
+  cpes?: string[]
+  cvss3_base_score?: string
+  cvss3_vector?: string
+  cvss3_temporal_score?: string
+  cvss3_temporal_vector?: string
+  /** CVSS version 2. */
+  cvss_base_score?: string
+  cvss_vector?: string
+  cvss_temporal_score?: string
+  cvss_temporal_vector?: string
+  vpr_score?: string
+  /** Absent when the plugin does not say either way. */
+  exploit_available?: boolean
+  exploitability_ease?: string
+  /** `Metasploit`, `CANVAS`, `Core Impact`, ... */
+  exploit_frameworks?: string[]
+  metasploit_name?: string
+  exploited_by_malware?: boolean
+  /** The date CISA listed it as exploited in the wild. */
+  known_exploited?: string
+  unsupported_by_vendor?: boolean
+  in_the_news?: boolean
+  has_patch?: boolean
+  plugin_type?: string
+  plugin_version?: string
+  plugin_publication_date?: string
+  plugin_modification_date?: string
+  patch_publication_date?: string
+  vuln_publication_date?: string
+  /** For a compliance check: its id, its audit file, and what the policy
+   *  asks the setting to be. */
+  check_id?: string
+  audit_file?: string
+  policy_value?: string
+}
+
+/** Everything one finding says. */
+export interface FindingDetail {
+  id: number
+  host_id: number
+  severity: Severity
+  port: number
+  protocol: string
+  service: string | null
+  result: string | null
+  /** What the check printed for this device, cut at 8 KiB, and how long it
+   *  was in full. */
+  output: string | null
+  output_bytes: number
+  /** For a compliance check: what the setting was found to be. */
+  actual_value: string | null
+  first_found: string | null
+  last_found: string | null
+  state: string | null
+  plugin: Plugin
+  /** The file it is from, and the tool that wrote it. */
+  source: string
+  tool: string
 }
 
 /** One source's sighting of a device. */
@@ -247,6 +391,10 @@ export interface HostDetail {
   evidence: Evidence[]
   /** Ports scans found open, by port. */
   services: ServiceInfo[]
+  /** What scripts run against the device as a whole printed. */
+  scripts: ScriptOutput[]
+  /** What vulnerability scans found on the device, most severe first. */
+  findings: FindingRow[]
   /** Which sources saw the device, in the order they were added. */
   sightings: HostSighting[]
   /** The route a scan traced to this device, nearest hop first. */
