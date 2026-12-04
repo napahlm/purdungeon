@@ -626,6 +626,116 @@ fn a_live_capture_knows_its_own_machine() {
     );
 }
 
+/// Two dual-stack devices that talk to each other over IPv4 and over IPv6
+/// with the same ports are two conversation rows until the devices are
+/// joined, and one conversation after: its packets and bytes add up, and no
+/// packet is left pointing at a row that is gone.
+fn twin_conversations() -> Vec<(f64, Vec<u8>)> {
+    let mdns_mac = [0x33, 0x33, 0, 0, 0, 0xfb];
+    let frames = vec![
+        arp_frame(false, (LAPTOP, LAPTOP_MAC), (PHONE, [0; 6]), None),
+        arp_frame(true, (PHONE, PHONE_MAC), (LAPTOP, LAPTOP_MAC), None),
+        udp6_packet(
+            LAPTOP_MAC,
+            mdns_mac,
+            v6("fe80::23"),
+            v6("ff02::fb"),
+            5353,
+            5353,
+            &[0; 12],
+        ),
+        udp6_packet(
+            PHONE_MAC,
+            mdns_mac,
+            v6("fe80::40"),
+            v6("ff02::fb"),
+            5353,
+            5353,
+            &[0; 12],
+        ),
+        common::udp_packet(LAPTOP_MAC, PHONE_MAC, LAPTOP, PHONE, 5000, 6000, &[1; 10]),
+        common::udp_packet(LAPTOP_MAC, PHONE_MAC, LAPTOP, PHONE, 5000, 6000, &[2; 10]),
+        udp6_packet(
+            LAPTOP_MAC,
+            PHONE_MAC,
+            v6("fe80::23"),
+            v6("fe80::40"),
+            5000,
+            6000,
+            &[3; 10],
+        ),
+    ];
+    frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, frame)| (BASE_TS + i as f64, frame))
+        .collect()
+}
+
+fn check_twins_folded(session: &Session) {
+    let devices = devices(session);
+    let (laptop, phone) = (&devices["10.10.10.23"], &devices["10.10.10.40"]);
+    assert_eq!(laptop.addresses, ["fe80::23"]);
+    assert_eq!(phone.addresses, ["fe80::40"]);
+    let between: Vec<_> = session
+        .connections()
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.src_host_id == laptop.id && c.dst_host_id == phone.id)
+        .collect();
+    assert_eq!(between.len(), 1, "{between:?}");
+    assert_eq!((between[0].src_port, between[0].dst_port), (5000, 6000));
+    assert_eq!(between[0].packet_count, 3);
+    // Two IPv4 datagrams of 52 bytes on the wire and one IPv6 of 72.
+    assert_eq!(between[0].byte_count, 52 + 52 + 72);
+    assert_eq!(between[0].first_seen, BASE_TS + 4.0);
+    assert_eq!(between[0].last_seen, BASE_TS + 6.0);
+    // The device panel counts the same packets from the packet rows.
+    let detail = session.host_detail(laptop.id).unwrap();
+    let listed: Vec<_> = detail
+        .connections
+        .iter()
+        .filter(|c| c.dst_port == 6000)
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].packet_count, 3);
+}
+
+#[test]
+fn conversations_that_become_the_same_are_one_conversation() {
+    let (session, result) = import_bytes("twins", &write_pcap(&twin_conversations())).unwrap();
+    assert_eq!(result.packet_count, 7);
+    check_twins_folded(&session);
+}
+
+/// Captured live, the fold happens between batches, while the capture
+/// still holds its own picture of the conversations.
+#[test]
+fn conversations_that_become_the_same_are_folded_while_capturing() {
+    let frames = twin_conversations();
+    let session = Session::empty().unwrap();
+    let mut writer = session
+        .live_writer(0.0)
+        .unwrap()
+        .with_min_analysis_interval(Duration::ZERO);
+    for batch in frames.chunks(2) {
+        let owned: Vec<OwnedFrame> = batch
+            .iter()
+            .map(|(timestamp, data)| OwnedFrame {
+                timestamp: *timestamp,
+                orig_len: data.len() as u32,
+                data: data.clone(),
+            })
+            .collect();
+        let clock = owned.last().map_or(0.0, |f| f.timestamp);
+        writer
+            .commit_batch(Linktype::ETHERNET, &owned, clock)
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    check_twins_folded(&session);
+}
+
 /// Feed frames to a live run that knows `own` as its interface's addresses.
 fn captured_live(own: &[&str], frames: &[(f64, Vec<u8>)]) -> Session {
     let session = Session::empty().unwrap();
@@ -739,6 +849,64 @@ fn the_interface_says_which_public_addresses_are_neighbours() {
     let networks = session.networks().unwrap();
     assert_eq!(networks.len(), 1, "{networks:?}");
     assert_eq!(networks[0].cidr, "130.10.10.0/24");
+}
+
+/// A router does not have to send an ARP to be known. Once the capturing
+/// interface says which addresses are its neighbours, any packet from the
+/// router's own address shows whose MAC the outside arrives with.
+#[test]
+fn a_router_is_known_from_its_own_traffic_on_the_captured_link() {
+    let web: [u8; 4] = [203, 0, 113, 9];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        // The router answers a name lookup from its own address.
+        common::udp_packet(LAPTOP_MAC, ROUTER_MAC, LAPTOP, ROUTER, 50_000, 53, &[0; 12]),
+        common::udp_packet(ROUTER_MAC, LAPTOP_MAC, ROUTER, LAPTOP, 53, 50_000, &[0; 12]),
+        tcp_packet(LAPTOP_MAC, ROUTER_MAC, LAPTOP, web, 50_001, 443, &[1]),
+        tcp_packet(ROUTER_MAC, LAPTOP_MAC, web, LAPTOP, 443, 50_001, &[2]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+
+    // Read as a file there is nothing to say the router's address is a
+    // neighbour, so nothing is claimed.
+    let (file, _) = import_bytes("silent-router", &write_pcap(&frames)).unwrap();
+    assert!(devices(&file).values().all(|d| d.gateway_to.is_empty()));
+
+    let session = captured_live(&["10.10.10.23/24"], &frames);
+    let devices = devices(&session);
+    let router = &devices["10.10.10.1"];
+    assert_eq!(router.gateway_to, ["external"]);
+    assert_eq!(devices["203.0.113.9"].via, Some(router.id));
+    assert_eq!(devices["10.10.10.23"].gateway_to.len(), 0);
+    assert_eq!(devices["10.10.10.23"].via, None);
+}
+
+/// Several neighbours behind one MAC (a wireless repeater, virtual
+/// machines sharing a card) are not one device, and none of them is taken
+/// for the owner of that MAC or for a router.
+#[test]
+fn neighbours_that_share_a_mac_name_no_router() {
+    let other: [u8; 4] = [10, 10, 10, 77];
+    let web: [u8; 4] = [203, 0, 113, 9];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        common::udp_packet(PHONE_MAC, LAPTOP_MAC, PHONE, LAPTOP, 5000, 6000, &[1]),
+        common::udp_packet(PHONE_MAC, LAPTOP_MAC, other, LAPTOP, 5001, 6000, &[2]),
+        tcp_packet(PHONE_MAC, LAPTOP_MAC, web, LAPTOP, 443, 50_001, &[3]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let session = captured_live(&["10.10.10.23/24"], &frames);
+    let devices = devices(&session);
+    assert!(devices.contains_key("10.10.10.40"));
+    assert!(devices.contains_key("10.10.10.77"));
+    for device in devices.values() {
+        assert_eq!(device.gateway_to.len(), 0, "{:?}", device.ip_address);
+        assert_eq!(device.via, None, "{:?}", device.ip_address);
+    }
 }
 
 /// Two IPv4 addresses answered for by one MAC are a router speaking for

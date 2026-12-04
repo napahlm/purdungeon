@@ -347,6 +347,9 @@ fn lone_links(
 ///   its segment), while other devices on other links are known by that
 ///   same MAC only from the frames they came in, forwards for those
 ///   devices' networks, and is the device they are reached through.
+///   Where nothing stated whose a MAC is, an address known to be on the
+///   captured link says so by itself: a neighbour's frames carry its own
+///   MAC (see [`neighbour_owners`]).
 /// - **Traced routes.** A hop on a route leads to the network of the hop
 ///   that answered right after it, the target included, when that is not
 ///   a network it sits in itself.
@@ -373,6 +376,7 @@ pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
          SELECT id, CASE WHEN is_external THEN 'external' ELSE network END
          FROM hosts WHERE role != 'broadcast';",
     )?;
+    neighbour_owners(conn)?;
     forwarding(conn)?;
     conn.execute_batch(
         "-- Traced routes: each answering hop leads to where the next one
@@ -402,6 +406,48 @@ pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
          DELETE FROM mac_owners;
          DELETE FROM host_places;",
     )?;
+    Ok(())
+}
+
+/// Owners for the MACs nothing stated an owner of. An address in a range
+/// known to be on the captured link (announced by its router, or given by
+/// the capturing interface's netmask) is a neighbour, and a neighbour's
+/// frames carry its own MAC. So when exactly one such address was seen with
+/// a MAC, that device owns it: a router that answered from its own address
+/// is known without waiting for its ARP. Several neighbours behind one MAC
+/// (a wireless repeater, virtual machines sharing a card) name no owner.
+fn neighbour_owners(conn: &Connection) -> Result<(), CoreError> {
+    let on_link = on_link(conn)?;
+    if on_link.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(String, i64, String)> = conn
+        .prepare(
+            "SELECT e.value, e.host_id, h.ip_address
+             FROM evidence e JOIN hosts h ON h.id = e.host_id
+             WHERE e.kind = 'mac' AND e.source_protocol = 'ethernet'
+               AND h.ip_address IS NOT NULL AND h.role != 'broadcast'
+               AND e.value NOT IN (SELECT value FROM evidence
+                                   WHERE kind = 'mac' AND source_protocol != 'ethernet')",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut neighbours: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for (mac, host, ip) in rows {
+        let near = ip
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| narrowest(&on_link, ip).is_some());
+        if near {
+            neighbours.entry(mac).or_default().insert(host);
+        }
+    }
+    let mut insert =
+        conn.prepare("INSERT OR IGNORE INTO mac_owners (mac, host_id) VALUES (?1, ?2)")?;
+    for (mac, hosts) in neighbours {
+        if let (1, Some(host)) = (hosts.len(), hosts.first()) {
+            insert.execute(params![mac, host])?;
+        }
+    }
     Ok(())
 }
 
@@ -440,6 +486,7 @@ fn forwarding(conn: &Connection) -> Result<(), CoreError> {
                SELECT 1 FROM evidence own
                WHERE own.host_id = e.host_id AND own.kind = 'mac'
                  AND own.source_protocol != 'ethernet')
+           AND e.host_id NOT IN (SELECT host_id FROM mac_owners)
          ORDER BY o.host_id, e.host_id",
     )?;
     let rows = stmt.query_map([], |row| {

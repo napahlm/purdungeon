@@ -226,8 +226,8 @@ fn fold_twin_connections(conn: &Connection, host: i64) -> Result<(), CoreError> 
     for (twin, into) in twins {
         conn.execute(
             "UPDATE connections SET
-                packet_count = packet_count + t.packet_count,
-                byte_count = byte_count + t.byte_count,
+                packet_count = connections.packet_count + t.packet_count,
+                byte_count = connections.byte_count + t.byte_count,
                 first_seen = MIN(connections.first_seen, t.first_seen),
                 last_seen = MAX(connections.last_seen, t.last_seen),
                 app_protocol = COALESCE(connections.app_protocol, t.app_protocol),
