@@ -19,7 +19,8 @@ use rusqlite::{params, Connection};
 
 use crate::ingest::evidence::kind;
 use crate::net::Cidr;
-use crate::store::settings;
+use crate::oui;
+use crate::store::{queries, settings};
 use crate::types::NetworkInfo;
 use crate::CoreError;
 
@@ -356,7 +357,12 @@ fn lone_links(
 ///
 /// Everything outside the site is one place, written `external`.
 /// Rebuilt whole on every run, after `assign`.
-pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
+///
+/// Returns how many device rows were made for routers that only their MAC
+/// is known of (see [`silent_forwarders`]). A caller holding its own
+/// picture of the hosts (a live capture's writer) must reread it when that
+/// is not zero.
+pub fn gateways(conn: &Connection) -> Result<usize, CoreError> {
     conn.execute_batch(
         "DELETE FROM host_gateways;
          DELETE FROM host_vias;
@@ -367,16 +373,19 @@ pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
          INSERT INTO mac_owners
          SELECT value, MIN(host_id) FROM evidence
          WHERE kind = 'mac' AND source_protocol != 'ethernet'
-         GROUP BY value HAVING COUNT(DISTINCT host_id) = 1;
-
-         -- The network each device is in, as a gateway would lead to it.
+         GROUP BY value HAVING COUNT(DISTINCT host_id) = 1;",
+    )?;
+    let captured = captured_links(conn)?;
+    neighbour_owners(conn, &captured)?;
+    let made = silent_forwarders(conn, &captured)?;
+    conn.execute_batch(
+        "-- The network each device is in, as a gateway would lead to it.
          CREATE TEMP TABLE IF NOT EXISTS host_places (host_id INTEGER PRIMARY KEY, place TEXT);
          DELETE FROM host_places;
          INSERT INTO host_places
          SELECT id, CASE WHEN is_external THEN 'external' ELSE network END
          FROM hosts WHERE role != 'broadcast';",
     )?;
-    neighbour_owners(conn)?;
     forwarding(conn)?;
     conn.execute_batch(
         "-- Traced routes: each answering hop leads to where the next one
@@ -406,37 +415,54 @@ pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
          DELETE FROM mac_owners;
          DELETE FROM host_places;",
     )?;
-    Ok(())
+    Ok(made)
 }
 
-/// Owners for the MACs nothing stated an owner of. An address in a range
-/// known to be on the captured link (announced by its router, or given by
-/// the capturing interface's netmask) is a neighbour, and a neighbour's
-/// frames carry its own MAC. So when exactly one such address was seen with
+/// Owners for the MACs nothing stated an owner of. An address on the
+/// captured link (in a range its router announced or the capturing
+/// interface's netmask gives, or in a network the capture was taken in:
+/// see [`captured_links`]) is a neighbour, and a neighbour's frames
+/// carry its own MAC. So when exactly one such address was seen with
 /// a MAC, that device owns it: a router that answered from its own address
 /// is known without waiting for its ARP. Several neighbours behind one MAC
 /// (a wireless repeater, virtual machines sharing a card) name no owner.
-fn neighbour_owners(conn: &Connection) -> Result<(), CoreError> {
+fn neighbour_owners(
+    conn: &Connection,
+    captured: &HashMap<i64, BTreeSet<String>>,
+) -> Result<(), CoreError> {
     let on_link = on_link(conn)?;
-    if on_link.is_empty() {
-        return Ok(());
-    }
-    let rows: Vec<(String, i64, String)> = conn
+    let rows: Vec<(String, i64, String, Option<String>, i64)> = conn
         .prepare(
-            "SELECT e.value, e.host_id, h.ip_address
+            "SELECT e.value, e.host_id, h.ip_address,
+                    CASE WHEN h.is_external THEN NULL ELSE h.network END, e.source_id
              FROM evidence e JOIN hosts h ON h.id = e.host_id
              WHERE e.kind = 'mac' AND e.source_protocol = 'ethernet'
                AND h.ip_address IS NOT NULL AND h.role != 'broadcast'
                AND e.value NOT IN (SELECT value FROM evidence
                                    WHERE kind = 'mac' AND source_protocol != 'ethernet')",
         )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
         .collect::<Result<_, _>>()?;
     let mut neighbours: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
-    for (mac, host, ip) in rows {
+    for (mac, host, ip, network, source) in rows {
+        // In a range known to be on the link, or in a network the capture
+        // that saw it was taken in.
         let near = ip
             .parse::<IpAddr>()
-            .is_ok_and(|ip| narrowest(&on_link, ip).is_some());
+            .is_ok_and(|ip| narrowest(&on_link, ip).is_some())
+            || network.is_some_and(|network| {
+                captured
+                    .get(&source)
+                    .is_some_and(|links| links.contains(&network))
+            });
         if near {
             neighbours.entry(mac).or_default().insert(host);
         }
@@ -449,6 +475,259 @@ fn neighbour_owners(conn: &Connection) -> Result<(), CoreError> {
         }
     }
     Ok(())
+}
+
+/// The links each capture was taken on: the networks of the devices whose
+/// own MAC it heard first hand (ARP, Neighbor Discovery, DHCP, a link-local
+/// address), for a live run the networks of the interface it listened on,
+/// and any network it saw several MACs in. That last one is for a capture
+/// with nothing first hand in it: a network beyond a router arrives with
+/// one MAC, the router's, while the link itself shows a MAC per device.
+fn captured_links(conn: &Connection) -> Result<HashMap<i64, BTreeSet<String>>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT e.source_id, h.network
+         FROM evidence e
+         JOIN hosts h ON h.id = e.host_id
+         JOIN sources s ON s.id = e.source_id
+         WHERE e.kind = 'mac' AND e.source_protocol != 'ethernet'
+           AND h.network IS NOT NULL AND h.is_external = 0
+           AND s.kind IN ('capture', 'live')
+         UNION
+         SELECT a.source_id, l.link
+         FROM source_addresses a JOIN network_links l ON l.prefix = a.network
+         UNION
+         SELECT e.source_id, h.network
+         FROM evidence e
+         JOIN hosts h ON h.id = e.host_id
+         JOIN sources s ON s.id = e.source_id
+         WHERE e.kind = 'mac' AND e.source_protocol = 'ethernet'
+           AND h.network IS NOT NULL AND h.is_external = 0
+           AND s.kind IN ('capture', 'live')
+         GROUP BY e.source_id, h.network HAVING COUNT(DISTINCT e.value) > 1",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut links: HashMap<i64, BTreeSet<String>> = HashMap::new();
+    for row in rows {
+        let (source, link) = row?;
+        links.entry(source).or_default().insert(link);
+    }
+    Ok(links)
+}
+
+/// An address that arrives with a MAC nobody is known to own, and where it
+/// is: a network, or `external`.
+struct Carried {
+    ip: IpAddr,
+    place: String,
+}
+
+/// Whether what a MAC carries cannot all be its neighbours', given the
+/// links it was seen on where those are known: the test of a router in
+/// [`silent_forwarders`].
+fn carries_beyond(carried: &[Carried], links: &BTreeSet<&str>) -> bool {
+    let ipv4_networks: BTreeSet<&str> = carried
+        .iter()
+        .filter(|c| c.ip.is_ipv4() && c.place != "external")
+        .map(|c| c.place.as_str())
+        .collect();
+    let beyond = |c: &&Carried| {
+        if c.place == "external" {
+            true
+        } else if links.is_empty() {
+            // Not knowing the link, two IPv4 networks cannot both be it. An
+            // IPv4 network and an IPv6 one can: an interface has both.
+            c.ip.is_ipv4() && ipv4_networks.len() > 1
+        } else {
+            !links.contains(c.place.as_str())
+        }
+    };
+    let prefixes: BTreeSet<Cidr> = carried
+        .iter()
+        .filter(beyond)
+        .filter(|c| c.ip.is_ipv6())
+        .filter_map(|c| Cidr::new(c.ip, 64))
+        .collect();
+    carried.iter().filter(beyond).any(|c| c.ip.is_ipv4()) || prefixes.len() > 1
+}
+
+/// Give a device row to each router that only its MAC is known of.
+///
+/// A router that forwards for a whole capture need not say a word of its
+/// own in it: no ARP, no packet from its own address. Everything from
+/// beyond it still arrives carrying its MAC, so there is a device on the
+/// captured link with that MAC, and leaving it out of the picture means a
+/// line from every device that talks out instead of one from the router.
+/// It gets a row with no address, on the link the MAC was seen on when the
+/// capture says which that is; the address is added to the same device when
+/// it turns up (`identity::join_interfaces`).
+///
+/// What makes a MAC nobody owns a router's is that addresses arrive with it
+/// that cannot be its neighbours': outside the site, or in a network other
+/// than the links it was seen on, or in two IPv4 networks when no link is
+/// known.
+/// As everywhere here, an IPv4 address or IPv6 addresses from more than one
+/// /64 are asked for, so a device's own global address that nothing vouched
+/// for does not make one. Neighbours that share a MAC name none either.
+///
+/// Returns how many rows were made.
+fn silent_forwarders(
+    conn: &Connection,
+    captured: &HashMap<i64, BTreeSet<String>>,
+) -> Result<usize, CoreError> {
+    let by_mac = carried_by_unowned(conn)?;
+    let mut made = 0;
+    for (mac, carried) in &by_mac {
+        // A group address is nobody's, and so is no address at all.
+        let Some(bytes) = parse_mac(mac).filter(|m| m[0] & 1 == 0 && *m != [0; 6]) else {
+            continue;
+        };
+        // The links the MAC was seen on, as far as its captures say.
+        let sources: Vec<i64> = conn
+            .prepare_cached(
+                "SELECT DISTINCT source_id FROM evidence WHERE kind = 'mac' AND value = ?1",
+            )?
+            .query_map(params![mac], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let links: BTreeSet<&str> = sources
+            .iter()
+            .filter_map(|source| captured.get(source))
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !carries_beyond(carried, &links) {
+            continue;
+        }
+        let seat = seat_of_silent(conn, mac, &links)?;
+        if keep_silent(conn, mac, bytes, seat.as_deref())? {
+            made += 1;
+        }
+    }
+    Ok(made)
+}
+
+/// What arrives with each MAC that no device is known to own: the addresses
+/// known by it only from the frames they came in.
+fn carried_by_unowned(conn: &Connection) -> Result<BTreeMap<String, Vec<Carried>>, CoreError> {
+    let rows: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT e.value, h.ip_address,
+                    CASE WHEN h.is_external THEN 'external' ELSE h.network END
+             FROM evidence e JOIN hosts h ON h.id = e.host_id
+             WHERE e.kind = 'mac' AND e.source_protocol = 'ethernet'
+               AND h.ip_address IS NOT NULL AND h.role != 'broadcast'
+               AND (h.is_external OR h.network IS NOT NULL)
+               AND e.value NOT IN (SELECT mac FROM mac_owners)
+               AND e.host_id NOT IN (SELECT host_id FROM mac_owners)
+               AND NOT EXISTS (
+                   SELECT 1 FROM evidence own
+                   WHERE own.host_id = e.host_id AND own.kind = 'mac'
+                     AND own.source_protocol != 'ethernet')
+             GROUP BY e.value, e.host_id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut by_mac: BTreeMap<String, Vec<Carried>> = BTreeMap::new();
+    for (mac, ip, place) in rows {
+        if let Ok(ip) = ip.parse::<IpAddr>() {
+            by_mac.entry(mac).or_default().push(Carried { ip, place });
+        }
+    }
+    Ok(by_mac)
+}
+
+/// The network a router known only by its MAC sits in. The link its
+/// captures were taken on when there is one to name: the IPv4 network of a
+/// link whose IPv6 prefix nothing has tied to it yet counts as one. When
+/// nothing says where the capture was taken, it sits where the devices are
+/// that talk through it under a MAC nothing else was seen with: those are
+/// its neighbours. None when that is no one network either.
+fn seat_of_silent(
+    conn: &Connection,
+    mac: &str,
+    links: &BTreeSet<&str>,
+) -> Result<Option<String>, CoreError> {
+    let ipv4: Vec<&str> = links
+        .iter()
+        .copied()
+        .filter(|link| Cidr::parse(link).is_some_and(|c| c.is_ipv4()))
+        .collect();
+    match (links.len(), ipv4.as_slice()) {
+        (1, _) => return Ok(links.first().map(|link| (*link).to_string())),
+        (_, [only]) => return Ok(Some((*only).to_string())),
+        _ => {}
+    }
+    let near: Vec<String> = conn
+        .prepare_cached(
+            "SELECT DISTINCT p.network
+             FROM evidence e
+             JOIN connections c ON e.host_id IN (c.src_host_id, c.dst_host_id)
+             JOIN hosts p ON p.id IN (c.src_host_id, c.dst_host_id) AND p.id != e.host_id
+             JOIN evidence pm ON pm.host_id = p.id AND pm.kind = 'mac'
+                             AND pm.source_protocol = 'ethernet' AND pm.value != ?1
+             WHERE e.kind = 'mac' AND e.value = ?1 AND e.source_protocol = 'ethernet'
+               AND p.network IS NOT NULL AND p.is_external = 0 AND p.role != 'broadcast'
+               AND (SELECT COUNT(DISTINCT x.host_id) FROM evidence x
+                    WHERE x.kind = 'mac' AND x.value = pm.value
+                      AND x.source_protocol = 'ethernet') = 1",
+        )?
+        .query_map(params![mac], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(match near.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    })
+}
+
+/// Make the row of a router known only by its MAC, or bring the one it has
+/// up to date: seen whenever what it carries was seen, in each capture, and
+/// seated in `network`. It owns its MAC from here on. Returns whether the
+/// row is new.
+fn keep_silent(
+    conn: &Connection,
+    mac: &str,
+    bytes: [u8; 6],
+    network: Option<&str>,
+) -> Result<bool, CoreError> {
+    let known: Option<i64> = conn
+        .prepare_cached("SELECT MIN(id) FROM hosts WHERE ip_address IS NULL AND mac_address = ?1")?
+        .query_row(params![mac], |row| row.get(0))?;
+    let host = match known {
+        Some(host) => host,
+        None => queries::insert_host(conn, mac, None, oui::lookup_vendor(&bytes), 0.0)?,
+    };
+    conn.prepare_cached(
+        "INSERT INTO host_sources (host_id, source_id, first_seen, last_seen, links)
+         SELECT ?1, seen.source_id, MIN(seen.first_seen), MAX(seen.last_seen), 0
+         FROM evidence e
+         JOIN host_sources seen ON seen.host_id = e.host_id AND seen.source_id = e.source_id
+         WHERE e.kind = 'mac' AND e.value = ?2 AND e.source_protocol = 'ethernet'
+         GROUP BY seen.source_id
+         ON CONFLICT(host_id, source_id) DO UPDATE SET
+            first_seen = MIN(first_seen, excluded.first_seen),
+            last_seen = MAX(last_seen, excluded.last_seen)",
+    )?
+    .execute(params![host, mac])?;
+    conn.prepare_cached(
+        "UPDATE hosts SET network = ?1,
+            first_seen = (SELECT MIN(first_seen) FROM host_sources WHERE host_id = ?2),
+            last_seen = (SELECT MAX(last_seen) FROM host_sources WHERE host_id = ?2)
+         WHERE id = ?2",
+    )?
+    .execute(params![network, host])?;
+    conn.prepare_cached("INSERT OR IGNORE INTO mac_owners (mac, host_id) VALUES (?1, ?2)")?
+        .execute(params![mac, host])?;
+    Ok(known.is_none())
+}
+
+fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let mut out = [0u8; 6];
+    let mut parts = text.split(':');
+    for slot in &mut out {
+        *slot = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
 }
 
 /// An address known by a MAC only from the frames it came in, and the

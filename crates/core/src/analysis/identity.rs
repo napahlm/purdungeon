@@ -189,6 +189,32 @@ pub fn join_interfaces(conn: &Connection) -> Result<usize, CoreError> {
             }
         }
     }
+
+    // A device known only by its MAC until now (heard in LLDP, or seen only
+    // forwarding for others) is the device of the address that MAC has since
+    // been tied to first hand.
+    let lone: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, mac_address FROM hosts WHERE ip_address IS NULL AND mac_address != ''",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (lone, mac) in lone {
+        let Some(devices) = parse_mac(&mac).and_then(|mac| interfaces.get(&mac)) else {
+            continue;
+        };
+        if devices.iter().filter(|(_, _, ip)| ip.is_ipv4()).count() > 1 {
+            continue;
+        }
+        let Some(&(_, owner, _)) = devices.iter().next() else {
+            continue;
+        };
+        let keep = now(owner, &folded);
+        if keep != lone && !folded.contains_key(&lone) {
+            merge_hosts(conn, keep, lone)?;
+            folded.insert(lone, keep);
+        }
+    }
     Ok(folded.len() + join_capturing_machines(conn)?)
 }
 

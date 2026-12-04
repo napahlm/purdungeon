@@ -8,13 +8,13 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use common::{
-    arp_frame, import_bytes, neighbor_advertisement, read_request, router_advertisement,
-    tcp6_packet, tcp_packet, udp6_packet, write_pcap, BASE_TS, HMI_MAC, PLC_MAC, SCADA_MAC,
-    SWITCH_MAC,
+    append_bytes, arp_frame, import_bytes, neighbor_advertisement, read_request,
+    router_advertisement, tcp6_packet, tcp_packet, udp6_packet, write_pcap, BASE_TS, HMI_MAC,
+    PLC_MAC, SCADA_MAC, SWITCH_MAC,
 };
 use purdungeon_core::ingest::Linktype;
 use purdungeon_core::live::OwnedFrame;
-use purdungeon_core::types::Host;
+use purdungeon_core::types::{Host, Mark};
 use purdungeon_core::Session;
 
 const ROUTER_MAC: [u8; 6] = SWITCH_MAC;
@@ -883,10 +883,17 @@ fn a_router_is_known_from_its_own_traffic_on_the_captured_link() {
     .map(|(i, frame)| (BASE_TS + i as f64, frame))
     .collect();
 
-    // Read as a file there is nothing to say the router's address is a
-    // neighbour, so nothing is claimed.
-    let (file, _) = import_bytes("silent-router", &write_pcap(&frames)).unwrap();
-    assert!(devices(&file).values().all(|d| d.gateway_to.is_empty()));
+    // Read as a file nothing says how large the network is, but the
+    // capture shows two MACs in it: it was taken there, so the router's
+    // address is a neighbour here too.
+    let (file, _) = import_bytes("quiet-router", &write_pcap(&frames)).unwrap();
+    let from_file = devices(&file);
+    assert_eq!(from_file.len(), 3);
+    assert_eq!(from_file["10.10.10.1"].gateway_to, ["external"]);
+    assert_eq!(
+        from_file["203.0.113.9"].via,
+        Some(from_file["10.10.10.1"].id)
+    );
 
     let session = captured_live(&["10.10.10.23/24"], &frames);
     let devices = devices(&session);
@@ -960,6 +967,31 @@ fn a_silent_router_is_named_by_the_capturing_machines_own_neighbour_table() {
 #[test]
 fn neighbours_that_share_a_mac_name_no_router() {
     let other: [u8; 4] = [10, 10, 10, 77];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        common::udp_packet(PHONE_MAC, LAPTOP_MAC, PHONE, LAPTOP, 5000, 6000, &[1]),
+        common::udp_packet(PHONE_MAC, LAPTOP_MAC, other, LAPTOP, 5001, 6000, &[2]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let session = captured_live(&["10.10.10.23/24"], &frames);
+    let devices = devices(&session);
+    let addresses: Vec<&str> = devices.keys().map(String::as_str).collect();
+    assert_eq!(addresses, ["10.10.10.23", "10.10.10.40", "10.10.10.77"]);
+    for device in devices.values() {
+        assert_eq!(device.gateway_to.len(), 0, "{:?}", device.ip_address);
+        assert_eq!(device.via, None, "{:?}", device.ip_address);
+    }
+}
+
+/// When the outside arrives with that shared MAC as well, something at it
+/// forwards: the repeater itself. It is a device of its own, known by its
+/// MAC, and the way out; the neighbours behind it stay the devices they
+/// are.
+#[test]
+fn what_forwards_behind_a_shared_mac_is_a_device_of_its_own() {
+    let other: [u8; 4] = [10, 10, 10, 77];
     let web: [u8; 4] = [203, 0, 113, 9];
     let frames: Vec<(f64, Vec<u8>)> = vec![
         common::udp_packet(PHONE_MAC, LAPTOP_MAC, PHONE, LAPTOP, 5000, 6000, &[1]),
@@ -972,12 +1004,241 @@ fn neighbours_that_share_a_mac_name_no_router() {
     .collect();
     let session = captured_live(&["10.10.10.23/24"], &frames);
     let devices = devices(&session);
-    assert!(devices.contains_key("10.10.10.40"));
-    assert!(devices.contains_key("10.10.10.77"));
-    for device in devices.values() {
-        assert_eq!(device.gateway_to.len(), 0, "{:?}", device.ip_address);
-        assert_eq!(device.via, None, "{:?}", device.ip_address);
+    let repeater = &devices["00:0c:29:aa:bb:cc"];
+    assert_eq!(repeater.ip_address, None);
+    assert_eq!(repeater.networks, ["10.10.10.0/24"]);
+    assert_eq!(repeater.gateway_to, ["external"]);
+    assert_eq!(devices["203.0.113.9"].via, Some(repeater.id));
+    for address in ["10.10.10.23", "10.10.10.40", "10.10.10.77"] {
+        assert_eq!(devices[address].gateway_to.len(), 0, "{address}");
+        assert_eq!(devices[address].via, None, "{address}");
     }
+}
+
+/// The MAC of a router that never says a word of its own, and how the app
+/// writes it.
+const SILENT_MAC: [u8; 6] = [0x02, 0x00, 0x5e, 0x10, 0x00, 0x01];
+const SILENT: &str = "02:00:5e:10:00:01";
+
+/// A laptop and a phone say whose MAC is whose, then both talk to the
+/// Internet through a router that only forwards: no ARP from it, no packet
+/// from its own address.
+fn silent_router_capture() -> Vec<(f64, Vec<u8>)> {
+    let web: [u8; 4] = [203, 0, 113, 9];
+    let names: [u8; 4] = [203, 0, 113, 53];
+    vec![
+        arp_frame(false, (LAPTOP, LAPTOP_MAC), (PHONE, [0; 6]), None),
+        arp_frame(true, (PHONE, PHONE_MAC), (LAPTOP, LAPTOP_MAC), None),
+        tcp_packet(LAPTOP_MAC, SILENT_MAC, LAPTOP, web, 50_001, 443, &[1]),
+        tcp_packet(SILENT_MAC, LAPTOP_MAC, web, LAPTOP, 443, 50_001, &[2]),
+        common::udp_packet(PHONE_MAC, SILENT_MAC, PHONE, names, 50_002, 53, &[3]),
+        common::udp_packet(SILENT_MAC, PHONE_MAC, names, PHONE, 53, 50_002, &[4]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect()
+}
+
+/// A router that only forwards is still a device on the captured link:
+/// everything from the outside arrives with its MAC. It is drawn by that
+/// MAC, in the network the capture was taken in, as the one way out, so
+/// the picture has one line to the outside and not one per device.
+#[test]
+fn a_router_that_never_shows_its_address_is_drawn_by_its_mac() {
+    let (session, _) =
+        import_bytes("silent-by-mac", &write_pcap(&silent_router_capture())).unwrap();
+    let devices = devices(&session);
+    let known: Vec<&str> = devices.keys().map(String::as_str).collect();
+    assert_eq!(
+        known,
+        [
+            SILENT,
+            "10.10.10.23",
+            "10.10.10.40",
+            "203.0.113.53",
+            "203.0.113.9"
+        ]
+    );
+    let router = &devices[SILENT];
+    assert_eq!(router.ip_address, None);
+    assert_eq!(router.mac_address, SILENT);
+    assert!(!router.is_external);
+    assert!(router.observed);
+    assert_eq!(router.network.as_deref(), Some("10.10.10.0/24"));
+    assert_eq!(router.networks, ["10.10.10.0/24"]);
+    assert_eq!(router.gateway_to, ["external"]);
+    assert_eq!(router.role, "network-gear");
+    assert_eq!(
+        router.role_evidence.as_deref(),
+        Some("traffic from 2 addresses beyond its network arrives with its MAC")
+    );
+    assert_eq!(router.first_seen, BASE_TS + 2.0);
+    assert_eq!(router.last_seen, BASE_TS + 5.0);
+    for outside in ["203.0.113.53", "203.0.113.9"] {
+        assert_eq!(devices[outside].via, Some(router.id), "{outside}");
+    }
+    for inside in ["10.10.10.23", "10.10.10.40"] {
+        assert_eq!(devices[inside].via, None, "{inside}");
+        assert_eq!(devices[inside].gateway_to.len(), 0, "{inside}");
+    }
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].devices, 3);
+
+    // More of the same capture point makes no second router of it.
+    let more: Vec<(f64, Vec<u8>)> = silent_router_capture()
+        .into_iter()
+        .map(|(at, frame)| (at + 60.0, frame))
+        .collect();
+    append_bytes(&session, "silent-more", &write_pcap(&more)).unwrap();
+    let again = self::devices(&session);
+    assert_eq!(again.len(), 5);
+    assert_eq!(again[SILENT].id, router.id);
+    assert_eq!(again[SILENT].last_seen, BASE_TS + 65.0);
+}
+
+/// A capture that says nothing first hand at all (one device talking to the
+/// Internet, no ARP in it) still places the router: it is a neighbour of the
+/// device that sends through it under a MAC of its own.
+#[test]
+fn a_silent_router_sits_with_the_device_that_sends_through_it() {
+    let web: [u8; 4] = [203, 0, 113, 9];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        tcp_packet(LAPTOP_MAC, SILENT_MAC, LAPTOP, web, 50_001, 443, &[1]),
+        tcp_packet(SILENT_MAC, LAPTOP_MAC, web, LAPTOP, 443, 50_001, &[2]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let (session, _) = import_bytes("silent-lone", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+    assert_eq!(devices.len(), 3);
+    let router = &devices[SILENT];
+    assert_eq!(router.networks, ["10.10.10.0/24"]);
+    assert_eq!(router.gateway_to, ["external"]);
+    assert_eq!(devices["203.0.113.9"].via, Some(router.id));
+    assert_eq!(devices["10.10.10.23"].via, None);
+}
+
+/// Two routers that both stay silent on the link between them: each side's
+/// addresses share one MAC, so neither side is taken for the link, and the
+/// one that leads outside is not placed in a network it is not in.
+#[test]
+fn silent_routers_on_a_link_between_them_are_placed_nowhere() {
+    let other: [u8; 6] = [0x02, 0x00, 0x5e, 0x10, 0x00, 0x02];
+    let web: [u8; 4] = [203, 0, 113, 9];
+    let east = |from: [u8; 4], to: [u8; 4], port: u16| {
+        tcp_packet(other, SILENT_MAC, from, to, port, 502, &[1])
+    };
+    let west = |from: [u8; 4], to: [u8; 4], port: u16| {
+        tcp_packet(SILENT_MAC, other, from, to, 502, port, &[2])
+    };
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        east([10, 1, 1, 10], [10, 2, 2, 20], 50_000),
+        west([10, 2, 2, 20], [10, 1, 1, 10], 50_000),
+        east([10, 1, 1, 11], web, 50_001),
+        west(web, [10, 1, 1, 11], 50_001),
+        west([10, 2, 2, 21], [10, 1, 1, 10], 50_002),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let (session, _) = import_bytes("silent-transit", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+    let router = &devices[SILENT];
+    assert_eq!(router.network, None);
+    assert_eq!(router.gateway_to, ["10.2.2.0/24", "external"]);
+    assert_eq!(devices["203.0.113.9"].via, Some(router.id));
+    // The other side shows two addresses of one network behind one MAC and
+    // nothing else: that is not enough to call it a router.
+    assert!(!devices.contains_key("02:00:5e:10:00:02"));
+}
+
+/// When the router does show its address, it is the same device: the row
+/// it had by its MAC takes the address, with what the user had set on it.
+#[test]
+fn the_silent_router_takes_its_address_when_that_turns_up() {
+    let (session, _) =
+        import_bytes("silent-address", &write_pcap(&silent_router_capture())).unwrap();
+    let by_mac = devices(&session)[SILENT].id;
+    session
+        .set_host_mark(&[by_mac], Some(Mark::Dimmed))
+        .unwrap();
+
+    let asks = arp_frame(false, (ROUTER, SILENT_MAC), (LAPTOP, [0; 6]), None);
+    append_bytes(
+        &session,
+        "silent-shows",
+        &write_pcap(&[(BASE_TS + 100.0, asks)]),
+    )
+    .unwrap();
+    let devices = devices(&session);
+    assert_eq!(devices.len(), 5);
+    assert!(!devices.contains_key(SILENT));
+    let router = &devices["10.10.10.1"];
+    assert_eq!(router.mac_address, SILENT);
+    assert_eq!(router.networks, ["10.10.10.0/24"]);
+    assert_eq!(router.gateway_to, ["external"]);
+    assert_eq!(router.mark, Some(Mark::Dimmed));
+    for outside in ["203.0.113.53", "203.0.113.9"] {
+        assert_eq!(devices[outside].via, Some(router.id), "{outside}");
+    }
+}
+
+/// The router is known from one capture only, so it goes when that capture
+/// is taken out of the project.
+#[test]
+fn taking_its_capture_out_takes_the_silent_router_with_it() {
+    let neighbours: Vec<(f64, Vec<u8>)> = silent_router_capture().into_iter().take(2).collect();
+    let (session, _) = import_bytes("silent-base", &write_pcap(&neighbours)).unwrap();
+    assert_eq!(devices(&session).len(), 2);
+    append_bytes(
+        &session,
+        "silent-routed",
+        &write_pcap(&silent_router_capture()),
+    )
+    .unwrap();
+    assert!(devices(&session).contains_key(SILENT));
+
+    let routed = session.sources().unwrap()[1].id;
+    session.remove_source(routed, &|_| {}).unwrap();
+    let devices = devices(&session);
+    let known: Vec<&str> = devices.keys().map(String::as_str).collect();
+    assert_eq!(known, ["10.10.10.23", "10.10.10.40"]);
+}
+
+/// A device that is only ever seen in its own traffic has a MAC nobody
+/// stated an owner of too. It is its own, not a router's: one address in
+/// the captured network, and a global IPv6 address of its own that nothing
+/// vouched for, make no device beside it.
+#[test]
+fn a_device_seen_only_in_its_own_frames_is_no_router() {
+    let camera: [u8; 4] = [10, 10, 10, 60];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        arp_frame(false, (LAPTOP, LAPTOP_MAC), (camera, [0; 6]), None),
+        common::udp_packet(GADGET_MAC, LAPTOP_MAC, camera, LAPTOP, 554, 50_000, &[1]),
+        tcp6_packet(
+            GADGET_MAC,
+            LAPTOP_MAC,
+            v6("2001:db8:77::60"),
+            v6("2001:db8:77::23"),
+            554,
+            50_001,
+            &[2],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let (session, _) = import_bytes("own-frames", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+    assert!(devices.values().all(|d| d.ip_address.is_some()));
+    assert!(devices.values().all(|d| d.gateway_to.is_empty()));
+    assert!(devices.values().all(|d| d.via.is_none()));
 }
 
 /// Two IPv4 addresses answered for by one MAC are a router speaking for

@@ -153,8 +153,9 @@ fn checkpoints_never_double_count() {
 
 /// A DHCP client is first seen by MAC alone (the Discover), and named by IP
 /// only when the server answers. With a grace window the two land on one
-/// host even when a batch boundary falls between them; without it, the
-/// Discover would have become a MAC-only asset of its own.
+/// host even when a batch boundary falls between them. Without it the
+/// Discover becomes a MAC-only device first, and that device takes the
+/// address when the answer ties the MAC to it: one device either way.
 #[test]
 fn grace_window_keeps_dhcp_client_whole() {
     let discover = vec![(BASE_TS, dhcp_discover_frame(WS_MAC, "ENG-WS-01"))];
@@ -196,11 +197,12 @@ fn grace_window_keeps_dhcp_client_whole() {
         .iter()
         .any(|e| e.kind == "hostname" && e.value == "ENG-WS-01" && e.source_protocol == "dhcp"));
 
-    // The control: attributing at once splits the device, which is the
-    // reason the window exists.
+    // Attributed at once, the device is known by its MAC alone for a
+    // moment. It is still one device in the end, with its name.
     let (_, hosts) = hosts_with(0.0);
-    assert_eq!(hosts.len(), 2, "split into MAC-only and IP: {hosts:?}");
-    assert!(hosts.iter().any(|h| h.ip_address.is_none()));
+    assert_eq!(hosts.len(), 1, "one device: {hosts:?}");
+    assert_eq!(hosts[0].ip_address.as_deref(), Some("192.168.10.77"));
+    assert_eq!(hosts[0].hostname.as_deref(), Some("ENG-WS-01"));
 }
 
 /// The analysis is a whole-dataset pass; it runs when a batch changed

@@ -44,6 +44,13 @@
       "vendor": null,
       "hostname": null,
       "link_protocols": ""
+    },
+    {
+      "ip": null,
+      "mac": "50:6a:03:ae:49:7d",
+      "vendor": null,
+      "hostname": null,
+      "link_protocols": ""
     }
   ],
   "transports": {

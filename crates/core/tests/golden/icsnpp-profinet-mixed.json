@@ -35,7 +35,7 @@
       "ip": "169.254.216.43",
       "mac": "e4:11:5b:5a:d9:73",
       "vendor": null,
-      "hostname": null,
+      "hostname": "LT-US-DSWANSON",
       "link_protocols": ""
     },
     {
@@ -177,13 +177,6 @@
       "vendor": "Siemens",
       "hostname": "siemens-x208-switch",
       "link_protocols": ""
-    },
-    {
-      "ip": null,
-      "mac": "e4:11:5b:5a:d9:73",
-      "vendor": null,
-      "hostname": "LT-US-DSWANSON",
-      "link_protocols": ""
     }
   ],
   "transports": {
@@ -203,7 +196,7 @@
     "dhcp-fingerprint": 2,
     "domain": 1,
     "hostname": 3,
-    "mac": 14,
+    "mac": 15,
     "management-address": 2,
     "os": 1,
     "port": 3,

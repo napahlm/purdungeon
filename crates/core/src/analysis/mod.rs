@@ -22,6 +22,10 @@ pub struct Report {
     /// same interface. Anything holding host ids from before the run (a
     /// live capture's writer) must reread them when this is not zero.
     pub joined: usize,
+    /// Device rows the run made itself, for routers that only their MAC is
+    /// known of. The same holds: whoever keeps a picture of the hosts must
+    /// reread it.
+    pub made: usize,
 }
 
 pub fn run(
@@ -45,12 +49,12 @@ pub fn run(
     on_stage(ImportStage::InferringRoles);
     roles::infer_and_store(conn, &profiles)?;
     networks::assign(conn)?;
-    networks::gateways(conn)?;
+    let made = networks::gateways(conn)?;
     roles::name_forwarders(conn)?;
 
     on_stage(ImportStage::SurfacingFindings);
     findings::generate(conn)?;
     questions::generate(conn)?;
 
-    Ok(Report { joined })
+    Ok(Report { joined, made })
 }

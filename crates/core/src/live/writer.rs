@@ -7,12 +7,12 @@
 //! slow so a long capture stays responsive.
 //!
 //! Pending identity facts are attributed with a grace window
-//! ([`LIVE_GRACE_SECS`]) rather than at the end of the file. The one
-//! limitation that buys: a device first seen only by MAC (an LLDP or CDP
-//! announcement, a DHCP exchange that never completes) becomes a MAC-only
-//! asset after the window, and an IP host that turns up for the same MAC
-//! later is not merged with it. A file import defers attribution to the end
-//! and never hits this.
+//! ([`LIVE_GRACE_SECS`]) rather than at the end of the file. A device first
+//! seen only by MAC (an LLDP or CDP announcement, a DHCP exchange that has
+//! not completed) becomes a MAC-only device after the window; when an
+//! address is later tied to that MAC first hand, the analysis makes one
+//! device of the two (`identity::join_interfaces`). A file import defers
+//! attribution to the end and never has the MAC-only device at all.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -266,7 +266,7 @@ impl LiveWriter {
         // ingester's own picture of the hosts and flows names rows that are
         // gone; everything it had pending was written by the checkpoint
         // just before, so it can simply be read again.
-        if report.joined > 0 {
+        if report.joined > 0 || report.made > 0 {
             self.ingester.reload(&tx)?;
         }
         tx.commit()?;

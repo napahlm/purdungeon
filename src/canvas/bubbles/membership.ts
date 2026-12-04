@@ -21,11 +21,12 @@ function bubbleOf(network: string): string {
 }
 
 /** The bubble a device belongs to; null means it isn't drawn (broadcast
- *  noise). */
+ *  noise). A device does not need an address to have a network: a router
+ *  known only by its MAC sits on the link it was seen forwarding on. */
 export function homeBubble(host: Host): string | null {
   if (effectiveRole(host) === 'broadcast') return null
   if (host.is_external) return EXTERNAL_BUBBLE
-  if (host.ip_address === null || !host.network) return NO_ADDRESS_BUBBLE
+  if (!host.network) return NO_ADDRESS_BUBBLE
   return NETWORK_PREFIX + host.network
 }
 
