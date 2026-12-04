@@ -47,7 +47,7 @@ pub fn load(conn: &Connection) -> Result<Settings, CoreError> {
 /// that is not `address/length` is an error that names it.
 pub fn normalize(mut settings: Settings) -> Result<Settings, CoreError> {
     settings.name = settings.name.trim().to_string();
-    let mut networks: Vec<(Cidr, String)> = Vec::new();
+    let mut networks: Vec<(Cidr, String, Option<String>)> = Vec::new();
     for network in &settings.networks {
         let text = network.cidr.trim();
         if text.is_empty() {
@@ -60,26 +60,53 @@ pub fn normalize(mut settings: Settings) -> Result<Settings, CoreError> {
             )));
         };
         let name = network.name.trim().to_string();
-        // The same range twice is one network; the later name wins.
-        match networks.iter_mut().find(|(known, _)| *known == cidr) {
-            Some(known) => known.1 = name,
-            None => networks.push((cidr, name)),
+        let color = network.color.as_deref().and_then(swatch);
+        // The same range twice is one network; the later name and colour win.
+        match networks.iter_mut().find(|(known, _, _)| *known == cidr) {
+            Some(known) => {
+                known.1 = name;
+                known.2 = color;
+            }
+            None => networks.push((cidr, name, color)),
         }
     }
     networks.sort();
     settings.networks = networks
         .into_iter()
-        .map(|(cidr, name)| DeclaredNetwork {
+        .map(|(cidr, name, color)| DeclaredNetwork {
             cidr: cidr.to_string(),
             name,
+            color,
         })
         .collect();
     Ok(settings)
 }
 
+/// A colour is the name of a swatch the canvas knows, never a colour value:
+/// a short word in lower case. Which names exist is the canvas's business,
+/// so a project coloured by a newer build still opens in an older one, with
+/// the neutral where it does not know the name.
+fn swatch(name: &str) -> Option<String> {
+    let name = name.trim();
+    let fits =
+        (1..=24).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    fits.then(|| name.to_string())
+}
+
 pub fn save(conn: &Connection, settings: &Settings) -> Result<(), CoreError> {
     let json = serde_json::to_string(settings).map_err(|e| CoreError::Internal(e.to_string()))?;
     set(conn, PROJECT, &json)
+}
+
+/// The colour the user gave each declared network that has one.
+pub fn declared_colors(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<Cidr, String>, CoreError> {
+    Ok(load(conn)?
+        .networks
+        .iter()
+        .filter_map(|n| Some((Cidr::parse(&n.cidr)?, n.color.clone()?)))
+        .collect())
 }
 
 /// The networks the user declared, parsed. Settings are normalised before
@@ -101,7 +128,33 @@ mod tests {
         DeclaredNetwork {
             cidr: cidr.into(),
             name: name.into(),
+            color: None,
         }
+    }
+
+    #[test]
+    fn a_colour_is_a_swatch_name_or_nothing() {
+        let colored = |color: &str| DeclaredNetwork {
+            color: Some(color.into()),
+            ..network("10.0.1.0/24", "Control")
+        };
+        let kept = |color: &str| {
+            normalize(Settings {
+                networks: vec![colored(color)],
+                ..Settings::default()
+            })
+            .unwrap()
+            .networks[0]
+                .color
+                .clone()
+        };
+        assert_eq!(kept(" teal "), Some("teal".into()));
+        assert_eq!(kept("deep-blue"), Some("deep-blue".into()));
+        // A colour value, a sentence, nothing: the neutral.
+        assert_eq!(kept("#ff0000"), None);
+        assert_eq!(kept("Teal"), None);
+        assert_eq!(kept(""), None);
+        assert_eq!(kept("a-name-far-too-long-to-be-a-swatch"), None);
     }
 
     #[test]

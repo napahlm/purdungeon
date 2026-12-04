@@ -86,6 +86,9 @@ export interface NetworkInfo {
   also: string[]
   /** The user's or a file's name for it, e.g. "Control network". */
   name: string | null
+  /** The colour the user gave its bubble, as a swatch's name; null for the
+   *  usual neutral. */
+  color: string | null
   /** Whether the user declared it, a file stated it, or it was inferred from
    *  the addresses seen. */
   origin: 'declared' | 'stated' | 'inferred'

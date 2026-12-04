@@ -22,6 +22,7 @@ const NETWORKS: NetworkInfo[] = [
     cidr: '10.0.1.0/24',
     also: ['fd00:1::/64'],
     name: 'Control',
+    color: null,
     origin: 'declared',
     devices: 2,
   },

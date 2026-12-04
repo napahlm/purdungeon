@@ -540,6 +540,7 @@ fn forwarding(conn: &Connection) -> Result<(), CoreError> {
 /// yet.
 pub fn list(conn: &Connection) -> Result<Vec<NetworkInfo>, CoreError> {
     let declared = settings::declared_networks(conn)?;
+    let colors = settings::declared_colors(conn)?;
     let stated = stated(conn)?;
 
     // Each link, with every range it goes by.
@@ -599,6 +600,7 @@ pub fn list(conn: &Connection) -> Result<Vec<NetworkInfo>, CoreError> {
                 name: declared_as
                     .map(|(_, name)| name.clone())
                     .filter(|name| !name.is_empty()),
+                color: ranges.iter().find_map(|range| colors.get(range).cloned()),
                 devices: devices.get(&link).copied().unwrap_or(0),
             }
         })

@@ -345,6 +345,10 @@ pub struct DeclaredNetwork {
     pub cidr: String,
     #[serde(default)]
     pub name: String,
+    /// The colour its bubble is drawn in, as the name of one of the canvas's
+    /// swatches (`blue`, `teal`). None is the usual neutral.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 /// What belongs to a project rather than to its files.
@@ -388,6 +392,8 @@ pub struct NetworkInfo {
     pub also: Vec<String>,
     /// The user's name for it, when they gave one.
     pub name: Option<String>,
+    /// The colour the user gave its bubble, as a swatch's name.
+    pub color: Option<String>,
     /// `declared` by the user, `stated` by a file (an inventory's subnet
     /// column), or `inferred` from the addresses alone.
     pub origin: &'static str,

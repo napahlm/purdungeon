@@ -48,6 +48,10 @@ export interface SourceInfo {
 export interface DeclaredNetwork {
   cidr: string
   name: string
+  /** The colour its bubble is drawn in, as the name of one of the canvas's
+   *  swatches; null for the usual neutral. Absent in projects saved before
+   *  bubbles could be coloured. */
+  color?: string | null
 }
 
 /** What belongs to a project rather than to its files. */

@@ -99,8 +99,8 @@ function conn(id: number, src: number, dst: number, extra: Partial<Connection> =
 }
 
 const NETWORKS: NetworkInfo[] = [
-  { cidr: '10.0.1.0/24', name: 'Control', also: [], origin: 'declared', devices: 4 },
-  { cidr: '10.0.2.0/24', name: null, also: [], origin: 'inferred', devices: 3 },
+  { cidr: '10.0.1.0/24', name: 'Control', also: [], color: null, origin: 'declared', devices: 4 },
+  { cidr: '10.0.2.0/24', name: null, also: [], color: null, origin: 'inferred', devices: 3 },
 ]
 
 /**

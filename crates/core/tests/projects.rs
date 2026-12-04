@@ -204,6 +204,7 @@ fn declared(cidr: &str, name: &str) -> DeclaredNetwork {
     DeclaredNetwork {
         cidr: cidr.into(),
         name: name.into(),
+        color: None,
     }
 }
 
