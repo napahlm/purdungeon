@@ -202,6 +202,7 @@ fn the_captures_are_what_their_builders_write() {
     let kept = [
         ("links/dual-stack.pcap", dual_stack_capture()),
         ("links/busy-network.pcap", busy_network_capture().0),
+        ("links/silent-router.pcap", silent_router_capture()),
     ];
     for (name, frames) in kept {
         let path = fixture(name);
