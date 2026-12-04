@@ -5,6 +5,7 @@
  * copies them into these objects. Nothing outside style.css defines a color.
  */
 import { LEVEL_COLORS, PROTO_COLORS } from '@/canvas/palette'
+import { RIM_ALPHA, SWATCH_NAMES, SWATCH_PAINT, TINT_ALPHA } from './swatches'
 
 /** UI colors used by canvas drawing code. Populated from CSS variables. */
 export const UI = {
@@ -18,7 +19,9 @@ export const UI = {
   selection: '',
   bgPrimary: '',
   bgSecondary: '',
+  bgElevated: '',
   border: '',
+  borderStrong: '',
   bandFill: '',
   bandLine: '',
   badgeBg: '',
@@ -37,6 +40,21 @@ export const MOTION = {
   slow: 360,
   /** CSS easing string; Konva has its own easings, use Konva.Easings there. */
   easeOut: 'cubic-bezier(0.22, 1, 0.36, 1)',
+}
+
+/**
+ * A colour token at part strength. A shape on the canvas has one opacity
+ * for its fill and its stroke together, so a rim held back from the fill
+ * inside it has to be a colour of its own. Tokens are written as #rrggbb,
+ * which a build may shorten to #rgb; anything else has no part strength
+ * here, and null says so.
+ */
+export function withAlpha(color: string, alpha: number): string | null {
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)
+  if (!hex) return null
+  const digits = hex[1].length === 3 ? hex[1].replace(/./g, '$&$&') : hex[1]
+  const value = parseInt(digits, 16)
+  return `rgba(${value >> 16}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`
 }
 
 function parseMs(value: string, fallback: number): number {
@@ -76,10 +94,24 @@ export function initTokens() {
   UI.selection = readColor('--color-text-primary')
   UI.bgPrimary = readColor('--color-bg-primary')
   UI.bgSecondary = readColor('--color-bg-secondary')
+  UI.bgElevated = readColor('--color-bg-elevated')
   UI.border = readColor('--color-border')
+  UI.borderStrong = readColor('--color-border-strong')
   UI.bandFill = readColor('--color-band-fill')
   UI.bandLine = readColor('--color-band-line')
   UI.badgeBg = readColor('--color-badge-bg')
+
+  for (const name of SWATCH_NAMES) {
+    const color = readColor(`--color-swatch-${name}`)
+    // A token the rim and the tint cannot be worked out from still colours
+    // the bubble's title and rim; its inside stays as on any other bubble,
+    // never a disc of solid colour.
+    SWATCH_PAINT[name] = {
+      color,
+      rim: withAlpha(color, RIM_ALPHA) ?? color,
+      tint: withAlpha(color, TINT_ALPHA) ?? UI.bandFill,
+    }
+  }
 
   if (missing.length > 0) {
     console.warn(

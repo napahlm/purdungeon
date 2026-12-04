@@ -4,6 +4,7 @@ import Konva from 'konva'
 import { useCanvas } from '@/composables/useCanvas'
 import { pairKey, useTopologyStore, type OutsideSelection } from '@/stores/topology'
 import { useHighlightsStore } from '@/stores/highlights'
+import { useBubbleEditStore } from '@/stores/bubbleEdit'
 import { useAppStore } from '@/stores/app'
 import { useTimelineStore } from '@/stores/timeline'
 import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, LEGEND_WIDTH } from '@/ui/layout'
@@ -33,6 +34,7 @@ import type {
   OutsideLink,
 } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
+import BubbleEditor from './BubbleEditor.vue'
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const { stage, backLayer, mainLayer, scale, fitToContent, bringIntoView, zoomBy, reducedMotion } =
@@ -40,6 +42,7 @@ const { stage, backLayer, mainLayer, scale, fitToContent, bringIntoView, zoomBy,
 
 const topology = useTopologyStore()
 const highlights = useHighlightsStore()
+const bubbleEdit = useBubbleEditStore()
 const appStore = useAppStore()
 const timelineStore = useTimelineStore()
 
@@ -458,6 +461,10 @@ const bubbleCallbacks = {
   onClick: onEmptyClick,
   onCollapse() {
     topology.setCollapseExternal(true)
+  },
+  // A click on a network's title names and colours it, right there.
+  onEdit(key: string) {
+    bubbleEdit.begin(key, 'title')
   },
 }
 
@@ -953,15 +960,20 @@ function updateStyles() {
 // The bubbles a showing highlight has devices in; null while none is showing.
 let pictured: Set<string> | null = null
 
-/** Set each bubble's label, and step back those a highlight has nothing in. */
+/** Set each bubble's label and colour, and step back those a highlight has
+ *  nothing in. A bubble being edited shows the colour tried on it, and
+ *  gives the place of its label to the editor when that is where it is. */
 function updateBubbles(inPicture: Set<string> | null = pictured) {
   pictured = inPicture
+  const edit = bubbleEdit.open
   for (const bubble of topology.shownBubbles) {
     const group = bubbleGroups.get(bubble.key)
     if (!group) continue
     const count = topology.bubbleCounts.get(bubble.key) ?? 0
     const dimmed = inPicture !== null && !inPicture.has(bubble.key)
-    updateBubbleGroup(group, bubble, count, dimmed, labelScale)
+    const renamed = edit?.place === 'title' && edit.key === bubble.key
+    const color = bubbleEdit.colorOf(bubble)
+    updateBubbleGroup(group, bubble, count, dimmed, labelScale, color, renamed)
   }
 }
 
@@ -980,6 +992,81 @@ function updateOutside() {
   const { emphasis, selected } = outsideStanding
   updateOutsideGroup(outsideGroup, outside, count, selected, emphasis, labelScale)
 }
+
+// ── Naming and colouring a bubble ────────────────────────────────────────
+
+// The editor opens over the title it edits: its field stands where the name
+// is, and the swatches hang below, inside the bubble. It is HTML over the
+// canvas, so it is put there in the window's pixels, and kept there: the
+// view pans and zooms under it, and during a live capture the bubble moves
+// and grows.
+const editorBox = ref<HTMLElement | null>(null)
+const editorAt = ref<{ x: number; y: number } | null>(null)
+// The editor's size before it has been measured, and from its top edge to
+// the middle of its field (its border, its padding, half the field).
+const EDITOR_WIDTH = 226
+const EDITOR_HEIGHT = 66
+const EDITOR_FIELD_CENTRE = 23
+// It keeps this far from the edges of the canvas, where it stays when the
+// title it belongs to is out of view: what was typed is not lost to a pan.
+const EDITOR_MARGIN = 8
+let editorFrame = 0
+
+function placeEditor() {
+  const edit = bubbleEdit.open
+  const s = stage.value
+  const el = containerRef.value
+  if (!edit || edit.place !== 'title' || !s || !el) return
+  const bubble = topology.bubbles.find((b) => b.key === edit.key)
+  if (!bubble) return
+  const zoom = s.scaleX()
+  const titleX = s.x() + bubble.x * zoom
+  const titleY = s.y() + (bubble.y - bubble.r) * zoom
+  const width = editorBox.value?.offsetWidth || EDITOR_WIDTH
+  const height = editorBox.value?.offsetHeight || EDITOR_HEIGHT
+  // Whole pixels, or its text would blur. Clear of the sidebar, which lies
+  // over the canvas on the left, unless that would put it past the canvas's
+  // other edge: there it would be cut off, and over the sidebar it is not.
+  const within = (value: number, min: number, max: number) =>
+    Math.round(Math.max(EDITOR_MARGIN, Math.min(max, Math.max(min, value))))
+  const x = within(
+    titleX - width / 2,
+    insetLeft() + EDITOR_MARGIN,
+    el.clientWidth - width - EDITOR_MARGIN,
+  )
+  const y = within(
+    titleY - EDITOR_FIELD_CENTRE,
+    EDITOR_MARGIN,
+    el.clientHeight - height - EDITOR_MARGIN,
+  )
+  if (editorAt.value?.x !== x || editorAt.value?.y !== y) editorAt.value = { x, y }
+}
+
+/** Keep the editor on its title for as long as it is open. Everything that
+ *  moves the title (a pan, a zoom, a fit, the layout, the window) is seen
+ *  here, a frame at a time, and nothing is written while it stays put. */
+function followEditor() {
+  placeEditor()
+  editorFrame = requestAnimationFrame(followEditor)
+}
+
+watch(
+  () => bubbleEdit.open,
+  (edit) => {
+    if (editorFrame !== 0) cancelAnimationFrame(editorFrame)
+    editorFrame = 0
+    editorAt.value = null
+    if (edit?.place === 'title') followEditor()
+    // The bubble gives up its label and shows the colour being tried, and
+    // is itself again after.
+    updateBubbles()
+  },
+)
+
+watch(
+  () => bubbleEdit.color,
+  () => updateBubbles(),
+)
 
 // ── Framing ──────────────────────────────────────────────────────────────
 
@@ -1085,6 +1172,8 @@ onMounted(() => {
 onUnmounted(() => {
   if (frame !== 0) cancelAnimationFrame(frame)
   frame = 0
+  if (editorFrame !== 0) cancelAnimationFrame(editorFrame)
+  editorFrame = 0
   viewObserver?.disconnect()
   viewObserver = null
 })
@@ -1249,6 +1338,18 @@ watch(stage, (s) => {
           />
         </svg>
       </button>
+    </div>
+
+    <!-- The name and colour of a network's bubble, edited over its title:
+         above the legend and the view controls, which a title may lie
+         under. -->
+    <div
+      v-if="bubbleEdit.open?.place === 'title' && editorAt"
+      ref="editorBox"
+      class="absolute z-20"
+      :style="{ left: `${editorAt.x}px`, top: `${editorAt.y}px` }"
+    >
+      <BubbleEditor />
     </div>
 
     <!-- Everything filtered out -->

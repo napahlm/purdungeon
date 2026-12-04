@@ -2,6 +2,7 @@ import type { Host, NetworkInfo } from '@/types/network'
 import { effectiveRole } from '@/types/network'
 import type { Fold } from '@/types/canvas'
 import { compareAddresses } from '@/utils/search'
+import { swatchOf, type Swatch } from '@/ui/swatches'
 import type { Leg } from './layout'
 
 /**
@@ -67,25 +68,37 @@ export function foldOf(key: string, collapsed: boolean): Fold | null {
 }
 
 /**
- * What a bubble is called: a network by its name and range, or by its range
- * alone while it has no name, with the other ranges on the same link to say
- * more quietly beside it. The outside goes by what it is drawn as.
+ * What a bubble is called and the colour it is drawn in: a network by its
+ * name and range, or by its range alone while it has no name, with the
+ * other ranges on the same link to say more quietly beside it, in the
+ * colour the user gave it. The outside goes by what it is drawn as, and
+ * like the devices without an address it is always the neutral.
  */
 export function bubbleLabel(
   key: string,
   networks: ReadonlyMap<string, NetworkInfo>,
   fold: Fold | null,
-): { title: string; also: string[] } {
+): { title: string; also: string[]; color: Swatch } {
   if (key === EXTERNAL_BUBBLE) {
-    return { title: fold === 'folded' ? 'Outside' : 'External', also: [] }
+    return { title: fold === 'folded' ? 'Outside' : 'External', also: [], color: null }
   }
-  if (key === NO_ADDRESS_BUBBLE) return { title: 'No address', also: [] }
+  if (key === NO_ADDRESS_BUBBLE) return { title: 'No address', also: [], color: null }
   const cidr = key.slice(NETWORK_PREFIX.length)
   const network = networks.get(cidr)
   return {
     title: network?.name ? `${network.name} · ${cidr}` : cidr,
     also: network?.also ?? [],
+    color: swatchOf(network?.color),
   }
+}
+
+/**
+ * The range of the network a bubble stands for: the one its name and colour
+ * are kept under. Null for the outside and for the devices without an
+ * address, which are no network and can be given neither.
+ */
+export function bubbleNetwork(key: string): string | null {
+  return key.startsWith(NETWORK_PREFIX) ? key.slice(NETWORK_PREFIX.length) : null
 }
 
 /**

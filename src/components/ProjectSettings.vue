@@ -5,6 +5,8 @@ import { useTopologyStore } from '@/stores/topology'
 import { useCaptureStore } from '@/stores/capture'
 import { humanizeError, useTauri } from '@/composables/useTauri'
 import type { DeclaredNetwork } from '@/types/project'
+import { swatchOf } from '@/ui/swatches'
+import SwatchPicker from './ui/SwatchPicker.vue'
 
 const appStore = useAppStore()
 const topology = useTopologyStore()
@@ -17,6 +19,9 @@ const name = ref(current?.name ?? '')
 const notes = ref(current?.notes ?? '')
 const networks = ref<DeclaredNetwork[]>((current?.networks ?? []).map((n) => ({ ...n })))
 
+// The row whose swatches are showing, if any: one at a time.
+const picking = ref<number | null>(null)
+
 const saving = ref(false)
 const problem = ref<string | null>(null)
 
@@ -28,10 +33,11 @@ const found = computed(() => {
 })
 
 function addNetwork(cidr = '') {
-  networks.value = [...networks.value, { cidr, name: '' }]
+  networks.value = [...networks.value, { cidr, name: '', color: null }]
 }
 
 function removeNetwork(index: number) {
+  picking.value = null
   networks.value = networks.value.filter((_, i) => i !== index)
 }
 
@@ -61,9 +67,11 @@ async function save() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
-    // The topology clears its selection on Escape; this one is ours.
+    // The topology clears its selection on Escape; this one is ours. It
+    // closes one thing at a time: the swatches of a row before the dialog.
     event.stopPropagation()
-    close()
+    if (picking.value !== null) picking.value = null
+    else close()
   }
 }
 
@@ -127,7 +135,7 @@ const INPUT =
           <div
             v-for="(network, index) in networks"
             :key="index"
-            class="grid grid-cols-[11rem_1fr_auto] items-center gap-2"
+            class="grid grid-cols-[11rem_1fr_auto_auto] items-center gap-2"
           >
             <input
               v-model="network.cidr"
@@ -141,6 +149,15 @@ const INPUT =
               :class="INPUT"
               placeholder="Name, like Control network"
               aria-label="Name"
+            />
+            <!-- A colour this build does not know shows as none, and is kept
+                 as it is unless another is picked. -->
+            <SwatchPicker
+              :model-value="swatchOf(network.color)"
+              :open="picking === index"
+              :label="`Colour of ${network.name.trim() || network.cidr.trim() || 'this network'}`"
+              @update:model-value="network.color = $event"
+              @update:open="picking = $event ? index : null"
             />
             <button
               type="button"
@@ -175,7 +192,8 @@ const INPUT =
             </template>
           </div>
           <p v-if="captureStore.running" class="text-xs leading-relaxed text-warn">
-            Networks can be changed once the live capture has stopped.
+            While the live capture runs only names and colours can be changed; ranges once it has
+            stopped.
           </p>
         </div>
       </div>

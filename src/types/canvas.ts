@@ -1,6 +1,7 @@
 import type { Host, Connection } from './network'
 import type { ProtoFamily } from '@/canvas/palette'
 import type { Leg } from '@/canvas/bubbles/layout'
+import type { Swatch } from '@/ui/swatches'
 
 export interface CanvasNode {
   host: Host
@@ -144,6 +145,11 @@ export interface CanvasBubble {
   /** Other ranges on the same link (a dual-stack network's IPv6 prefix),
    *  said more quietly beside the title. */
   also: string[]
+  /** The range of the network it stands for, which is what can be named and
+   *  coloured; null for the outside and for the devices without an address. */
+  network: string | null
+  /** The colour the user gave it; null for the usual neutral. */
+  color: Swatch
   /** Whether it is drawn as one node standing for everything in it
    *  (`folded`) or as a disc of devices that could be (`open`). Only the
    *  outside can be either; null for a network, which is always a disc. */
@@ -172,6 +178,12 @@ export interface LegendGroup {
   /** Other ranges of a network, for the line's tooltip. */
   also: string[]
   color: string
+  /** For a network, its range: the line offers to name and colour it. Null
+   *  for anything else, which keeps its name and the neutral. */
+  network: string | null
+  /** The colour the user gave a network's bubble, which its dot takes in
+   *  place of `color`; null for the neutral. */
+  swatch: Swatch
   /** Devices in view in a bubble; null for a band, which says so on the
    *  canvas, and for a bubble that is switched off. */
   count: number | null

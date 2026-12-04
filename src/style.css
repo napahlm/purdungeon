@@ -51,6 +51,24 @@
   --color-proto-it: #8f9aa8;
   --color-proto-other: #5a6570;
 
+  /*
+   * Bubble swatches: the colours a network's bubble can be given in the
+   * network view. A swatch says whose network it is to whoever chose it
+   * and nothing more, so none of them is a colour that already means
+   * something: no blue (the accent: selection and highlights), no amber,
+   * orange or red (findings), and each well clear of the protocol colours
+   * of the links drawn inside the bubble. Their names are what a project
+   * stores (ui/swatches.ts lists them); written as #rrggbb, which is what
+   * the canvas derives a bubble's rim and tint from.
+   */
+  --color-swatch-olive: #a4a35f;
+  --color-swatch-lime: #bfdb77;
+  --color-swatch-green: #77c566;
+  --color-swatch-cyan: #6cd7e4;
+  --color-swatch-violet: #a886e5;
+  --color-swatch-purple: #e08bd7;
+  --color-swatch-pink: #fa9fb4;
+
   /* Canvas chrome */
   --color-band-fill: rgba(255, 255, 255, 0.022);
   --color-band-line: rgba(255, 255, 255, 0.05);

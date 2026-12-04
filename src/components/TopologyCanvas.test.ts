@@ -6,6 +6,8 @@ import Konva from 'konva'
 import type { Connection, Host, NetworkInfo } from '@/types/network'
 import type { Highlight, HighlightDraft } from '@/types/project'
 import { UI } from '@/ui/tokens'
+import { SWATCH_NAMES, SWATCH_PAINT } from '@/ui/swatches'
+import { FINDINGS_PANEL_WIDTH } from '@/ui/layout'
 
 // The canvas talks to the backend only to save positions and highlights.
 const backend = vi.hoisted(() => ({ calls: [] as string[] }))
@@ -35,6 +37,9 @@ import TopologyCanvas from './TopologyCanvas.vue'
 import { findingKey, useTopologyStore, outsideKey, pairKey } from '@/stores/topology'
 import { useHighlightsStore } from '@/stores/highlights'
 import { useTimelineStore } from '@/stores/timeline'
+import { useAppStore } from '@/stores/app'
+import { useBubbleEditStore } from '@/stores/bubbleEdit'
+import { PROJECT } from './sidebar/fixtures'
 import { OUTSIDE_RADIUS } from '@/canvas/CanvasOutside'
 import { BOWS, bowedCurve, computeBows } from '@/canvas/bows'
 
@@ -104,6 +109,9 @@ beforeAll(() => {
   }
   // The tokens come from the stylesheet in the app; here, names will do.
   for (const key of Object.keys(UI) as (keyof typeof UI)[]) UI[key] = `token-${key}`
+  for (const name of SWATCH_NAMES) {
+    SWATCH_PAINT[name] = { color: name, rim: `${name}-rim`, tint: `${name}-tint` }
+  }
 })
 
 function host(id: number, ip: string | null, extra: Partial<Host> = {}): Host {
@@ -1294,5 +1302,418 @@ describe('selecting several', () => {
     store.clearSelection()
     click(group('outside'), { shiftKey: true })
     expect(store.selectedOutside).toBe('all')
+  })
+})
+
+describe('naming and colouring a bubble on the canvas', () => {
+  const CONTROL = 'net:10.0.1.0/24'
+  const OFFICE = 'net:10.0.2.0/24'
+
+  /** The parts of a bubble that say what colour it is. */
+  function parts(key: string) {
+    const bubble = group(`bubble-${key}`)
+    return {
+      bubble,
+      disc: bubble.findOne('.bubble-disc') as Konva.Circle,
+      label: bubble.findOne('.bubble-label') as Konva.Group,
+      plate: bubble.findOne('.bubble-plate') as Konva.Rect,
+      title: bubble.findOne('.bubble-title') as Konva.Text,
+      also: bubble.findOne('.bubble-also') as Konva.Text,
+      count: bubble.findOne('.bubble-count') as Konva.Text,
+    }
+  }
+
+  /** How a bubble is painted: its inside, its rim and its title. */
+  const paint = (key: string) => {
+    const { disc, title } = parts(key)
+    return { inside: disc.fill(), rim: disc.stroke(), title: title.fill() }
+  }
+
+  const NEUTRAL = () => ({ inside: UI.bandFill, rim: UI.border, title: UI.textSecondary })
+  const IN = (name: (typeof SWATCH_NAMES)[number]) => ({
+    inside: `${name}-tint`,
+    rim: `${name}-rim`,
+    title: name,
+  })
+
+  /** Mount the canvas on the site, with these colours on its two networks. */
+  async function showColoured(control: string | null, office: string | null = null) {
+    const store = useTopologyStore()
+    store.viewMode = 'network'
+    store.collapseExternal = false
+    useAppStore().project = copy(PROJECT)
+    const session = site()
+    store.buildGraph(session.hosts, session.connections, [
+      { ...NETWORKS[0], color: control },
+      { ...NETWORKS[1], color: office },
+    ])
+    wrapper = mount(TopologyCanvas)
+    await frames(600)
+    return store
+  }
+
+  /** A press and release in one place, as the stage tells it: on what was
+   *  pressed, and on up through what holds it unless it is kept. */
+  function press(target: Konva.Node, keys: Keys = {}) {
+    const evt = { metaKey: false, ctrlKey: false, shiftKey: false, ...keys }
+    target.fire('mousedown', { evt }, true)
+    target.fire('click', { evt }, true)
+  }
+
+  const editor = () => wrapper!.find('[role="dialog"]')
+
+  /** Where the editor is put, in the window's pixels. */
+  function editorAt(): { left: number; top: number } {
+    const box = (editor().element.parentElement as HTMLElement).style
+    return { left: parseFloat(box.left), top: parseFloat(box.top) }
+  }
+
+  /** Where it belongs: its field over the title of the bubble, inside the
+   *  canvas and clear of the sidebar. */
+  function overTitle(key: string): { left: number; top: number } {
+    const bubble = useTopologyStore().bubbles.find((b) => b.key === key)!
+    const s = stage()
+    const within = (value: number, min: number, max: number) =>
+      Math.round(Math.max(min, Math.min(max, value)))
+    return {
+      left: within(s.x() + bubble.x * s.scaleX() - 113, FINDINGS_PANEL_WIDTH + 8, WIDTH - 226 - 8),
+      top: within(s.y() + (bubble.y - bubble.r) * s.scaleX() - 23, 8, HEIGHT - 66 - 8),
+    }
+  }
+
+  it('draws a coloured bubble with its rim and title in the colour and a tint of it inside', async () => {
+    await showColoured('green')
+    expect(paint(CONTROL)).toEqual(IN('green'))
+    // What else its title says stays as quiet as on any bubble.
+    expect(parts(CONTROL).count.fill()).toBe(UI.textMuted)
+    expect(parts(CONTROL).also.fill()).toBe(UI.textMuted)
+    expect(parts(CONTROL).plate.fill()).toBe(UI.bgPrimary)
+    // One with no colour, and the ones that cannot have one, are as before.
+    expect(paint(OFFICE)).toEqual(NEUTRAL())
+    expect(paint('external')).toEqual(NEUTRAL())
+    // The devices inside are drawn as in any other bubble.
+    const inside = (id: number) =>
+      (group(`node-${id}`).findOne('.node-shape') as Konva.Shape).fill()
+    expect(inside(2)).toBe(inside(6))
+  })
+
+  it('cuts a long name short and keeps the label in one piece, ranges and count and all', async () => {
+    const store = useTopologyStore()
+    store.collapseExternal = false
+    const session = site()
+    const long = 'Packaging line 3, the west hall, behind the old boiler room'
+    store.buildGraph(session.hosts, session.connections, [
+      { ...NETWORKS[0], name: long, color: 'lime', also: ['fd00:1::/64'] },
+      { ...NETWORKS[1], name: 'Office', also: ['fd00:2::/64', 'fd00:3::/64'] },
+    ])
+    wrapper = mount(TopologyCanvas)
+    await frames(600)
+
+    for (const key of [CONTROL, OFFICE]) {
+      const { plate, title, also, count } = parts(key)
+      const shown = [title, also, count].filter((part) => part.visible())
+      // One after the other with the same gap, none over the next.
+      shown.reduce((previous, part) => {
+        expect(part.x()).toBeCloseTo(previous.x() + previous.width() + 7, 6)
+        return part
+      })
+      // The plate, which is what lights up and is clicked, holds them all
+      // with the same room at both ends, and they sit in the middle of it.
+      expect(title.x() - plate.x()).toBeCloseTo(8, 6)
+      expect(plate.x() + plate.width() - (count.x() + count.width())).toBeCloseTo(8, 6)
+      expect(plate.x() + plate.width() / 2).toBeCloseTo(0, 6)
+      expect(plate.y() + plate.height() / 2).toBeCloseTo(0, 6)
+      expect(plate.height()).toBe(title.height() + 8)
+    }
+
+    // The long name is cut, not the bubble outgrown by more than it must be.
+    const cut = parts(CONTROL).title
+    expect(cut.text()).toBe(`${long} · 10.0.1.0/24`)
+    expect(cut.width()).toBeLessThan(cut.measureSize(cut.text()).width)
+    expect(cut.width()).toBeGreaterThanOrEqual(110)
+    expect(cut.fill()).toBe('lime')
+    // No room is left for its other range, which the legend has.
+    expect(parts(CONTROL).also.visible()).toBe(false)
+  })
+
+  it('draws a colour this build does not know as the neutral', async () => {
+    await showColoured('deep-blue', '#ff0000')
+    expect(paint(CONTROL)).toEqual(NEUTRAL())
+    expect(paint(OFFICE)).toEqual(NEUTRAL())
+  })
+
+  it('brings the rim forward under the pointer, in the colour the bubble has', async () => {
+    await showColoured('violet')
+    const coloured = parts(CONTROL)
+    coloured.bubble.fire('mouseenter')
+    expect(coloured.disc.stroke()).toBe('violet')
+    expect(coloured.disc.fill()).toBe('violet-tint')
+    coloured.bubble.fire('mouseleave')
+    expect(coloured.disc.stroke()).toBe('violet-rim')
+
+    const plain = parts(OFFICE)
+    plain.bubble.fire('mouseenter')
+    expect(plain.disc.stroke()).toBe(UI.textMuted)
+    plain.bubble.fire('mouseleave')
+    expect(plain.disc.stroke()).toBe(UI.border)
+  })
+
+  it('steps a coloured bubble back with a highlight it has nothing in, colour and all', async () => {
+    await showColoured('green', 'pink')
+    const highlights = useHighlightsStore()
+    highlights.list = [{ id: 3, name: 'HMI', note: '', host_ids: [5], links: [] }]
+    highlights.show(3)
+    await frames()
+    expect(group(`bubble-${CONTROL}`).opacity()).toBeLessThan(1)
+    expect(group(`bubble-${OFFICE}`).opacity()).toBe(1)
+    expect(paint(CONTROL)).toEqual(IN('green'))
+    expect(paint(OFFICE)).toEqual(IN('pink'))
+    // What is in the highlight is lit as on any bubble.
+    expect((group('node-5').findOne('.node-ring') as Konva.Circle).stroke()).toBe(UI.accent)
+
+    highlights.show(null)
+    await frames()
+    expect(group(`bubble-${CONTROL}`).opacity()).toBe(1)
+    expect(paint(CONTROL)).toEqual(IN('green'))
+  })
+
+  it('takes a new name and colour from a live merge in place', async () => {
+    const store = await showColoured(null)
+    const s = stage()
+    const view = { x: s.x(), y: s.y(), scale: s.scaleX() }
+    const kept = { bubble: group(`bubble-${CONTROL}`), node: group('node-1') }
+    const at = store.bubbles.map((b) => [b.key, b.x, b.y, b.r])
+    const nodesAt = store.nodes.map((n) => [n.host.id, n.x, n.y])
+    const version = store.layoutVersion
+    const control = store.bubbles.find((b) => b.key === CONTROL)!
+    const woken = store.layoutWake
+    backend.calls = []
+
+    const { hosts, connections } = site()
+    store.mergeGraph(copy(hosts), copy(connections), [
+      { ...NETWORKS[0], name: 'Plant floor', color: 'cyan' },
+      NETWORKS[1],
+    ])
+    await frames(1000)
+
+    // The same bubble, drawn by the same group, says and shows what is new.
+    expect(store.bubbles.find((b) => b.key === CONTROL)).toBe(control)
+    expect(group(`bubble-${CONTROL}`)).toBe(kept.bubble)
+    expect(group('node-1')).toBe(kept.node)
+    expect(parts(CONTROL).title.text()).toBe('Plant floor · 10.0.1.0/24')
+    expect(paint(CONTROL)).toEqual(IN('cyan'))
+    expect(paint(OFFICE)).toEqual(NEUTRAL())
+    // Nothing was laid out again, moved or framed.
+    expect(store.layoutVersion).toBe(version)
+    expect(store.bubbles.map((b) => [b.key, b.x, b.y, b.r])).toEqual(at)
+    expect(store.nodes.map((n) => [n.host.id, n.x, n.y])).toEqual(nodesAt)
+    expect(kept.bubble.position()).toEqual({ x: control.x, y: control.y })
+    expect({ x: s.x(), y: s.y(), scale: s.scaleX() }).toEqual(view)
+    expect(store.layoutWake).toBe(woken)
+    await frames(5000)
+    expect(backend.calls).toEqual([])
+
+    // And back to no name and no colour the same way.
+    store.mergeGraph(copy(hosts), copy(connections), [
+      { ...NETWORKS[0], name: null, color: null },
+      NETWORKS[1],
+    ])
+    await frames()
+    expect(group(`bubble-${CONTROL}`)).toBe(kept.bubble)
+    expect(parts(CONTROL).title.text()).toBe('10.0.1.0/24')
+    expect(paint(CONTROL)).toEqual(NEUTRAL())
+  })
+
+  it('opens the editor over a title that is clicked, and keeps the selection', async () => {
+    const store = await showColoured('green')
+    const edit = useBubbleEditStore()
+    store.selectNode(1)
+    expect(editor().exists()).toBe(false)
+
+    press(parts(CONTROL).plate)
+    await frames()
+    expect(edit.open).toMatchObject({ key: CONTROL, cidr: '10.0.1.0/24', place: 'title' })
+    expect(editor().exists()).toBe(true)
+    expect((wrapper!.get('input').element as HTMLInputElement).value).toBe('Control')
+    expect(editorAt()).toEqual(overTitle(CONTROL))
+    // That click was the title's, not one on the bubble or on empty canvas.
+    expect(store.selectedNodeId).toBe(1)
+    // The editor stands where the label was: no end of a long one shows
+    // beside it. The other bubbles keep theirs.
+    expect(parts(CONTROL).label.visible()).toBe(false)
+    expect(parts(OFFICE).label.visible()).toBe(true)
+
+    // A bubble with no name is named the same way.
+    edit.cancel()
+    await frames()
+    expect(editor().exists()).toBe(false)
+    expect(parts(CONTROL).label.visible()).toBe(true)
+    press(parts(OFFICE).plate)
+    await frames()
+    expect(edit.open?.key).toBe(OFFICE)
+    expect(wrapper!.get('input').attributes('placeholder')).toBe('10.0.2.0/24')
+    expect(editorAt()).toEqual(overTitle(OFFICE))
+  })
+
+  it('carries the bubble when its title is dragged, and opens nothing', async () => {
+    const store = await showColoured(null)
+    const edit = useBubbleEditStore()
+    const bubble = store.bubbles.find((b) => b.key === CONTROL)!
+    const from = { x: bubble.x, y: bubble.y }
+    const { bubble: dragged, plate } = parts(CONTROL)
+
+    // Pressed on the title, moved, let go: the stage tells no click.
+    const evt = { metaKey: false, ctrlKey: false, shiftKey: false }
+    plate.fire('mousedown', { evt }, true)
+    dragged.fire('dragstart')
+    dragged.position({ x: from.x + 60, y: from.y + 40 })
+    dragged.fire('dragmove')
+    dragged.fire('dragend')
+    plate.fire('mouseup', { evt }, true)
+    await frames()
+    expect({ x: bubble.x, y: bubble.y }).toEqual({ x: from.x + 60, y: from.y + 40 })
+    expect(edit.open).toBeNull()
+    expect(editor().exists()).toBe(false)
+  })
+
+  it('leaves a click with a key held, and the bubbles that are no network, alone', async () => {
+    const store = await showColoured(null)
+    const edit = useBubbleEditStore()
+    store.selectNode(1)
+    // Adding to a selection and missing the device.
+    press(parts(CONTROL).plate, { shiftKey: true })
+    await frames()
+    expect(edit.open).toBeNull()
+    expect(store.selectedNodeId).toBe(1)
+
+    // The title of the outside is part of its bubble: a click on empty canvas.
+    press(parts('external').plate)
+    await frames()
+    expect(edit.open).toBeNull()
+    expect(store.selectedNodeId).toBeNull()
+  })
+
+  it("invites a click on a network's title, and on no other", async () => {
+    await showColoured(null, 'pink')
+    const cursor = () => stage().container().style.cursor
+    const plain = parts(CONTROL)
+    plain.bubble.fire('mouseenter')
+    expect(cursor()).toBe('grab')
+    plain.plate.fire('mouseenter')
+    expect(cursor()).toBe('pointer')
+    expect(plain.plate.fill()).toBe(UI.bgElevated)
+    expect(plain.plate.stroke()).toBe(UI.borderStrong)
+    expect(plain.plate.strokeEnabled()).toBe(true)
+    expect(plain.title.fill()).toBe(UI.textPrimary)
+    // Carried by its title, it is carried; let go there, it invites again.
+    plain.bubble.fire('dragstart')
+    expect(cursor()).toBe('grabbing')
+    plain.bubble.fire('dragend')
+    expect(cursor()).toBe('pointer')
+    plain.plate.fire('mouseleave')
+    expect(cursor()).toBe('grab')
+    expect(plain.plate.fill()).toBe(UI.bgPrimary)
+    expect(plain.plate.strokeEnabled()).toBe(false)
+    expect(plain.title.fill()).toBe(UI.textSecondary)
+    plain.bubble.fire('mouseleave')
+    expect(cursor()).toBe('default')
+
+    // A coloured title keeps its colour under the pointer.
+    const coloured = parts(OFFICE)
+    coloured.plate.fire('mouseenter')
+    expect(coloured.plate.fill()).toBe(UI.bgElevated)
+    expect(coloured.title.fill()).toBe('pink')
+    coloured.plate.fire('mouseleave')
+
+    // The outside's title is no button.
+    const outside = parts('external')
+    outside.bubble.fire('mouseenter')
+    outside.plate.fire('mouseenter')
+    expect(cursor()).toBe('grab')
+    expect(outside.plate.fill()).toBe(UI.bgPrimary)
+    expect(outside.plate.strokeEnabled()).toBe(false)
+  })
+
+  it('shows the colour being tried while the editor is open, wherever it was opened', async () => {
+    await showColoured('green')
+    const edit = useBubbleEditStore()
+    edit.begin(CONTROL, 'legend')
+    await frames()
+    // The legend shows that editor, not the canvas, which keeps the label.
+    expect(editor().exists()).toBe(false)
+    expect(parts(CONTROL).label.visible()).toBe(true)
+    edit.color = 'pink'
+    await frames()
+    expect(paint(CONTROL)).toEqual(IN('pink'))
+    edit.color = null
+    await frames()
+    expect(paint(CONTROL)).toEqual(NEUTRAL())
+    expect(paint(OFFICE)).toEqual(NEUTRAL())
+    edit.cancel()
+    await frames()
+    expect(paint(CONTROL)).toEqual(IN('green'))
+  })
+
+  it('keeps the editor on its title while the view pans and zooms and the bubble moves', async () => {
+    const store = await showColoured(null)
+    const edit = useBubbleEditStore()
+    const s = stage()
+    press(parts(OFFICE).plate)
+    await frames()
+    const first = editorAt()
+    expect(first).toEqual(overTitle(OFFICE))
+
+    // Two fingers on the trackpad.
+    s.position({ x: s.x() + 37, y: s.y() + 21 })
+    await frames()
+    expect(editorAt()).toEqual(overTitle(OFFICE))
+    expect(editorAt()).toEqual({ left: first.left + 37, top: first.top + 21 })
+
+    // A zoom.
+    s.scale({ x: s.scaleX() * 1.3, y: s.scaleY() * 1.3 })
+    await frames()
+    expect(editorAt()).toEqual(overTitle(OFFICE))
+
+    // A live capture finds more devices: the bubble grows and gives way.
+    const before = store.bubbles.find((b) => b.key === OFFICE)!.r
+    const { hosts, connections } = site()
+    for (let id = 30; id < 42; id++) hosts.push(host(id, `10.0.2.${id}`))
+    store.mergeGraph(copy(hosts), copy(connections), copy(NETWORKS))
+    await frames(5000)
+    expect(store.bubbles.find((b) => b.key === OFFICE)!.r).toBeGreaterThan(before)
+    expect(edit.open?.key).toBe(OFFICE)
+    expect(editorAt()).toEqual(overTitle(OFFICE))
+
+    // Panned out of view, it waits at the edge of the canvas with what was
+    // typed, clear of the sidebar.
+    s.position({ x: s.x() - 5000, y: s.y() - 5000 })
+    await frames()
+    expect(editorAt()).toEqual({ left: FINDINGS_PANEL_WIDTH + 8, top: 8 })
+    s.position({ x: s.x() + 10000, y: s.y() + 10000 })
+    await frames()
+    expect(editorAt()).toEqual({ left: WIDTH - 226 - 8, top: HEIGHT - 66 - 8 })
+
+    // Closed, nothing follows anything any more.
+    edit.cancel()
+    await frames()
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame')
+    try {
+      await frames(1000)
+      expect(raf).not.toHaveBeenCalled()
+    } finally {
+      raf.mockRestore()
+    }
+  })
+
+  it('closes the editor of a bubble when the view leaves the networks', async () => {
+    const store = await showColoured(null)
+    const edit = useBubbleEditStore()
+    press(parts(CONTROL).plate)
+    await frames()
+    expect(editor().exists()).toBe(true)
+    await store.setViewMode('purdue')
+    await frames()
+    expect(edit.open).toBeNull()
+    expect(editor().exists()).toBe(false)
   })
 })

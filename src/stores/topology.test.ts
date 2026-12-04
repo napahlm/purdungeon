@@ -957,6 +957,81 @@ describe('the outside as one node', () => {
   })
 })
 
+describe('the name and the colour of a bubble', () => {
+  it('gives a network the colour its settings name, and nothing else any', () => {
+    const store = useTopologyStore()
+    const { hosts, connections } = site()
+    store.collapseExternal = false
+    store.buildGraph(hosts, connections, [
+      { ...NETWORKS[0], color: 'green' },
+      // A colour of a newer build, which this one draws as the neutral.
+      { ...NETWORKS[1], color: 'deep-blue' },
+    ])
+    expect(store.bubbles.map((b) => [b.key, b.network, b.color])).toEqual([
+      ['external', null, null],
+      ['net:10.0.1.0/24', '10.0.1.0/24', 'green'],
+      ['net:10.0.2.0/24', '10.0.2.0/24', null],
+      ['no-address', null, null],
+    ])
+    // The legend says the same, and which of its lines are networks.
+    expect(store.legend.map((g) => [g.label, g.network, g.swatch])).toEqual([
+      ['External', null, null],
+      ['Control · 10.0.1.0/24', '10.0.1.0/24', 'green'],
+      ['10.0.2.0/24', '10.0.2.0/24', null],
+      ['No address', null, null],
+    ])
+
+    // The Purdue view has no bubbles to colour, and no line that is a network.
+    store.viewMode = 'purdue'
+    store.buildGraph(hosts, connections, [{ ...NETWORKS[0], color: 'green' }, NETWORKS[1]])
+    expect(store.legend.every((g) => g.network === null && g.swatch === null)).toBe(true)
+  })
+
+  it('takes a new name or colour from a newer snapshot in place', () => {
+    const store = open()
+    const { hosts, connections } = site()
+    store.settleLayout()
+    const control = bubbleOf(store, 'net:10.0.1.0/24')
+    const before = {
+      nodes: store.nodes,
+      edges: store.edges,
+      at: store.bubbles.map((b) => [b.key, b.x, b.y, b.r]),
+      nodesAt: store.nodes.map((n) => [n.host.id, n.x, n.y]),
+      wake: store.layoutWake,
+      version: store.layoutVersion,
+    }
+
+    // Named and coloured from the canvas, or from the project's settings.
+    store.mergeGraph(copy(hosts), copy(connections), [
+      { ...NETWORKS[0], name: 'Plant floor', color: 'cyan' },
+      NETWORKS[1],
+    ])
+    expect(bubbleOf(store, 'net:10.0.1.0/24')).toBe(control)
+    expect(control).toMatchObject({ title: 'Plant floor · 10.0.1.0/24', color: 'cyan' })
+    expect(store.legend[1]).toMatchObject({ label: 'Plant floor · 10.0.1.0/24', swatch: 'cyan' })
+    // The colour alone, then neither.
+    store.mergeGraph(copy(hosts), copy(connections), [
+      { ...NETWORKS[0], name: 'Plant floor', color: 'pink' },
+      NETWORKS[1],
+    ])
+    expect(control).toMatchObject({ title: 'Plant floor · 10.0.1.0/24', color: 'pink' })
+    store.mergeGraph(copy(hosts), copy(connections), [
+      { ...NETWORKS[0], name: null, color: null },
+      NETWORKS[1],
+    ])
+    expect(control).toMatchObject({ title: '10.0.1.0/24', color: null })
+
+    // Nothing was rebuilt, laid out again, moved or set going.
+    expect(store.nodes).toBe(before.nodes)
+    expect(store.edges).toBe(before.edges)
+    expect(store.bubbles.map((b) => [b.key, b.x, b.y, b.r])).toEqual(before.at)
+    expect(store.nodes.map((n) => [n.host.id, n.x, n.y])).toEqual(before.nodesAt)
+    expect(store.layoutWake).toBe(before.wake)
+    expect(store.layoutVersion).toBe(before.version)
+    expect(store.advanceLayout().moving).toBe(false)
+  })
+})
+
 describe('selecting', () => {
   it('selects one thing at a time with a plain click, as it always did', () => {
     const store = open()

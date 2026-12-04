@@ -39,6 +39,7 @@ import { BubbleLayout, type LayoutInput } from '@/canvas/bubbles/layout'
 import {
   EXTERNAL_BUBBLE,
   bubbleLabel,
+  bubbleNetwork,
   carrierOf,
   compareBubbles,
   foldOf,
@@ -737,6 +738,8 @@ export const useTopologyStore = defineStore('topology', () => {
           label: b.title,
           also: b.also,
           color: UI.textSecondary,
+          network: b.network,
+          swatch: b.color,
           count: hiddenBands.value.has(b.key) ? null : (bubbleCounts.value.get(b.key) ?? 0),
           fold: b.fold,
         }))
@@ -745,6 +748,8 @@ export const useTopologyStore = defineStore('topology', () => {
           label: b.label,
           also: [],
           color: b.color,
+          network: null,
+          swatch: null,
           count: null,
           fold: null,
         })),
@@ -823,14 +828,23 @@ export const useTopologyStore = defineStore('topology', () => {
     let changed = input.bubbles.length !== bubbles.value.length
     const next = input.bubbles.map((key, index) => {
       const fold = hasInside.value ? foldOf(key, collapseExternal.value) : null
-      const { title, also } = bubbleLabel(key, byCidr, fold)
+      const { title, also, color } = bubbleLabel(key, byCidr, fold)
       let bubble = known.get(key)
       if (!bubble) {
-        bubble = { key, title, also, fold, x: 0, y: 0, r: 0 }
+        const network = bubbleNetwork(key)
+        bubble = { key, title, also, network, color, fold, x: 0, y: 0, r: 0 }
         changed = true
-      } else if (bubble.title !== title || bubble.fold !== fold || !sameItems(bubble.also, also)) {
+      } else if (
+        bubble.title !== title ||
+        bubble.color !== color ||
+        bubble.fold !== fold ||
+        !sameItems(bubble.also, also)
+      ) {
+        // A new name or colour is taken by the bubble that is there: it
+        // stays where it is, and the canvas keeps what it drew for it.
         bubble.title = title
         bubble.also = also
+        bubble.color = color
         bubble.fold = fold
         changed = true
       }
