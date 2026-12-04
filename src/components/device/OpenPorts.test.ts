@@ -129,6 +129,8 @@ describe('what scans worked out about a device as a whole', () => {
         evidence: [
           evidence('device-type', 'general purpose', 0.74, ['station.xml']),
           evidence('device-type', 'firewall', 0.6, ['station.nmap']),
+          // The same type as another scanner spells it: said once.
+          evidence('device-type', 'general-purpose', 0.5, ['station.nessus']),
           evidence('distance', '1 hop', 0.9, ['station.xml']),
           evidence('os', 'FreeBSD 13.0-RELEASE', 0.74, ['station.xml']),
           evidence('os-guess', 'FreeBSD 13.0-RELEASE', 0.93, ['station.xml']),

@@ -134,7 +134,7 @@ const recast = computed(() => {
       @click="toggle"
     >
       <span
-        class="mt-px w-14 shrink-0 rounded px-1 py-px text-center text-[10px] leading-4 font-medium tracking-wide uppercase"
+        class="mt-px w-[62px] shrink-0 rounded px-1 py-px text-center text-[10px] leading-4 font-medium tracking-wide uppercase"
         :class="mark.chip"
       >
         {{ mark.text }}
@@ -143,7 +143,8 @@ const recast = computed(() => {
         <span class="block text-xs leading-snug text-text-primary">{{ finding.name }}</span>
         <span class="mt-0.5 block text-[11px] leading-relaxed text-text-muted">
           <span class="font-mono">{{ findingPlace(finding) }}</span>
-          <template v-if="finding.service && finding.port"> {{ finding.service }}</template>
+          <!-- The space is said, not typed: a template drops one it starts with. -->
+          <template v-if="finding.service && finding.port">{{ ` ${finding.service}` }}</template>
           <template v-if="finding.cvss !== null"> · CVSS {{ finding.cvss.toFixed(1) }}</template>
           <template v-if="finding.exploit">
             · <span class="text-alert">exploit available</span></template

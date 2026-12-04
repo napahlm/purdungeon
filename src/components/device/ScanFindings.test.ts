@@ -74,7 +74,8 @@ describe('what a vulnerability scan found, in a device’s panel', () => {
     expect(rows().length).toBe(3)
     expect(names()[0]).toContain('Critical')
     expect(names()[0]).toContain('Firmware RCE')
-    expect(names()[0]).toContain('102/tcp')
+    // The port, then the scanner's name for the service, as two words.
+    expect(names()[0]).toContain('102/tcp www')
     expect(names()[0]).toContain('CVSS 9.8')
     expect(names()[0]).toContain('exploit available')
     expect(names()[1]).toContain('Default Credentials')

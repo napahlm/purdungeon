@@ -76,9 +76,18 @@ export function scanFacts(detail: HostDetail): ScanFacts {
     })
   }
 
+  // Two scanners spell one type two ways ("general purpose" and
+  // "general-purpose"): said once, the way the first one said it.
   const types: string[] = []
+  const spelt = new Set<string>()
   for (const evidence of ofKind(detail, 'device-type')) {
-    if (!types.includes(evidence.value)) types.push(evidence.value)
+    const plain = evidence.value
+      .toLowerCase()
+      .replace(/[\s_-]+/g, ' ')
+      .trim()
+    if (spelt.has(plain)) continue
+    spelt.add(plain)
+    types.push(evidence.value)
   }
 
   const credentialed = ofKind(detail, 'credentialed-scan')
