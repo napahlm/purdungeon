@@ -626,6 +626,121 @@ fn a_live_capture_knows_its_own_machine() {
     );
 }
 
+/// Feed frames to a live run that knows `own` as its interface's addresses.
+fn captured_live(own: &[&str], frames: &[(f64, Vec<u8>)]) -> Session {
+    let session = Session::empty().unwrap();
+    let mut writer = session
+        .live_writer(0.0)
+        .unwrap()
+        .with_min_analysis_interval(Duration::ZERO);
+    let own: Vec<String> = own.iter().map(ToString::to_string).collect();
+    writer.set_local_addresses(&own).unwrap();
+    let owned: Vec<OwnedFrame> = frames
+        .iter()
+        .map(|(timestamp, data)| OwnedFrame {
+            timestamp: *timestamp,
+            orig_len: data.len() as u32,
+            data: data.clone(),
+        })
+        .collect();
+    let clock = owned.last().map_or(0.0, |f| f.timestamp);
+    writer
+        .commit_batch(Linktype::ETHERNET, &owned, clock)
+        .unwrap();
+    writer.finish().unwrap();
+    session
+}
+
+/// How large the captured network is cannot be seen in its traffic, but the
+/// capturing interface knows: its netmask. A network wider than the /24
+/// that would be assumed comes out as the one network it is, not as a
+/// bubble per /24, and the interface's IPv6 prefix is the same link.
+#[test]
+fn a_live_capture_takes_the_size_of_its_network_from_the_interface() {
+    let laptop: [u8; 4] = [10, 10, 2, 23];
+    let printer: [u8; 4] = [10, 10, 3, 40];
+    let router: [u8; 4] = [10, 10, 2, 1];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        arp_frame(false, (laptop, LAPTOP_MAC), (router, [0; 6]), None),
+        arp_frame(true, (router, ROUTER_MAC), (laptop, LAPTOP_MAC), None),
+        arp_frame(false, (printer, PHONE_MAC), (router, [0; 6]), None),
+        tcp_packet(LAPTOP_MAC, PHONE_MAC, laptop, printer, 50_000, 631, &[1]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+
+    // Without the netmask the two halves of the /23 are two networks.
+    let assumed = captured_live(&["10.10.2.23"], &frames);
+    assert_eq!(assumed.networks().unwrap().len(), 2);
+
+    let session = captured_live(
+        &["10.10.2.23/23", "fe80::23/64", "2001:db8:10::23/64"],
+        &frames,
+    );
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "10.10.2.0/23");
+    assert_eq!(networks[0].devices, 3);
+    let devices = devices(&session);
+    for address in ["10.10.2.1", "10.10.2.23", "10.10.3.40"] {
+        assert_eq!(devices[address].networks, ["10.10.2.0/23"], "{address}");
+    }
+}
+
+/// A site that uses public addresses on its own network is still a site:
+/// what is inside the capturing interface's network is a neighbour, not an
+/// address out on the Internet, and its frames carry its own MAC. A mask
+/// that names no network (a single address, a link-local one) says nothing.
+#[test]
+fn the_interface_says_which_public_addresses_are_neighbours() {
+    let laptop: [u8; 4] = [130, 10, 10, 5];
+    let neighbour: [u8; 4] = [130, 10, 10, 9];
+    let router: [u8; 4] = [130, 10, 10, 1];
+    let far: [u8; 4] = [130, 10, 11, 9];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        arp_frame(true, (router, ROUTER_MAC), (laptop, LAPTOP_MAC), None),
+        // The neighbour is only ever seen in its own traffic, and in a
+        // link-local announcement from the same interface.
+        tcp_packet(PHONE_MAC, LAPTOP_MAC, neighbour, laptop, 50_000, 445, &[1]),
+        udp6_packet(
+            PHONE_MAC,
+            [0x33, 0x33, 0, 0, 0, 0xfb],
+            v6("fe80::9"),
+            v6("ff02::fb"),
+            5353,
+            5353,
+            &[0; 12],
+        ),
+        tcp_packet(LAPTOP_MAC, ROUTER_MAC, laptop, far, 50_001, 443, &[2]),
+        tcp_packet(ROUTER_MAC, LAPTOP_MAC, far, laptop, 443, 50_001, &[3]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+
+    let session = captured_live(&["130.10.10.5/24", "fe80::5/64", "192.0.2.7/32"], &frames);
+    let devices = devices(&session);
+    let neighbour = &devices["130.10.10.9"];
+    assert!(!neighbour.is_external);
+    assert_eq!(neighbour.networks, ["130.10.10.0/24"]);
+    assert_eq!(neighbour.via, None);
+    // Its frames carried its own MAC, so its link-local address is its own.
+    assert_eq!(neighbour.addresses, ["fe80::9"]);
+
+    let router = &devices["130.10.10.1"];
+    assert_eq!(router.gateway_to, ["external"]);
+    let far = &devices["130.10.11.9"];
+    assert!(far.is_external);
+    assert_eq!(far.via, Some(router.id));
+
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "130.10.10.0/24");
+}
+
 /// Two IPv4 addresses answered for by one MAC are a router speaking for
 /// others, or a lease that moved. A capture does not decide which, and
 /// does not make one device of them.

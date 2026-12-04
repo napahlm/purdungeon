@@ -10,7 +10,6 @@ use rusqlite::{params, Connection};
 
 use crate::formats::text::{is_device_address, is_shared_mac};
 use crate::ingest::survey::binds_address;
-use crate::net::Cidr;
 use crate::oui;
 use crate::store::identity::merge_hosts;
 use crate::CoreError;
@@ -115,7 +114,8 @@ fn address_rank(ip: IpAddr) -> u8 {
 /// one. They are one device when the same MAC is tied to each of them first
 /// hand: by ARP or Neighbor Discovery, by being link-local (such an address
 /// is never routed, so the MAC it travels with is its own), or by sitting
-/// in a prefix a router announced as on-link (a neighbour's frames carry
+/// in a range known to be on the captured link, announced by its router or
+/// given by the capturing interface's netmask (a neighbour's frames carry
 /// its own MAC). A MAC seen only on frames proves nothing, since everything
 /// from beyond a router carries the router's.
 ///
@@ -127,13 +127,7 @@ fn address_rank(ip: IpAddr) -> u8 {
 /// its own picture of the hosts (a live capture's writer) must reread it
 /// when that is not zero.
 pub fn join_interfaces(conn: &Connection) -> Result<usize, CoreError> {
-    let on_link: Vec<Cidr> = conn
-        .prepare(
-            "SELECT DISTINCT value FROM evidence WHERE kind = 'subnet' AND source_protocol = 'ndp'",
-        )?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .filter_map(|value| value.ok().and_then(|v| Cidr::parse(&v)))
-        .collect();
+    let on_link = super::networks::on_link(conn)?;
 
     let mut stmt = conn.prepare(
         "SELECT e.host_id, e.value, e.source_protocol, h.ip_address
@@ -156,8 +150,8 @@ pub fn join_interfaces(conn: &Connection) -> Result<usize, CoreError> {
             continue;
         };
         // A frame's MAC is first hand for an address that cannot have come
-        // through a router: a link-local one, or one in a range announced
-        // as on-link. (Projects saved before link-local addresses were told
+        // through a router: a link-local one, or one in a range known to be
+        // on the captured link. (Projects saved before link-local addresses were told
         // apart at ingest hold them as plain frame evidence.)
         let first_hand = if protocol == "ethernet" {
             is_link_local(ip) || on_link.iter().any(|prefix| prefix.contains(ip))

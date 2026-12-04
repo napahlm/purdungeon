@@ -52,7 +52,7 @@ pub fn list_interfaces() -> Result<Vec<InterfaceInfo>, CaptureError> {
         .map(|d| InterfaceInfo {
             name: d.name,
             description: d.description,
-            addresses: d.addresses.iter().map(ToString::to_string).collect(),
+            addresses: d.addresses.iter().map(|(ip, _)| ip.to_string()).collect(),
             is_up: d.is_up,
             is_loopback: d.is_loopback,
         })
@@ -210,11 +210,18 @@ pub fn start(
     };
     writer.name_source(&options.interface)?;
     // What the system says this machine's own addresses on the interface
-    // are. Not knowing is no reason not to capture.
-    let own = list_interfaces()
+    // are, and how large the network each is in. Not knowing is no reason
+    // not to capture.
+    let own: Vec<String> = libpcap::devices()
         .ok()
-        .and_then(|all| all.into_iter().find(|i| i.name == options.interface))
-        .map_or_else(Vec::new, |interface| interface.addresses);
+        .and_then(|all| all.into_iter().find(|d| d.name == options.interface))
+        .map_or_else(Vec::new, |device| device.addresses)
+        .into_iter()
+        .map(|(ip, prefix)| match prefix {
+            Some(length) => format!("{ip}/{length}"),
+            None => ip.to_string(),
+        })
+        .collect();
     writer.set_local_addresses(&own)?;
 
     let status = CaptureStatus {

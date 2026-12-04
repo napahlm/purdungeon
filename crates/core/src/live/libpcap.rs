@@ -250,7 +250,9 @@ fn api() -> Result<&'static Api, CaptureError> {
 pub(crate) struct Device {
     pub name: String,
     pub description: Option<String>,
-    pub addresses: Vec<IpAddr>,
+    /// Each address with the length of its network's prefix, where the
+    /// system gave a netmask that is one.
+    pub addresses: Vec<(IpAddr, Option<u8>)>,
     pub is_up: bool,
     pub is_loopback: bool,
 }
@@ -274,7 +276,7 @@ pub(crate) fn devices() -> Result<Vec<Device>, CaptureError> {
             let mut addr = dev.addresses;
             while let Some(a) = addr.as_ref() {
                 if let Some(ip) = ip_of(a.addr) {
-                    addresses.push(ip);
+                    addresses.push((ip, prefix_length(mask_of(a.netmask, ip))));
                 }
                 addr = a.next;
             }
@@ -327,6 +329,91 @@ unsafe fn ip_of(sa: *const c_void) -> Option<IpAddr> {
         }
         _ => None,
     }
+}
+
+/// How many bytes of a `sockaddr` libpcap handed over are there to read.
+/// Where sockaddrs carry their own length that is the answer: a netmask is
+/// often cut short there, its trailing zeros left out. Elsewhere it is the
+/// size the family implies, and nothing for a family that is neither.
+#[cfg(unix)]
+unsafe fn readable(sa: *const libc::sockaddr) -> usize {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        usize::from(ptr::addr_of!((*sa).sa_len).read_unaligned())
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        match c_int::from(ptr::addr_of!((*sa).sa_family).read_unaligned()) {
+            libc::AF_INET => std::mem::size_of::<libc::sockaddr_in>(),
+            libc::AF_INET6 => std::mem::size_of::<libc::sockaddr_in6>(),
+            _ => 0,
+        }
+    }
+}
+
+/// The netmask in a `sockaddr` that goes with the address `like`, as an
+/// address of the same family. The mask's own family field is not trusted
+/// (BSD leaves it unset on some), only how much of it there is to read.
+#[cfg(unix)]
+unsafe fn mask_of(sa: *const c_void, like: IpAddr) -> Option<IpAddr> {
+    if sa.is_null() {
+        return None;
+    }
+    let available = readable(sa.cast::<libc::sockaddr>());
+    // Where the address starts in `sockaddr_in` and `sockaddr_in6`.
+    let (offset, size) = match like {
+        IpAddr::V4(_) => (std::mem::offset_of!(libc::sockaddr_in, sin_addr), 4),
+        IpAddr::V6(_) => (std::mem::offset_of!(libc::sockaddr_in6, sin6_addr), 16),
+    };
+    if available <= offset {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    let take = size.min(available - offset);
+    ptr::copy_nonoverlapping(sa.cast::<u8>().add(offset), bytes.as_mut_ptr(), take);
+    Some(match like {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3])),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from(bytes)),
+    })
+}
+
+/// Winsock's netmask for `like`: only one of the same family is read.
+#[cfg(windows)]
+unsafe fn mask_of(sa: *const c_void, like: IpAddr) -> Option<IpAddr> {
+    ip_of(sa).filter(|mask| mask.is_ipv4() == like.is_ipv4())
+}
+
+/// The prefix length a netmask stands for: its leading ones, when nothing
+/// but zeros follows them. A mask of all ones or all zeros names no
+/// network of neighbours.
+fn prefix_length(mask: Option<IpAddr>) -> Option<u8> {
+    let (ones, zeros, bits) = match mask? {
+        IpAddr::V4(v4) => {
+            let mask = u32::from(v4);
+            (mask.leading_ones(), mask.trailing_zeros(), 32)
+        }
+        IpAddr::V6(v6) => {
+            let mask = u128::from(v6);
+            (mask.leading_ones(), mask.trailing_zeros(), 128)
+        }
+    };
+    (ones + zeros == bits && ones > 0 && ones < bits)
+        .then(|| u8::try_from(ones).ok())
+        .flatten()
 }
 
 /// Winsock's `SOCKADDR_IN` and `SOCKADDR_IN6` (AF_INET 2, AF_INET6 23).
@@ -640,6 +727,36 @@ mod tests {
                 matches!(classify(text, pcap), CaptureError::PermissionDenied { .. }),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_netmask_is_a_prefix_length_only_when_it_is_one() {
+        let length = |mask: &str| prefix_length(Some(mask.parse().unwrap()));
+        assert_eq!(length("255.255.255.0"), Some(24));
+        assert_eq!(length("255.255.254.0"), Some(23));
+        assert_eq!(length("255.0.0.0"), Some(8));
+        assert_eq!(length("ffff:ffff:ffff:ffff::"), Some(64));
+        // One address, every address, and a mask with a hole in it.
+        assert_eq!(length("255.255.255.255"), None);
+        assert_eq!(length("0.0.0.0"), None);
+        assert_eq!(length("255.0.255.0"), None);
+        assert_eq!(length("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), None);
+        assert_eq!(prefix_length(None), None);
+    }
+
+    /// Against the real library, where there is one: the loopback address
+    /// has an eight-bit mask on every system, so reading it checks the
+    /// walk through libpcap's own structures.
+    #[test]
+    fn the_loopback_netmask_is_read_from_the_system() {
+        let Ok(devices) = devices() else { return };
+        for device in devices.iter().filter(|d| d.is_loopback) {
+            for (ip, prefix) in &device.addresses {
+                if *ip == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+                    assert_eq!(*prefix, Some(8), "{}", device.name);
+                }
+            }
         }
     }
 

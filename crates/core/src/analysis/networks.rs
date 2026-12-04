@@ -66,18 +66,26 @@ fn ranges(conn: &Connection, sql: &str) -> Result<Vec<Cidr>, CoreError> {
 
 /// Subnets the files state, wherever in the session they were said: a
 /// subnet is a fact about the network, not only about the device whose row
-/// mentioned it.
+/// mentioned it. The netmask of an interface a live capture ran on states
+/// one too.
 fn stated(conn: &Connection) -> Result<Vec<Cidr>, CoreError> {
-    ranges(conn, "SELECT DISTINCT value FROM evidence WHERE kind = ?1")
+    ranges(
+        conn,
+        "SELECT DISTINCT value FROM evidence WHERE kind = ?1
+         UNION SELECT network FROM source_addresses WHERE network IS NOT NULL",
+    )
 }
 
-/// Ranges a router announced as being on its own link (IPv6 router
-/// advertisements). An address in one of them is a neighbour of whoever
-/// captured the announcement: on the site, and reached without a router.
+/// Ranges known to be on the captured link itself: what a router announced
+/// as on its own link (IPv6 router advertisements), and the networks the
+/// capturing interface's own addresses are in by its netmask. An address in
+/// one of them is a neighbour of whoever captured: on the site, and reached
+/// without a router.
 pub(super) fn on_link(conn: &Connection) -> Result<Vec<Cidr>, CoreError> {
     ranges(
         conn,
-        "SELECT DISTINCT value FROM evidence WHERE kind = ?1 AND source_protocol = 'ndp'",
+        "SELECT DISTINCT value FROM evidence WHERE kind = ?1 AND source_protocol = 'ndp'
+         UNION SELECT network FROM source_addresses WHERE network IS NOT NULL",
     )
 }
 

@@ -199,10 +199,13 @@ CREATE TABLE IF NOT EXISTS host_vias (
 
 -- The addresses of the machine a live capture ran on, as its operating
 -- system listed them for the interface. They are one device whatever the
--- traffic says, and it is where the capture was taken from.
+-- traffic says, and it is where the capture was taken from. `network` is
+-- the range the interface's netmask puts the address in, when it gave one:
+-- the size of the captured link by the system's own word.
 CREATE TABLE IF NOT EXISTS source_addresses (
     source_id INTEGER NOT NULL,
     address TEXT NOT NULL,
+    network TEXT,
     PRIMARY KEY (source_id, address)
 ) WITHOUT ROWID;
 

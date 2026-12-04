@@ -14,6 +14,7 @@
 //! later is not merged with it. A file import defers attribution to the end
 //! and never hits this.
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::analysis;
 use crate::ingest::{CheckpointReport, Ingester, Linktype};
+use crate::net::Cidr;
 use crate::store::{schema, sources};
 use crate::types::{FrameCounts, ImportResult};
 use crate::CoreError;
@@ -36,6 +38,19 @@ const ANALYSIS_MIN_INTERVAL: Duration = Duration::from_secs(2);
 /// ... nor sooner than this many times its own last duration, so a capture
 /// whose analysis has grown slow spends most of its time ingesting.
 const ANALYSIS_BACKOFF: u32 = 5;
+
+/// Whether an interface's netmask says something about the network around
+/// it. A link-local or loopback address is in no network of the site, and a
+/// mask that leaves no room for a neighbour (a point-to-point tunnel) or
+/// covers everything names none either.
+fn names_a_link(ip: IpAddr, network: Cidr) -> bool {
+    let bits = if ip.is_ipv4() { 32 } else { 128 };
+    let local = match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local() || v6.is_loopback(),
+    };
+    !local && network.length() > 0 && network.length() < bits
+}
 
 /// One captured frame, owned so a batch can outlive the capture buffer.
 #[derive(Debug, Clone)]
@@ -120,19 +135,34 @@ impl LiveWriter {
     }
 
     /// Tell the session which addresses the capturing machine has on the
-    /// interface, as its operating system lists them. They are one device,
-    /// and that device is where the capture is taken from: known for
-    /// certain, where traffic alone would take a while to show it.
+    /// interface, as its operating system lists them: `10.0.1.7`, or
+    /// `10.0.1.7/22` where the netmask is known. They are one device, and
+    /// that device is where the capture is taken from: known for certain,
+    /// where traffic alone would take a while to show it. A netmask says how
+    /// large the captured network is, which no amount of traffic does.
     pub fn set_local_addresses(&self, addresses: &[String]) -> Result<(), CoreError> {
         let guard = lock(&self.conn)?;
         let mut insert = guard.prepare_cached(
-            "INSERT OR IGNORE INTO source_addresses (source_id, address) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO source_addresses (source_id, address, network)
+             VALUES (?1, ?2, ?3)",
         )?;
         for address in addresses {
+            let (address, length) = match address.split_once('/') {
+                Some((address, length)) => (address, length.trim().parse::<u8>().ok()),
+                None => (address.as_str(), None),
+            };
+            let Ok(ip) = address.trim().parse::<IpAddr>() else {
+                continue;
+            };
+            let network = length
+                .and_then(|length| Cidr::new(ip, length))
+                .filter(|network| names_a_link(ip, *network));
             // Written the way hosts are, so the two compare as text.
-            if let Ok(ip) = address.parse::<std::net::IpAddr>() {
-                insert.execute(rusqlite::params![self.source_id, ip.to_string()])?;
-            }
+            insert.execute(rusqlite::params![
+                self.source_id,
+                ip.to_string(),
+                network.map(|n| n.to_string())
+            ])?;
         }
         Ok(())
     }
