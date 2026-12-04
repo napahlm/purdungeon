@@ -23,7 +23,7 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 4. **Draws the network first, the Purdue view when you ask.** By default every network is a bubble holding its devices.
    A network is a link, not an address range: a dual-stack network is one bubble, named by its IPv4 range with its IPv6 prefix beside it, and link-local addresses belong to their devices instead of forming a network of their own.
    Its size is the range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included), else what a file, a router advertisement or the netmask of the interface a live capture runs on states, else the /24 or /64 the address falls in.
-   Everything outside the site is one Outside symbol, with one line to it from the device that leads there: the router, once the capture shows whose MAC the outside arrives with, and until then each device that talks out.
+   Everything outside the site is one Outside symbol, with one line to it from the device that leads there: the router, by its address where the capture shows that and by its MAC alone where it only ever forwards.
    Click it to see every address behind it and who talks to them, or open it up into a bubble of every address; the choice is kept with the project.
    Drag the bubbles and the devices in them wherever they make sense to you; a calm, damped physics keeps them from overlapping, makes room when a bubble grows, and comes to rest.
    A device that belongs to more than one network, or that was seen forwarding for another (a router, a firewall, the way out), floats between the bubbles it joins, with a leg to each: solid where it has an address, dashed where it only leads.
@@ -180,6 +180,9 @@ A few decisions worth knowing:
   The tests pin a capture taken at a workstation, one that sees a whole network the way a span port does, and one on a tap between two routers.
   A router can stay silent for a long while and still forward everything, so a live capture also reads the capturing machine's own neighbour table for the interface when it starts (the system's ARP table; nothing is sent for it) and uses it only to name a MAC the capture itself sees: the way out is one device from the first packet it forwards.
   A device nothing else gave a role, that other addresses are reached through, is network gear.
+  A router that never says a word of its own in a capture (no ARP, no packet from its own address) is still there: everything from beyond it arrives with its MAC.
+  It is given a device by that MAC, on the link it was seen forwarding on, and that same device takes the address the moment the router shows it, keeping its place on the canvas and what was marked on it.
+  A MAC that only carries its own neighbours (a wireless repeater, virtual machines sharing a card) or one device's IPv4 and IPv6 addresses is not taken for a router.
 - **A network is a link, not a range.** The ranges one interface has addresses in are one broadcast domain, so a dual-stack network is one network that goes by its IPv4 range with its IPv6 prefix beside it, and a router advertisement's on-link prefix is as good a statement of a range as a scan's netmask.
   The link-local range is nobody's network: a device known only by a link-local address sits on the link its capture was taken on.
 - **The layout is a small simulation, separate from the drawing.** Bubbles, the devices in them and the devices between them are laid out by a pure module (`src/canvas/bubbles/`) that knows nothing of Konva or Vue and is tested on its own: nothing overlaps at rest, the same input gives the same layout, and a saved arrangement loads at rest.
