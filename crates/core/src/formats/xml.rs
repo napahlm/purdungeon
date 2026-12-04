@@ -143,27 +143,34 @@ pub fn name_of(start: &BytesStart<'_>) -> String {
     start.name().as_ref().to_string()
 }
 
-/// Append what a text-bearing event contributes to an element's content.
-/// Entity and character references arrive as events of their own.
-pub fn push_text(event: &Event<'_>, out: &mut String) {
+/// Hand what a text-bearing event contributes to an element's content to
+/// `take`, a piece at a time. Entity and character references arrive as
+/// events of their own.
+pub fn with_text(event: &Event<'_>, mut take: impl FnMut(&str)) {
     match event {
-        Event::Text(text) => out.push_str(text),
-        Event::CData(data) => out.push_str(data),
+        Event::Text(text) => take(text),
+        Event::CData(data) => take(data),
         Event::GeneralRef(reference) => match reference.resolve_char_ref() {
-            Ok(Some(ch)) => out.push(ch),
+            Ok(Some(ch)) => take(ch.encode_utf8(&mut [0; 4])),
             Ok(None) => {
                 if let Some(resolved) = quick_xml::escape::resolve_predefined_entity(reference) {
-                    out.push_str(resolved);
+                    take(resolved);
                 } else {
-                    out.push('&');
-                    out.push_str(reference);
-                    out.push(';');
+                    take("&");
+                    take(reference);
+                    take(";");
                 }
             }
-            Err(_) => out.push('\u{FFFD}'),
+            Err(_) => take("\u{FFFD}"),
         },
         _ => {}
     }
+}
+
+/// Append what a text-bearing event contributes to an element's content.
+#[cfg(test)]
+pub fn push_text(event: &Event<'_>, out: &mut String) {
+    with_text(event, |piece| out.push_str(piece));
 }
 
 #[cfg(test)]

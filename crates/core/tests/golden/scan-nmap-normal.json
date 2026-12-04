@@ -43,7 +43,9 @@
       "services": [
         "1433/tcp mssql [Microsoft SQL Server 2019 15.00.2000]"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
+        "distance=4 hops (nmap)",
         "hostname=hist01.plant.example (nmap)",
         "os=Windows (nmap)"
       ],
@@ -64,7 +66,10 @@
       "services": [
         "80/tcp http [nginx 1.18.0]"
       ],
-      "evidence": [],
+      "marks": "1 open, 0 critical, 0 high",
+      "evidence": [
+        "distance=4 hops (nmap)"
+      ],
       "seen_by": [
         "plant.nmap"
       ]
@@ -84,8 +89,13 @@
         "102/tcp s7comm [Siemens S7 PLC]",
         "502/tcp modbus"
       ],
+      "scripts": [
+        "102/tcp s7-info"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "device-type=specialized (nmap)",
+        "distance=1 hop (nmap)",
         "firmware=3.2.6 (nmap:s7-info)",
         "hostname=SIMATIC 300(1) (nmap:s7-info)",
         "hostname=plc-line1.plant.example (nmap)",
@@ -93,6 +103,7 @@
         "model=CPU 315-2 PN/DP (nmap:s7-info)",
         "model=6ES7 315-2EH14-0AB0 (nmap:s7-info)",
         "os=Siemens Simatic 300 programmable logic controller (nmap)",
+        "os-guess=Siemens Simatic 300 programmable logic controller (nmap)",
         "serial=S C-C2UR28922012 (nmap:s7-info)",
         "vendor=Siemens AG (nmap)"
       ],
@@ -115,11 +126,14 @@
         "80/tcp http [Hirschmann switch http config]",
         "443/tcp https [Hirschmann switch http config]"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "device-type=switch (nmap)",
+        "distance=1 hop (nmap)",
         "hostname=sw-core.plant.example (nmap)",
         "mac=00:80:63:01:02:03 (nmap)",
         "os=Hirschmann RS20 switch (nmap)",
+        "os-guess=Hirschmann RS20 switch (nmap)",
         "vendor=Hirschmann Automation and Control GmbH (nmap)"
       ],
       "seen_by": [
@@ -139,8 +153,13 @@
       "services": [
         "44818/tcp enip"
       ],
+      "scripts": [
+        "44818/tcp enip-info"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "device-type=Programmable Logic Controller (nmap:enip-info)",
+        "distance=1 hop (nmap)",
         "firmware=20.11 (nmap:enip-info)",
         "mac=00:00:bc:11:22:33 (nmap)",
         "model=1769-L32E Ethernet Port (nmap:enip-info)",
@@ -165,8 +184,13 @@
       "services": [
         "502/tcp modbus"
       ],
+      "scripts": [
+        "502/tcp modbus-discover"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "description=Schneider Electric BMX P34 2020 v2.5 (nmap:modbus-discover)",
+        "distance=1 hop (nmap)",
         "mac=00:80:f4:0a:0b:0c (nmap)",
         "vendor=Telemecanique Electrique (nmap)"
       ],
@@ -189,14 +213,20 @@
         "445/tcp smb",
         "3389/tcp rdp [Microsoft Terminal Services]"
       ],
+      "scripts": [
+        "host smb-os-discovery"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
         "domain=PLANT (nmap:smb-os-discovery)",
         "hostname=HMI-01 (nmap:smb-os-discovery)",
         "mac=00:0c:29:aa:bb:cc (nmap)",
         "os=Windows 10 Enterprise 17763 (Windows 10 Enterprise 6.3) (nmap:smb-os-discovery)",
         "os=Microsoft Windows 10 1809 (nmap)",
         "os=Windows (nmap)",
+        "os-guess=Microsoft Windows 10 1809 (nmap)",
         "vendor=VMware (nmap)"
       ],
       "seen_by": [
@@ -218,12 +248,15 @@
         "445/tcp smb",
         "4840/tcp opcua"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
         "hostname=scada01.plant.example (nmap)",
         "mac=00:0c:29:11:22:33 (nmap)",
         "os=Microsoft Windows Server 2019 (nmap)",
         "os=Windows (nmap)",
+        "os-guess=Microsoft Windows Server 2019 (nmap)",
         "vendor=VMware (nmap)"
       ],
       "seen_by": [
@@ -241,7 +274,9 @@
       "level": null,
       "why": "known from nmap only; nothing it reports settles a role",
       "services": [],
-      "evidence": [],
+      "evidence": [
+        "distance=0 hops (nmap)"
+      ],
       "seen_by": [
         "plant.nmap"
       ]
@@ -260,12 +295,15 @@
         "22/tcp ssh [Cisco SSH 1.25]",
         "23/tcp telnet [Cisco router telnetd]"
       ],
+      "marks": "2 open, 0 critical, 0 high",
       "evidence": [
         "device-type=router (nmap)",
+        "distance=1 hop (nmap)",
         "hostname=gw-control.plant.example (nmap)",
         "mac=00:1e:14:00:00:01 (nmap)",
         "os=Cisco IOS 15.X (nmap)",
         "os=IOS (nmap)",
+        "os-guess=Cisco IOS 15.X (nmap)",
         "vendor=Cisco Systems (nmap)"
       ],
       "seen_by": [

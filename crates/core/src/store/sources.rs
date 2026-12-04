@@ -1,12 +1,13 @@
 //! Sources: one row for everything stitched into the session, whether a
 //! capture file, a live run, a scan result, a neighbour table or an
 //! inventory. Every sighting of a device (`host_sources`) and every fact
-//! about it (`evidence`, `services`, `route_hops`) names its source, which
+//! about it (`evidence`, `services`, `route_hops`, and what scans found:
+//! `scan_scripts`, `scan_plugins`, `scan_findings`) names its source, which
 //! is what makes a claim traceable to a file and a file removable again.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::schema;
+use super::{scans, schema};
 
 use crate::formats::{Format, SourceKind};
 use crate::ingest::ingester::link_names;
@@ -47,8 +48,8 @@ pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreErro
     conn.prepare_cached(
         "INSERT INTO sources
             (kind, format, tool, tool_version, label, path, args, run_key, started, finished,
-             time_known, added, size, position)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+             time_known, added, size, reader, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                  (SELECT COALESCE(MAX(position), 0) + 1 FROM sources))",
     )?
     .execute(params![
@@ -65,8 +66,26 @@ pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreErro
         i64::from(source.time_known),
         now(),
         size,
+        READER,
     ])?;
     Ok(conn.last_insert_rowid())
+}
+
+/// How much this build keeps of a file it reads, as a number that only
+/// grows: 1 is the first to keep what scans found on a device (what scripts
+/// printed, a vulnerability scan's findings). A source read by a build
+/// with a lower number has less of its file than there is to have, so the
+/// file dropped again is read again into the same row (see
+/// `ingest::survey::import`). Raise it when a reader starts keeping more.
+pub const READER: i64 = 1;
+
+/// Note that source `id` now holds what this build keeps of its file.
+pub fn set_reader(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE sources SET reader = ?1 WHERE id = ?2",
+        params![READER, id],
+    )?;
+    Ok(())
 }
 
 /// Register a capture file. Its time span and counts are filled in by
@@ -187,23 +206,79 @@ pub struct SameRun {
     pub id: i64,
     pub format: Option<Format>,
     pub label: String,
+    /// How much the build that read it kept (see [`READER`]).
+    pub reader: i64,
 }
 
-pub fn find_run(conn: &Connection, run_key: &str) -> Result<Option<SameRun>, CoreError> {
+/// The source that came from the same run of a tool: one with the same run
+/// key, or failing that one in another format with the same alias, for the
+/// exports of a tool that do not all carry what its key is made of. Two
+/// files of one format are told apart by their keys alone.
+pub fn find_run(
+    conn: &Connection,
+    run_key: &str,
+    alias: Option<&str>,
+    format: &str,
+) -> Result<Option<SameRun>, CoreError> {
     conn.query_row(
-        "SELECT id, format, COALESCE(name, label) FROM sources
-         WHERE run_key = ?1 ORDER BY id LIMIT 1",
-        params![run_key],
+        "SELECT id, format, COALESCE(name, label), reader FROM sources
+         WHERE run_key = ?1 OR (?2 IS NOT NULL AND run_alias = ?2 AND format != ?3)
+         ORDER BY run_key = ?1 DESC, id LIMIT 1",
+        params![run_key, alias, format],
         |row| {
             Ok(SameRun {
                 id: row.get(0)?,
                 format: Format::from_id(&row.get::<_, String>(1)?),
                 label: row.get(2)?,
+                reader: row.get(3)?,
             })
         },
     )
     .optional()
     .map_err(CoreError::from)
+}
+
+/// What a file turned out to say about the run that wrote it, known once
+/// it has been read.
+pub struct RunInfo<'a> {
+    pub tool_version: Option<&'a str>,
+    pub args: Option<&'a str>,
+    pub run_key: &'a str,
+    pub run_alias: Option<&'a str>,
+    pub started: Option<f64>,
+    pub finished: Option<f64>,
+    /// Whether the times come from the file's content rather than from the
+    /// date of the file.
+    pub time_known: bool,
+}
+
+/// Fill in what a source registered before it was read says of its run.
+pub fn set_run(conn: &Connection, id: i64, run: &RunInfo<'_>) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE sources SET tool_version = ?1, args = ?2, run_key = ?3, run_alias = ?4,
+                started = ?5, finished = ?6, time_known = ?7
+         WHERE id = ?8",
+        params![
+            run.tool_version,
+            run.args,
+            run.run_key,
+            run.run_alias,
+            run.started,
+            run.finished,
+            i64::from(run.time_known),
+            id
+        ],
+    )?;
+    Ok(())
+}
+
+/// Take back a source registered before it was read, with the findings
+/// read into it: the file turned out to describe no device. Nothing else
+/// can name it yet.
+pub fn discard(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    scans::remove_source(conn, id)?;
+    conn.execute("DELETE FROM sources WHERE id = ?1", params![id])?;
+    Ok(())
 }
 
 fn kind_of(conn: &Connection, id: i64) -> Result<Option<String>, CoreError> {
@@ -310,6 +385,7 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
             params![id],
         )?;
     }
+    scans::remove_source(conn, id)?;
     conn.execute("DELETE FROM sources WHERE id = ?1", params![id])?;
     conn.execute(
         "DELETE FROM source_addresses WHERE source_id = ?1",
@@ -333,6 +409,12 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
            WHERE a_host_id NOT IN (SELECT id FROM hosts)
               OR b_host_id NOT IN (SELECT id FROM hosts);
          DELETE FROM route_hops WHERE target_host_id NOT IN (SELECT id FROM hosts);
+         DELETE FROM scan_scripts WHERE host_id NOT IN (SELECT id FROM hosts);
+         -- Not the findings of a file still being read, which are filed
+         -- under a negative number until its devices are placed (a richer
+         -- file takes a poorer one's place while it is being imported).
+         DELETE FROM scan_findings
+           WHERE host_id > 0 AND host_id NOT IN (SELECT id FROM hosts);
          UPDATE route_hops SET hop_host_id = NULL
            WHERE hop_host_id IS NOT NULL AND hop_host_id NOT IN (SELECT id FROM hosts);
          UPDATE sources SET vantage_host_id = NULL

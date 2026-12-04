@@ -188,12 +188,19 @@
       "services": [
         "1433/tcp mssql [Microsoft SQL Server 2019]"
       ],
+      "findings": [
+        "info 10144 Microsoft SQL Server TCP/IP Listener Detection @1433/tcp (plant.nessus, plant-nessus.csv)",
+        "info 10287 Traceroute Information (plant.nessus)"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "device-type=general-purpose (nessus)",
+        "distance=4 hops (nmap)",
         "hostname=hist01.plant.example (nessus)",
         "hostname=hist01.plant.example (nmap)",
         "os=Microsoft Windows Server 2019 Standard (nessus)",
-        "os=Windows (nmap)"
+        "os=Windows (nmap)",
+        "os-guess=Microsoft Windows Server 2019 Standard (nessus)"
       ],
       "seen_by": [
         "plant.nessus",
@@ -214,7 +221,10 @@
       "services": [
         "80/tcp http [nginx]"
       ],
-      "evidence": [],
+      "marks": "1 open, 0 critical, 0 high",
+      "evidence": [
+        "distance=4 hops (nmap)"
+      ],
       "seen_by": [
         "plant.xml"
       ]
@@ -234,6 +244,20 @@
         "102/tcp s7comm [Siemens S7 PLC]",
         "502/tcp modbus"
       ],
+      "scripts": [
+        "102/tcp s7-info"
+      ],
+      "findings": [
+        "high 99999 Example High Severity Finding @80/tcp CVE-0000-0000 (plant.nessus, plant-nessus.csv)",
+        "info 35716 Ethernet Card Manufacturer Detection (plant.nessus, plant-nessus.csv)",
+        "info 10107 HTTP Server Type and Version @80/tcp (plant.nessus)",
+        "info 23817 Modbus/TCP Coil Access @502/tcp (plant.nessus)",
+        "info 11219 Nessus SYN scanner @102/tcp (plant.nessus, plant-nessus.csv)",
+        "info 11219 Nessus SYN scanner @502/tcp (plant-nessus.csv)",
+        "info 19506 Nessus Scan Information (plant.nessus, plant-nessus.csv)",
+        "info 22964 Service Detection @80/tcp (plant.nessus)"
+      ],
+      "marks": "3 open, 0 critical, 1 high",
       "evidence": [
         "asset-tag=A-0001 (inventory)",
         "capabilities=bridge, station-only (lldp)",
@@ -243,6 +267,7 @@
         "device-type=PLC (inventory)",
         "device-type=specialized (nmap)",
         "device-type=embedded (nessus)",
+        "distance=1 hop (nmap)",
         "firmware=3.2.6 (nmap:s7-info)",
         "firmware=3.2.6 (inventory)",
         "hostname=plc-line1 (lldp)",
@@ -263,6 +288,8 @@
         "model=CPU 315-2 PN/DP (inventory)",
         "os=Siemens Simatic 300 programmable logic controller (nmap)",
         "os=Siemens SIMATIC S7-300 (nessus)",
+        "os-guess=Siemens Simatic 300 programmable logic controller (nmap)",
+        "os-guess=Siemens SIMATIC S7-300 (nessus)",
         "port=port-001 (uplink) (lldp)",
         "purdue-level=1 (inventory)",
         "serial=S C-C2UR28922012 (nmap:s7-info)",
@@ -302,6 +329,12 @@
         "161/udp snmp",
         "443/tcp https [Hirschmann switch http config]"
       ],
+      "findings": [
+        "info 54615 Device Type (plant.nessus)",
+        "info 10800 SNMP Query System Information Disclosure @161/udp (plant.nessus, plant-nessus.csv)",
+        "info 10267 SSH Server Type and Version Information @22/tcp (plant.nessus)"
+      ],
+      "marks": "4 open, 0 critical, 0 high",
       "evidence": [
         "asset-tag=A-0002 (inventory)",
         "capabilities=bridge (lldp)",
@@ -313,6 +346,7 @@
         "device-type=switch (nmap)",
         "device-type=switch (nessus)",
         "device-type=switch (nessus:54615)",
+        "distance=1 hop (nmap)",
         "firmware=09.0.04 (inventory)",
         "hostname=SW-CORE (nessus:10800)",
         "hostname=SW-CORE (lldp)",
@@ -330,6 +364,7 @@
         "management-address=192.168.10.2 (lldp)",
         "model=RS20 (inventory)",
         "os=Hirschmann RS20 switch (nmap)",
+        "os-guess=Hirschmann RS20 switch (nmap)",
         "port=Gi1/0/5 (uplink) (lldp)",
         "sysobjectid=1.3.6.1.4.1.248.14.10.2 (nessus:10800)",
         "sysobjectid=1.3.6.1.4.1.9.1.716 (snmp)",
@@ -364,10 +399,15 @@
       "services": [
         "44818/tcp enip"
       ],
+      "scripts": [
+        "44818/tcp enip-info"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "asset-tag=A-0003 (inventory)",
         "device-type=Programmable Logic Controller (nmap:enip-info)",
         "device-type=PLC (inventory)",
+        "distance=1 hop (nmap)",
         "firmware=20.11 (nmap:enip-info)",
         "firmware=20.11 (inventory)",
         "hostname=PLC-LINE2 (inventory)",
@@ -405,8 +445,13 @@
       "services": [
         "502/tcp modbus"
       ],
+      "scripts": [
+        "502/tcp modbus-discover"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "description=Schneider Electric BMX P34 2020 v2.5 (nmap:modbus-discover)",
+        "distance=1 hop (nmap)",
         "mac=00:80:f4:0a:0b:0c (arp)",
         "mac=00:80:f4:0a:0b:0c (nmap)",
         "vendor=Telemecanique Electrique (nmap)",
@@ -440,12 +485,23 @@
         "445/tcp smb",
         "3389/tcp rdp [Microsoft Terminal Services]"
       ],
+      "scripts": [
+        "host smb-os-discovery"
+      ],
+      "findings": [
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (plant.nessus, plant-nessus.csv)",
+        "info 11936 OS Identification (plant.nessus, plant-nessus.csv)",
+        "info 10940 Remote Desktop Protocol Service Detection @3389/tcp (plant.nessus)",
+        "info 10150 Windows NetBIOS / SMB Remote Host Information Disclosure @137/udp (plant.nessus)"
+      ],
+      "marks": "4 open, 0 critical, 0 high",
       "evidence": [
         "asset-tag=A-0007 (inventory)",
         "description=Operator station (inventory)",
         "device-type=HMI (inventory)",
         "device-type=general purpose (nmap)",
         "device-type=general-purpose (nessus)",
+        "distance=1 hop (nmap)",
         "domain=PLANT (nessus:10150)",
         "domain=PLANT (nmap:smb-os-discovery)",
         "hostname=HMI-01 (nessus)",
@@ -461,6 +517,8 @@
         "os=Microsoft Windows 10 Enterprise (nessus)",
         "os=Microsoft Windows 10 1809 (nmap)",
         "os=Windows (nmap)",
+        "os-guess=Microsoft Windows 10 Enterprise (nessus)",
+        "os-guess=Microsoft Windows 10 1809 (nmap)",
         "purdue-level=2 (inventory)",
         "vendor=VMware (nmap)"
       ],
@@ -556,10 +614,12 @@
         "445/tcp smb",
         "4840/tcp opcua"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "asset-tag=A-0009 (inventory)",
         "device-type=SCADA server (inventory)",
         "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
         "hostname=SCADA01 (inventory)",
         "hostname=scada01.plant.example (nmap)",
         "location=Server room (inventory)",
@@ -569,6 +629,7 @@
         "model=PowerEdge R440 (inventory)",
         "os=Microsoft Windows Server 2019 (nmap)",
         "os=Windows (nmap)",
+        "os-guess=Microsoft Windows Server 2019 (nmap)",
         "purdue-level=2 (inventory)",
         "vantage=arp-a-windows.txt (arp)",
         "vendor=Dell (inventory)",
@@ -620,14 +681,17 @@
         "22/tcp ssh [Cisco SSH]",
         "23/tcp telnet [Cisco router telnetd]"
       ],
+      "marks": "2 open, 0 critical, 0 high",
       "evidence": [
         "device-type=router (nmap)",
+        "distance=1 hop (nmap)",
         "hostname=gw-control.plant.example (nmap)",
         "mac=00:1e:14:00:00:01 (arp)",
         "mac=00:1e:14:00:00:01 (nmap)",
         "mac=00:1e:14:00:00:01 (ethernet)",
         "mac=00:1e:14:00:00:02 (arp)",
         "os=Cisco IOS 15.X (nmap)",
+        "os-guess=Cisco IOS 15.X (nmap)",
         "vantage=show-ip-arp.txt (arp)",
         "vendor=Cisco Systems (nmap)",
         "vlan=10 (arp)"
@@ -721,5 +785,8 @@
     "192.168.10.200 -> 192.168.10.254 x3",
     "192.168.10.254 -> 10.0.0.1 x3"
   ],
-  "questions": []
+  "questions": [],
+  "scan_findings": [
+    "medium: High-severity vulnerabilities on 1 device - A vulnerability scan rated 1 finding high. Most widespread: Example High Severity Finding (1 device). (192.168.10.1)"
+  ]
 }

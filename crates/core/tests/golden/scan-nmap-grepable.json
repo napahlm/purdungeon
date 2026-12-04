@@ -25,6 +25,7 @@
       "services": [
         "1433/tcp mssql [Microsoft SQL Server 2019 15.00.2000]"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "hostname=hist01.plant.example (nmap)"
       ],
@@ -45,6 +46,7 @@
       "services": [
         "80/tcp http [nginx 1.18.0]"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "plant.gnmap"
@@ -65,9 +67,11 @@
         "102/tcp s7comm [Siemens S7 PLC]",
         "502/tcp modbus"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "hostname=plc-line1.plant.example (nmap)",
-        "os=Siemens Simatic 300 programmable logic controller (nmap)"
+        "os=Siemens Simatic 300 programmable logic controller (nmap)",
+        "os-guess=Siemens Simatic 300 programmable logic controller (nmap)"
       ],
       "seen_by": [
         "plant.gnmap"
@@ -88,9 +92,11 @@
         "80/tcp http [Hirschmann switch http config]",
         "443/tcp https [Hirschmann switch http config]"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "hostname=sw-core.plant.example (nmap)",
-        "os=Hirschmann RS20 switch (nmap)"
+        "os=Hirschmann RS20 switch (nmap)",
+        "os-guess=Hirschmann RS20 switch (nmap)"
       ],
       "seen_by": [
         "plant.gnmap"
@@ -109,6 +115,7 @@
       "services": [
         "44818/tcp enip"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "plant.gnmap"
@@ -127,6 +134,7 @@
       "services": [
         "502/tcp modbus"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "plant.gnmap"
@@ -147,8 +155,10 @@
         "445/tcp smb",
         "3389/tcp rdp [Microsoft Terminal Services]"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
-        "os=Microsoft Windows 10 1809 (nmap)"
+        "os=Microsoft Windows 10 1809 (nmap)",
+        "os-guess=Microsoft Windows 10 1809 (nmap)"
       ],
       "seen_by": [
         "plant.gnmap"
@@ -169,9 +179,11 @@
         "445/tcp smb",
         "4840/tcp opcua"
       ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "hostname=scada01.plant.example (nmap)",
-        "os=Microsoft Windows Server 2019 (nmap)"
+        "os=Microsoft Windows Server 2019 (nmap)",
+        "os-guess=Microsoft Windows Server 2019 (nmap)"
       ],
       "seen_by": [
         "plant.gnmap"
@@ -207,9 +219,11 @@
         "22/tcp ssh [Cisco SSH 1.25]",
         "23/tcp telnet [Cisco router telnetd]"
       ],
+      "marks": "2 open, 0 critical, 0 high",
       "evidence": [
         "hostname=gw-control.plant.example (nmap)",
-        "os=Cisco IOS 15.X (nmap)"
+        "os=Cisco IOS 15.X (nmap)",
+        "os-guess=Cisco IOS 15.X (nmap)"
       ],
       "seen_by": [
         "plant.gnmap"

@@ -28,6 +28,12 @@ pub struct Report {
     pub made: usize,
 }
 
+/// Work the findings out again and nothing else: for a change that only
+/// they depend on (a file was hidden or shown).
+pub(crate) fn refresh_findings(conn: &Connection) -> Result<(), CoreError> {
+    findings::generate(conn)
+}
+
 pub fn run(
     conn: &Connection,
     on_stage: &(dyn Fn(ImportStage) + Send + Sync),

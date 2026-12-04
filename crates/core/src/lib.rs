@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 
 pub use error::CoreError;
 use types::{
-    Connection, Display, Finding, Highlight, HighlightDraft, Host, HostDetail, ImportResult,
-    ImportStage, Imported, Mark, ModbusConversation, ModbusHostActivity, NetworkInfo,
+    Connection, Display, Finding, FindingDetail, Highlight, HighlightDraft, Host, HostDetail,
+    ImportResult, ImportStage, Imported, Mark, ModbusConversation, ModbusHostActivity, NetworkInfo,
     ProjectSummary, Question, RouteLink, Settings, SourceInfo, ViewMode,
 };
 
@@ -346,8 +346,20 @@ impl Session {
 
     /// Show, grey out or hide a file on the canvas, with what only it
     /// knows. The file stays in the project and its facts in the panels.
+    /// The findings are worked out again: the ones that sum up what
+    /// vulnerability scans found leave a hidden file's out.
     pub fn set_source_display(&self, id: i64, display: Display) -> Result<(), CoreError> {
-        self.with_conn(|c| store::sources::set_display(c, id, display))
+        self.in_transaction(|tx| {
+            store::sources::set_display(tx, id, display)?;
+            analysis::refresh_findings(tx)
+        })
+    }
+
+    /// Everything one finding of a vulnerability scan says: its plugin's
+    /// texts, scores and references, and what it printed for the device.
+    /// `id` is a [`types::FindingRow::id`] from a device's detail.
+    pub fn finding_detail(&self, id: i64) -> Result<FindingDetail, CoreError> {
+        self.with_conn(|c| store::scans::finding_detail(c, id))
     }
 
     /// Give a file a name of the user's own; `None` goes back to its own.

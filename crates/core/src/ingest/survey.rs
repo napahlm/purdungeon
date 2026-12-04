@@ -14,7 +14,7 @@
 //!   traced routes to `route_hops`.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
+use std::hash::Hasher;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
@@ -29,7 +29,8 @@ use crate::ingest::evidence::kind;
 use crate::ingest::ingester::format_mac;
 use crate::oui;
 use crate::store::identity::{self, OWN_MAC_CONFIDENCE};
-use crate::store::sources::{self, NewSource};
+use crate::store::scans::{self, FindingWriter};
+use crate::store::sources::{self, NewSource, RunInfo};
 use crate::types::{ImportResult, Imported, LinkLayerCounts, SkippedPackets, SourceSummary};
 use crate::CoreError;
 
@@ -235,9 +236,12 @@ fn fronting_macs(devices: &[Device]) -> HashSet<[u8; 6]> {
 
 /// Records that are one device become one record: those that share a MAC
 /// which is one interface (an IPv4 address and its IPv6 ones in a neighbour
-/// table), and those a file marks as where it was taken from.
-fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
+/// table), and those a file marks as where it was taken from. With them
+/// comes, for each record given, which of the records returned it is part
+/// of: a file's findings are about its records.
+fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> (Vec<Device>, Vec<usize>) {
     let mut out: Vec<Device> = Vec::with_capacity(devices.len());
+    let mut became: Vec<usize> = Vec::with_capacity(devices.len());
     let mut by_mac: HashMap<[u8; 6], usize> = HashMap::new();
     let mut vantage: Option<usize> = None;
     for device in devices {
@@ -247,6 +251,7 @@ fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
         if device.is_vantage {
             if let Some(index) = vantage {
                 out[index].absorb(device.clone());
+                became.push(index);
                 continue;
             }
             vantage = Some(out.len());
@@ -257,10 +262,12 @@ fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
             .filter(|mac| !fronting.contains(*mac) && !is_shared_mac(**mac));
         if let Some(index) = identity.and_then(|mac| by_mac.get(mac).copied()) {
             out[index].absorb(device.clone());
+            became.push(index);
         } else {
             if let Some(mac) = identity {
                 by_mac.insert(*mac, out.len());
             }
+            became.push(out.len());
             out.push(device.clone());
         }
     }
@@ -268,7 +275,7 @@ fn coalesce(devices: &[Device], fronting: &HashSet<[u8; 6]>) -> Vec<Device> {
     for device in &mut out {
         device.addresses.sort_by_key(|ip| u8::from(ip.is_ipv6()));
     }
-    out
+    (out, became)
 }
 
 /// One survey being folded into the session.
@@ -287,6 +294,10 @@ struct Fold<'a> {
     /// Records that name a device no source has an address or MAC for.
     unplaced: usize,
     vantage_set: bool,
+    /// Devices this fold joined into others, by the one each became: a
+    /// record placed on a device that a later record merged away is on the
+    /// device that took it in.
+    joined: HashMap<i64, i64>,
 }
 
 impl Fold<'_> {
@@ -327,7 +338,18 @@ impl Fold<'_> {
     fn merge(&mut self, keep: i64, absorb: i64) -> Result<(), CoreError> {
         identity::merge_hosts(self.conn, keep, absorb)?;
         self.known.rekey(absorb, keep);
+        if keep != absorb {
+            self.joined.insert(absorb, keep);
+        }
         Ok(())
+    }
+
+    /// The device `host` is now, after whatever joins came later.
+    fn current(&self, mut host: i64) -> i64 {
+        while let Some(kept) = self.joined.get(&host) {
+            host = *kept;
+        }
+        host
     }
 
     /// Make `address` one of `host`'s: its own if it has none yet, a
@@ -644,11 +666,33 @@ impl Fold<'_> {
         Ok(())
     }
 
-    fn fold_device(&mut self, device: &Device) -> Result<(), CoreError> {
+    /// What scripts printed about the device and about each of its ports.
+    fn put_scripts(&self, host: i64, device: &Device) -> Result<(), CoreError> {
+        for script in &device.scripts {
+            scans::put_script(self.conn, host, self.source_id, 0, "", script)?;
+        }
+        for service in &device.services {
+            for script in &service.scripts {
+                scans::put_script(
+                    self.conn,
+                    host,
+                    self.source_id,
+                    service.port,
+                    service.transport.name(),
+                    script,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fold one record in. Returns the device it was placed on, or `None`
+    /// for a record that could not be placed.
+    fn fold_device(&mut self, device: &Device) -> Result<Option<i64>, CoreError> {
         let seen = device.seen.unwrap_or(self.stamp);
         let Some(host) = self.place(device, seen)? else {
             self.unplaced += 1;
-            return Ok(());
+            return Ok(None);
         };
         self.devices += 1;
         self.sight(host, seen)?;
@@ -694,12 +738,24 @@ impl Fold<'_> {
         for service in &device.services {
             self.put_service(host, service, seen)?;
         }
+        self.put_scripts(host, device)?;
         self.put_route(host, device, seen)?;
         if device.is_vantage {
             self.mark_vantage(host, device.addresses.first().copied(), seen)?;
         }
-        Ok(())
+        Ok(Some(host))
     }
+}
+
+/// What folding a survey in did.
+struct Folded {
+    devices: usize,
+    new_devices: usize,
+    services: usize,
+    unplaced: usize,
+    /// For each device of the survey, in its order, the device of the
+    /// session it is; `None` for one that could not be placed.
+    hosts: Vec<Option<i64>>,
 }
 
 /// Fold `survey` into the session as source `source_id`.
@@ -709,11 +765,11 @@ fn fold(
     source_id: i64,
     label: &str,
     file_time: f64,
-) -> Result<(usize, usize, usize, usize), CoreError> {
+) -> Result<Folded, CoreError> {
     let from = survey.run.started.unwrap_or(file_time);
     let stamp = (from, survey.run.finished.unwrap_or(from).max(from));
     let fronting = fronting_macs(&survey.devices);
-    let devices = coalesce(&survey.devices, &fronting);
+    let (devices, became) = coalesce(&survey.devices, &fronting);
     let mut fold = Fold {
         conn,
         known: Known::load(conn)?,
@@ -727,9 +783,11 @@ fn fold(
         services: 0,
         unplaced: 0,
         vantage_set: false,
+        joined: HashMap::new(),
     };
+    let mut placed: Vec<Option<i64>> = Vec::with_capacity(devices.len());
     for device in &devices {
-        fold.fold_device(device)?;
+        placed.push(fold.fold_device(device)?);
     }
     // A vantage point the file names without describing (Nessus's
     // "Scanner IP") is still a machine on the network.
@@ -744,7 +802,17 @@ fn fold(
         }
     }
     sources::set_counts(conn, source_id, fold.devices, fold.services)?;
-    Ok((fold.devices, fold.new_devices, fold.services, fold.unplaced))
+    let hosts = became
+        .iter()
+        .map(|record| placed[*record].map(|host| fold.current(host)))
+        .collect();
+    Ok(Folded {
+        devices: fold.devices,
+        new_devices: fold.new_devices,
+        services: fold.services,
+        unplaced: fold.unplaced,
+        hosts,
+    })
 }
 
 fn modified_time(path: &Path) -> f64 {
@@ -759,15 +827,28 @@ fn modified_time(path: &Path) -> f64 {
 /// A key for a file whose format records no run of its own: the same bytes
 /// dropped twice are the same source.
 fn content_key(format: Format, path: &Path) -> Result<String, CoreError> {
-    let bytes = std::fs::read(path)?;
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let hash = content_hash(file, len)?;
+    Ok(format!("file|{}|{len}|{hash:016x}", format.id()))
+}
+
+/// The hash a byte slice holding all of `source` has, which is its length
+/// and then its bytes, made a piece at a time: a report of hundreds of
+/// megabytes is keyed without being held in memory. `len` is how many
+/// bytes `source` will give.
+fn content_hash(mut source: impl std::io::Read, len: u64) -> Result<u64, CoreError> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Ok(format!(
-        "file|{}|{}|{:016x}",
-        format.id(),
-        bytes.len(),
-        hasher.finish()
-    ))
+    hasher.write_usize(len as usize);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let read = source.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hasher.write(&chunk[..read]);
+    }
+    Ok(hasher.finish())
 }
 
 fn session_totals(conn: &Connection) -> Result<(usize, usize), CoreError> {
@@ -794,6 +875,50 @@ fn outcome(conn: &Connection, source: SourceSummary) -> Result<Imported, CoreErr
     })
 }
 
+/// Decide what a file is to the source `same`, which the session already
+/// has from the same run of the tool. `own` is the row the file was read
+/// into. Returns the row its devices are to be folded in under, or `None`
+/// when the session already has all of it and nothing of the file is kept
+/// (`summary` then says which file covers it).
+///
+/// The richer file wins: a poorer or equal one adds nothing, a richer one
+/// takes the poorer one's place. The exception is the same file as an
+/// older build read it, which kept less of it than there is to keep: the
+/// file is then read again into the row it already has, so the name the
+/// user gave it, its place in the list and whether it is hidden stay as
+/// they are. Its devices are found again by address and MAC, and what was
+/// not kept before is added.
+fn settle_same_run(
+    tx: &Connection,
+    same: sources::SameRun,
+    format: Format,
+    own: i64,
+    has_devices: bool,
+    summary: &mut SourceSummary,
+) -> Result<Option<i64>, CoreError> {
+    let known_richness = same.format.map_or(0, |f| f.info().richness);
+    let outdated = same.format == Some(format) && same.reader < sources::READER;
+    if known_richness >= format.info().richness && !outdated {
+        summary.duplicate_of = Some(same.label);
+        return Ok(None);
+    }
+    if outdated && has_devices {
+        scans::adopt(tx, own, same.id)?;
+        sources::discard(tx, own)?;
+        sources::set_reader(tx, same.id)?;
+        summary.notes.push(
+            "This file was already in the project, read by an older purdungeon that kept less \
+             of it. It was read again: what it says beyond devices and open ports is now there \
+             too."
+                .to_string(),
+        );
+        return Ok(Some(same.id));
+    }
+    sources::remove(tx, same.id)?;
+    summary.replaced = Some(same.label);
+    Ok(Some(own))
+}
+
 /// Read a scan result, table or inventory and fold it into the session. The
 /// whole file is one transaction: a failure leaves the session as it was.
 ///
@@ -801,6 +926,12 @@ fn outcome(conn: &Connection, source: SourceSummary) -> Result<Imported, CoreErr
 /// output files, the richer file wins: a poorer one arriving later adds
 /// nothing and says which file covers it, a richer one takes the poorer
 /// one's place.
+///
+/// The file's row in `sources` is written before the file is read. What a
+/// vulnerability scan found is too much to hold until the end, so it is
+/// written as it is read, and every row of it names its source; what the
+/// row says of the run is filled in afterwards. A file that turns out to
+/// add nothing takes the row back out with it.
 pub fn import(
     path: &Path,
     format: Format,
@@ -808,6 +939,26 @@ pub fn import(
     progress: &AtomicU64,
 ) -> Result<Imported, CoreError> {
     let file_time = modified_time(path);
+    let label = sources::label_for(path);
+    let info = format.info();
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let source_id = sources::insert(
+        &tx,
+        &NewSource {
+            kind: info.kind,
+            format: info.id,
+            tool: info.tool,
+            tool_version: None,
+            label: &label,
+            path: path.to_str(),
+            args: None,
+            run_key: None,
+            started: Some(file_time),
+            finished: Some(file_time),
+            time_known: false,
+        },
+    )?;
     let mut survey = formats::read(
         format,
         path,
@@ -815,13 +966,12 @@ pub fn import(
             progress,
             file_time,
         },
+        &mut FindingWriter::new(&tx, source_id),
     )?;
     let run_key = match survey.run.key.take() {
         Some(key) => key,
         None => content_key(format, path)?,
     };
-    let label = sources::label_for(path);
-    let info = format.info();
     let mut summary = SourceSummary {
         id: None,
         format: info.id.to_string(),
@@ -837,31 +987,30 @@ pub fn import(
         notes: std::mem::take(&mut survey.notes),
     };
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(same) = sources::find_run(&tx, &run_key)? {
-        let known_richness = same.format.map_or(0, |f| f.info().richness);
-        if known_richness >= info.richness {
-            summary.duplicate_of = Some(same.label);
-            return outcome(&tx, summary);
+    let alias = survey.run.alias.as_deref();
+    let mut source_id = source_id;
+    if let Some(same) = sources::find_run(&tx, &run_key, alias, info.id)? {
+        let has_devices = !survey.devices.is_empty();
+        match settle_same_run(&tx, same, format, source_id, has_devices, &mut summary)? {
+            Some(id) => source_id = id,
+            // Nothing of this file is kept: the transaction goes unfinished,
+            // and with it the file's row and everything read into it.
+            None => return outcome(&tx, summary),
         }
-        sources::remove(&tx, same.id)?;
-        summary.replaced = Some(same.label);
     }
     if survey.devices.is_empty() {
+        sources::discard(&tx, source_id)?;
         tx.commit()?;
         return outcome(conn, summary);
     }
-    let source_id = sources::insert(
+    sources::set_run(
         &tx,
-        &NewSource {
-            kind: info.kind,
-            format: info.id,
-            tool: info.tool,
+        source_id,
+        &RunInfo {
             tool_version: survey.run.tool_version.as_deref(),
-            label: &label,
-            path: path.to_str(),
             args: survey.run.args.as_deref(),
-            run_key: Some(&run_key),
+            run_key: &run_key,
+            run_alias: alias,
             started: survey.run.started.or(Some(file_time)),
             finished: survey
                 .run
@@ -871,12 +1020,13 @@ pub fn import(
             time_known: survey.run.started.is_some(),
         },
     )?;
-    let (devices, new_devices, services, unplaced) =
-        fold(&tx, &survey, source_id, &label, file_time)?;
+    let folded = fold(&tx, &survey, source_id, &label, file_time)?;
+    scans::place_findings(&tx, source_id, &survey.records, &folded.hosts)?;
     summary.id = Some(source_id);
-    summary.devices = devices;
-    summary.new_devices = new_devices;
-    summary.services = services;
+    summary.devices = folded.devices;
+    summary.new_devices = folded.new_devices;
+    summary.services = folded.services;
+    let unplaced = folded.unplaced;
     if unplaced > 0 {
         summary.skipped.empty += unplaced;
         summary.notes.push(format!(
@@ -923,9 +1073,47 @@ mod tests {
         let fronting = fronting_macs(&devices);
         assert!(fronting.contains(&router));
         assert!(!fronting.contains(&nic));
-        let merged = coalesce(&devices, &fronting);
+        let (merged, became) = coalesce(&devices, &fronting);
         assert_eq!(merged.len(), 4, "the dual-stacked interface is one device");
         assert_eq!(merged[3].addresses.len(), 2);
         assert!(merged[3].addresses[0].is_ipv4());
+        // Each record given is accounted for: the last two are one device.
+        assert_eq!(became, [0, 1, 2, 3, 3]);
+    }
+
+    /// A file is keyed by its content so that the same file dropped twice
+    /// is one source. The key is made without holding the file, and must
+    /// be the key the file had when it was read whole: projects have it
+    /// stored.
+    #[test]
+    fn a_file_is_keyed_by_its_content_a_piece_at_a_time() {
+        use std::hash::Hash;
+
+        /// Hands its bytes out a few at a time, as a file does not.
+        struct Trickle<'a>(&'a [u8]);
+        impl std::io::Read for Trickle<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(buf.len()).min(7);
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        for len in [0usize, 1, 7, 8, 9, 4096, 200_000] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let mut whole = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut whole);
+            let expected = whole.finish();
+            assert_eq!(
+                content_hash(&bytes[..], len as u64).unwrap(),
+                expected,
+                "{len} bytes"
+            );
+            assert_eq!(
+                content_hash(Trickle(&bytes), len as u64).unwrap(),
+                expected,
+                "{len} bytes, a few at a time"
+            );
+        }
     }
 }

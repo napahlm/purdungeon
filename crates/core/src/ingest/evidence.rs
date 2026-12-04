@@ -45,6 +45,22 @@ pub mod kind {
     pub const VLAN: &str = "vlan";
     /// The device ran the scan or produced the table a source holds.
     pub const VANTAGE: &str = "vantage";
+    /// An operating system a scanner offered as a guess. Its confidence is
+    /// the scanner's own accuracy for that guess, not a trust figure: a
+    /// scan lists several, and `os` is the one it settled on.
+    pub const OS_GUESS: &str = "os-guess";
+    /// How long the device has been up, as a scanner worked it out.
+    pub const UPTIME: &str = "uptime";
+    /// How many hops the device is from the scanner.
+    pub const DISTANCE: &str = "distance";
+    /// Whether a scan logged in to the device (`true`) or only looked at it
+    /// from outside (`false`), and the protocol it logged in over.
+    pub const CREDENTIALED_SCAN: &str = "credentialed-scan";
+    pub const LOCAL_CHECKS: &str = "local-checks";
+    /// Identifiers the machine or a management tool gives it.
+    pub const BIOS_UUID: &str = "bios-uuid";
+    pub const HOST_UUID: &str = "host-uuid";
+    pub const EPO_GUID: &str = "epo-guid";
 }
 
 /// One thing a protocol said about a device, with how far to trust it.

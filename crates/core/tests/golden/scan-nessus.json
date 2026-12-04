@@ -41,10 +41,16 @@
       "services": [
         "1433/tcp mssql"
       ],
+      "findings": [
+        "info 10144 Microsoft SQL Server TCP/IP Listener Detection @1433/tcp (plant.nessus)",
+        "info 10287 Traceroute Information (plant.nessus)"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "device-type=general-purpose (nessus)",
         "hostname=hist01.plant.example (nessus)",
-        "os=Microsoft Windows Server 2019 Standard (nessus)"
+        "os=Microsoft Windows Server 2019 Standard (nessus)",
+        "os-guess=Microsoft Windows Server 2019 Standard (nessus)"
       ],
       "seen_by": [
         "plant.nessus"
@@ -65,12 +71,23 @@
         "102/tcp s7comm",
         "502/tcp modbus"
       ],
+      "findings": [
+        "high 99999 Example High Severity Finding @80/tcp CVE-0000-0000 (plant.nessus)",
+        "info 35716 Ethernet Card Manufacturer Detection (plant.nessus)",
+        "info 10107 HTTP Server Type and Version @80/tcp (plant.nessus)",
+        "info 23817 Modbus/TCP Coil Access @502/tcp (plant.nessus)",
+        "info 11219 Nessus SYN scanner @102/tcp (plant.nessus)",
+        "info 19506 Nessus Scan Information (plant.nessus)",
+        "info 22964 Service Detection @80/tcp (plant.nessus)"
+      ],
+      "marks": "3 open, 0 critical, 1 high",
       "evidence": [
         "cpe=cpe:/h:siemens:simatic_s7-300 (nessus)",
         "device-type=embedded (nessus)",
         "hostname=plc-line1.plant.example (nessus)",
         "mac=00:1b:1b:44:55:66 (nessus)",
         "os=Siemens SIMATIC S7-300 (nessus)",
+        "os-guess=Siemens SIMATIC S7-300 (nessus)",
         "vendor=Siemens AG (nessus:35716)"
       ],
       "seen_by": [
@@ -91,6 +108,12 @@
         "22/tcp ssh [SSH-2.0-dropbear_2019.78]",
         "161/udp snmp"
       ],
+      "findings": [
+        "info 54615 Device Type (plant.nessus)",
+        "info 10800 SNMP Query System Information Disclosure @161/udp (plant.nessus)",
+        "info 10267 SSH Server Type and Version Information @22/tcp (plant.nessus)"
+      ],
+      "marks": "2 open, 0 critical, 0 high",
       "evidence": [
         "contact=controls@plant.example (nessus:10800)",
         "description=Hirschmann Rail Switch RS20 & firmware 09.0.04 (nessus:10800)",
@@ -120,6 +143,13 @@
         "445/tcp smb",
         "3389/tcp rdp"
       ],
+      "findings": [
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (plant.nessus)",
+        "info 11936 OS Identification (plant.nessus)",
+        "info 10940 Remote Desktop Protocol Service Detection @3389/tcp (plant.nessus)",
+        "info 10150 Windows NetBIOS / SMB Remote Host Information Disclosure @137/udp (plant.nessus)"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
       "evidence": [
         "device-type=general-purpose (nessus)",
         "domain=PLANT (nessus:10150)",
@@ -127,7 +157,8 @@
         "hostname=HMI-01 (nessus:10150)",
         "mac=00:0c:29:aa:bb:cc (nessus)",
         "os=Microsoft Windows 10 Enterprise (nessus:11936)",
-        "os=Microsoft Windows 10 Enterprise (nessus)"
+        "os=Microsoft Windows 10 Enterprise (nessus)",
+        "os-guess=Microsoft Windows 10 Enterprise (nessus)"
       ],
       "seen_by": [
         "plant.nessus"
@@ -174,5 +205,8 @@
     "192.168.10.200 -> 192.168.10.254 x1",
     "192.168.10.254 -> 10.0.0.1 x1"
   ],
-  "questions": []
+  "questions": [],
+  "scan_findings": [
+    "medium: High-severity vulnerabilities on 1 device - A vulnerability scan rated 1 finding high. Most widespread: Example High Severity Finding (1 device). (192.168.10.1)"
+  ]
 }

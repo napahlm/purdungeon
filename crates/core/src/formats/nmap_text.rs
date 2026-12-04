@@ -10,14 +10,22 @@
 //! and the traced route. It is read a line at a time; what a line means
 //! depends on how it starts and on the block it is in.
 //!
+//! Both are text, and text gets handled: pasted out of a terminal, a
+//! report or a ticket before it is saved again. So neither reader depends
+//! on what that loses. Lines pushed in by a shared indentation are read as
+//! if they were not (see [`dedent`]), a port table whose padding is gone is
+//! read word by word, and grepable fields whose tabs became spaces are
+//! told apart by their labels (see [`grepable_fields`]).
+//!
 //! The dates in the headers are the scanner's local time with no zone (see
 //! [`parse_asctime`]), and hosts are not timed one by one, so a device is
 //! only known to have been seen between the start of the scan and its end.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
-use super::model::{Claim, Device, Hop, Service, Survey, Transport, PROBED_CONFIDENCE};
+use super::model::{Claim, Device, Hop, Script, Service, Survey, Transport, PROBED_CONFIDENCE};
 use super::text::{epoch, is_device_address, non_empty, parse_asctime, parse_ip, parse_mac};
 use super::{masscan, nmap_scripts, nmap_xml, Format};
 use crate::ingest::evidence::kind;
@@ -66,7 +74,32 @@ impl<'t> Header<'t> {
 /// Whether a line of grepable output has a `Host:` field. nmap puts it
 /// first; masscan puts a `Timestamp:` before it.
 fn has_host_field(line: &str) -> bool {
-    line.split('\t').any(|field| field.starts_with("Host: "))
+    grepable_fields(line).iter().any(|(key, _)| *key == "Host")
+}
+
+/// The text with the indentation its lines share taken off. Output pasted
+/// out of a report, a ticket or a chat arrives with every line pushed in by
+/// the same amount, and everything below reads a line by how it starts.
+/// The first line is left out of the count: the caller may already have
+/// trimmed it.
+fn dedent(text: &str) -> Cow<'_, str> {
+    let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let shared = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .skip(1)
+        .map(indent)
+        .min()
+        .unwrap_or(0);
+    if shared == 0 {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        out.push_str(&line[indent(line).min(shared)..]);
+        out.push('\n');
+    }
+    Cow::Owned(out)
 }
 
 /// Which of the text outputs `text` is, if any.
@@ -77,6 +110,7 @@ fn has_host_field(line: &str) -> bool {
 /// from a terminal has no header: it opens with `Starting Nmap`, or, when
 /// only part of it was copied, at least has a host's report line.
 pub fn sniff(text: &str, extension: Option<&str>) -> Option<Format> {
+    let text = &*dedent(text);
     let first = text.lines().next().unwrap_or_default();
     if first.starts_with("# Masscan") {
         let mut records = text
@@ -316,13 +350,65 @@ fn grepable_banner(device: &mut Device, port: &str, label: &str, banner: &str) {
     device.add_service(service);
 }
 
+/// The fields a line of grepable output is made of, as nmap and masscan
+/// label them.
+const GREPABLE_LABELS: &[&str] = &[
+    "Timestamp",
+    "Host",
+    "Status",
+    "Ports",
+    "Protocols",
+    "Ignored State",
+    "OS",
+    "Seq Index",
+    "IP ID Seq",
+    "Port",
+    "Service",
+    "Banner",
+];
+
+/// The `Key: value` fields of a line of grepable output.
+///
+/// The tools separate them with tabs. A line that has been through a
+/// terminal's clipboard or an editor that turns tabs into spaces has none
+/// left, and split on tabs it would be one field: a host named after the
+/// whole rest of the line, with no ports. So without tabs a field ends
+/// where the next of the tools' own labels begins. A banner is the last
+/// field and is free text (an HTTP banner has a `Host:` of its own), so
+/// nothing is looked for after it.
+fn grepable_fields(line: &str) -> Vec<(&str, &str)> {
+    if line.contains('\t') {
+        return line
+            .split('\t')
+            .filter_map(|field| field.split_once(':'))
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .collect();
+    }
+    let mut starts: Vec<(usize, &str)> = Vec::new();
+    for label in GREPABLE_LABELS {
+        for (at, _) in line.match_indices(label) {
+            let after = &line[at + label.len()..];
+            let begins = at == 0 || line[..at].ends_with(' ');
+            if begins && (after.starts_with(": ") || after == ":") {
+                starts.push((at, label));
+            }
+        }
+    }
+    starts.sort_unstable();
+    if let Some(banner) = starts.iter().position(|(_, label)| *label == "Banner") {
+        starts.truncate(banner + 1);
+    }
+    let mut fields = Vec::with_capacity(starts.len());
+    for (i, (at, label)) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(line.len(), |(next, _)| *next);
+        fields.push((*label, line[at + label.len() + 1..end].trim()));
+    }
+    fields
+}
+
 /// One host line of grepable output. `false` when the line is not one.
 fn grepable_line(roster: &mut Roster, line: &str) -> bool {
-    let fields: Vec<(&str, &str)> = line
-        .split('\t')
-        .filter_map(|field| field.split_once(':'))
-        .map(|(key, value)| (key.trim(), value.trim()))
-        .collect();
+    let fields = grepable_fields(line);
     let field = |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let Some((address, name)) = field("Host").and_then(grepable_host) else {
         return false;
@@ -343,8 +429,13 @@ fn grepable_line(roster: &mut Roster, line: &str) -> bool {
     }
     // Only exact matches are printed here, joined with `|` when several
     // fingerprints fit equally well; the first is as good as any.
-    if let Some(os) = field("OS").and_then(|all| all.split('|').next()) {
-        device.claim(Claim::new(kind::OS, os.trim(), 0.6));
+    if let Some(all) = field("OS") {
+        if let Some(os) = all.split('|').next() {
+            device.claim(Claim::new(kind::OS, os.trim(), 0.6));
+        }
+        for os in all.split('|') {
+            device.claim(nmap_scripts::os_guess(os, 100.0));
+        }
     }
     if let Some(at) = field("Timestamp").and_then(|t| t.parse::<u64>().ok()) {
         if at > 0 {
@@ -482,8 +573,23 @@ struct HostDraft<'t> {
     /// The script whose output is being collected: its id and the text so
     /// far.
     script: Option<(String, String)>,
+    /// What the scripts being read were run against.
+    scripts_of: ScriptsOf,
     /// Inside the `TRACEROUTE` table, which runs to the next empty line.
     in_trace: bool,
+}
+
+/// What a script's output belongs to: nmap prints a script under the row
+/// of the port it was run against, and the host's own after `Host script
+/// results:`.
+#[derive(Clone, Copy)]
+enum ScriptsOf {
+    Host,
+    /// The open port whose row came last.
+    Port(u16, Transport),
+    /// A port that is not kept (closed, filtered). What ran against it is
+    /// not kept either, as in the XML, where it goes with its `<port>`.
+    DroppedPort,
 }
 
 /// The target of a report line, `NAME (ADDR)` or `ADDR`.
@@ -528,6 +634,7 @@ fn begin_host<'t>(roster: &mut Roster, target: &str) -> Option<HostDraft<'t>> {
         up: false,
         columns: None,
         script: None,
+        scripts_of: ScriptsOf::Host,
         in_trace: false,
     })
 }
@@ -552,10 +659,28 @@ fn finish_host(roster: &mut Roster, host: Option<HostDraft<'_>>) {
     }
 }
 
-/// Hand a collected script to the mapping the XML reader uses.
+/// Hand a collected script to the mapping the XML reader uses, and keep
+/// what it printed with the port it was run against, or with the host.
 fn close_script(draft: &mut HostDraft<'_>) {
-    if let Some((id, output)) = draft.script.take() {
-        nmap_scripts::apply(&mut draft.device, &id, &output);
+    let Some((id, output)) = draft.script.take() else {
+        return;
+    };
+    nmap_scripts::apply(&mut draft.device, &id, &output);
+    let Some(script) = Script::new(&id, &output) else {
+        return;
+    };
+    match draft.scripts_of {
+        ScriptsOf::Host => draft.device.add_script(script),
+        ScriptsOf::Port(port, transport) => {
+            let services = &mut draft.device.services;
+            if let Some(service) = services
+                .iter_mut()
+                .find(|service| service.port == port && service.transport == transport)
+            {
+                service.add_script(script);
+            }
+        }
+        ScriptsOf::DroppedPort => {}
     }
 }
 
@@ -594,6 +719,7 @@ fn port_line(draft: &mut HostDraft<'_>, line: &str) -> bool {
     let cells = columns
         .and_then(|columns| columns.cells(line))
         .unwrap_or_else(|| loose_cells(line, columns));
+    draft.scripts_of = ScriptsOf::DroppedPort;
     if cells.state == "open" {
         let mut service = Service::open(port, transport);
         service.name = service_name(cells.service);
@@ -602,6 +728,7 @@ fn port_line(draft: &mut HostDraft<'_>, line: &str) -> bool {
             service.confidence = PROBED_CONFIDENCE;
         }
         draft.device.add_service(service);
+        draft.scripts_of = ScriptsOf::Port(port, transport);
     }
     true
 }
@@ -625,14 +752,23 @@ fn mac_address(device: &mut Device, value: &str) {
     }
 }
 
-/// The best of `Microsoft Windows Server 2019 (96%), Microsoft Windows 10
-/// 1909 (93%)`, with its accuracy. Guesses are listed best first. A name
-/// may have parentheses of its own, so the percentage is found first.
-fn best_guess(guesses: &str) -> Option<(&str, f64)> {
-    let end = guesses.find("%)")?;
-    let open = guesses[..end].rfind(" (")?;
-    let accuracy = guesses[open + 2..end].parse::<u8>().ok()?;
-    Some((guesses[..open].trim(), f64::from(accuracy)))
+/// The guesses of `Microsoft Windows Server 2019 (96%), Microsoft Windows 10
+/// 1909 (93%)`, each with its accuracy, best first as nmap lists them. A
+/// name may have parentheses and commas of its own, so each guess is found
+/// by the percentage it ends with.
+fn rated_guesses(guesses: &str) -> Vec<(&str, f64)> {
+    let mut found = Vec::new();
+    let mut rest = guesses;
+    while let Some(end) = rest.find("%)") {
+        let guess = &rest[..end];
+        let rated = guess.rfind(" (").and_then(|open| {
+            let accuracy = guess[open + 2..].parse::<u8>().ok()?;
+            Some((guess[..open].trim(), f64::from(accuracy)))
+        });
+        found.extend(rated);
+        rest = rest[end + 2..].trim_start_matches([',', ' ']);
+    }
+    found
 }
 
 /// `Service Info: Host: HIST01; OS: Windows; Device: specialized; CPE: ...`:
@@ -673,14 +809,29 @@ fn fact_line(device: &mut Device, line: &str) {
         "OS details" => {
             let first = value.split(", ").next().unwrap_or(value);
             device.claim(Claim::new(kind::OS, first, OS_CONFIDENCE));
+            for exact in value.split(", ") {
+                device.claim(nmap_scripts::os_guess(exact, 100.0));
+            }
         }
         "Aggressive OS guesses" => {
-            if let Some((name, accuracy)) = best_guess(value) {
+            let guesses = rated_guesses(value);
+            if let Some((name, accuracy)) = guesses.first() {
                 let confidence = (OS_CONFIDENCE * accuracy / 100.0).clamp(0.0, OS_CONFIDENCE);
-                device.claim(Claim::new(kind::OS, name, confidence));
+                device.claim(Claim::new(kind::OS, *name, confidence));
+            }
+            for (name, accuracy) in guesses {
+                device.claim(nmap_scripts::os_guess(name, accuracy));
             }
         }
         "Service Info" => service_info(device, value),
+        "Uptime guess" => device.claim(nmap_scripts::uptime(value)),
+        // `1 hop`, `3 hops`.
+        "Network Distance" => {
+            let hops = value.split_whitespace().next().and_then(|n| n.parse().ok());
+            if let Some(hops) = hops {
+                device.claim(nmap_scripts::distance(hops));
+            }
+        }
         _ => {}
     }
 }
@@ -775,6 +926,9 @@ fn host_line<'t>(roster: &Roster, draft: &mut HostDraft<'t>, line: &'t str) {
         draft.columns = Some(Columns::read(line));
     } else if line.starts_with("TRACEROUTE") {
         draft.in_trace = true;
+    } else if line.starts_with("Host script results:") {
+        // What follows was run against the host, not the last port.
+        draft.scripts_of = ScriptsOf::Host;
     } else if !port_line(draft, line) {
         fact_line(&mut draft.device, line);
     }
@@ -836,6 +990,7 @@ fn terminal_done(roster: &mut Roster, summary: &str) {
 
 /// Read nmap's normal output, from a file or copied off a terminal.
 pub fn read_normal(text: &str) -> Survey {
+    let text = &*dedent(text);
     let mut roster = Roster::new(Format::NmapNormal);
     let mut host: Option<HostDraft<'_>> = None;
     for line in text.lines() {
@@ -1918,5 +2073,219 @@ Starting Nmap 7.94 at 9999-99-99 99:99
             let survey = read_grepable(grepable, format);
             assert_eq!(survey.devices.len(), 1);
         }
+    }
+}
+
+/// What the readers keep of a scan beyond the open ports, and what they
+/// make of text that was handled before it was saved.
+#[cfg(test)]
+mod scan_detail_tests {
+    use super::*;
+
+    /// A host as `-sV -O -sC` prints it, with scripts under two ports and
+    /// under the host.
+    const HOST: &str = "# Nmap 7.94 scan initiated Mon Nov  2 10:00:00 2026 as: nmap -sV -O -sC 192.168.10.50
+Nmap scan report for 192.168.10.50
+Host is up (0.00028s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+22/tcp   open  ssh           OpenSSH 9.3 (protocol 2.0)
+| ssh-hostkey:
+|   256 3b:5e:0c:91:aa:17:42:d0:6e:55:f1:08:9b:73:2a:c2 (ECDSA)
+|_  256 7a:10:c4:6d:02:be:93:5f:e1:44:38:d7:0a:6c:59:11 (ED25519)
+443/tcp  closed https
+|_ssl-date: TLS randomness does not represent time
+3389/tcp open  ms-wbt-server Microsoft Terminal Services
+|_http-title: Login
+MAC Address: 00:0C:29:AA:BB:CC (VMware)
+Aggressive OS guesses: Microsoft Windows Server 2019 (96%), Microsoft Windows 10 1909 (2004, 20H2) (93%), FreeBSD 13.0-RELEASE (87%)
+Uptime guess: 5.000 days (since Wed Oct 28 09:21:49 2026)
+Network Distance: 2 hops
+
+Host script results:
+| smb-os-discovery:
+|   OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)
+|_  Computer name: HMI-01
+|_nbstat: NetBIOS name: HMI-01, NetBIOS user: <unknown>, NetBIOS MAC: 00:0c:29:aa:bb:cc (VMware)
+
+# Nmap done at Mon Nov  2 10:01:00 2026 -- 1 IP address (1 host up) scanned in 60.00 seconds
+";
+
+    fn scripts(list: &[Script]) -> Vec<(&str, &str)> {
+        list.iter()
+            .map(|script| (script.id.as_str(), script.output.as_str()))
+            .collect()
+    }
+
+    fn claimed<'d>(device: &'d Device, kind: &str) -> Vec<(&'d str, f64)> {
+        device
+            .claims
+            .iter()
+            .filter(|claim| claim.kind == kind)
+            .map(|claim| (claim.value.as_str(), claim.confidence))
+            .collect()
+    }
+
+    #[test]
+    fn scripts_stay_with_the_port_they_were_run_against() {
+        let survey = read_normal(HOST);
+        let device = &survey.devices[0];
+        assert_eq!(device.services.len(), 2);
+        assert_eq!(
+            scripts(&device.services[0].scripts),
+            [(
+                "ssh-hostkey",
+                "  256 3b:5e:0c:91:aa:17:42:d0:6e:55:f1:08:9b:73:2a:c2 (ECDSA)\n  \
+                 256 7a:10:c4:6d:02:be:93:5f:e1:44:38:d7:0a:6c:59:11 (ED25519)"
+            )]
+        );
+        assert_eq!(
+            scripts(&device.services[1].scripts),
+            [("http-title", "Login")]
+        );
+        // The script under the closed port goes with its port, which is
+        // not kept. The ones after `Host script results:` are about the
+        // host, not the port whose row came last.
+        assert_eq!(
+            scripts(&device.scripts),
+            [
+                (
+                    "smb-os-discovery",
+                    "  OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)\n  \
+                     Computer name: HMI-01"
+                ),
+                (
+                    "nbstat",
+                    "NetBIOS name: HMI-01, NetBIOS user: <unknown>, NetBIOS MAC: \
+                     00:0c:29:aa:bb:cc (VMware)"
+                ),
+            ]
+        );
+        // The scripts that describe the device still do.
+        assert!(claimed(device, kind::HOSTNAME)
+            .iter()
+            .any(|(name, _)| *name == "HMI-01"));
+    }
+
+    #[test]
+    fn every_os_guess_is_kept_with_nmaps_own_accuracy() {
+        let survey = read_normal(HOST);
+        let device = &survey.devices[0];
+        // A name with commas and parentheses of its own is one guess.
+        assert_eq!(
+            claimed(device, kind::OS_GUESS),
+            [
+                ("Microsoft Windows Server 2019", 0.96),
+                ("Microsoft Windows 10 1909 (2004, 20H2)", 0.93),
+                ("FreeBSD 13.0-RELEASE", 0.87),
+            ]
+        );
+        // The best of them is still the system the device is taken to run.
+        assert_eq!(
+            claimed(device, kind::OS)[0].0,
+            "Microsoft Windows Server 2019"
+        );
+        assert_eq!(
+            claimed(device, kind::UPTIME),
+            [("5.000 days (since Wed Oct 28 09:21:49 2026)", 0.5)]
+        );
+        assert_eq!(claimed(device, kind::DISTANCE), [("2 hops", 0.9)]);
+
+        // Exact matches, as `OS details` and the grepable output list them.
+        let exact = "Nmap scan report for 192.168.10.7\nHost is up.\n\
+            OS details: Linux 4.15 - 5.8, Linux 5.0 - 5.4\nNetwork Distance: 1 hop\n";
+        let device = &read_normal(exact).devices[0];
+        assert_eq!(
+            claimed(device, kind::OS_GUESS),
+            [("Linux 4.15 - 5.8", 1.0), ("Linux 5.0 - 5.4", 1.0)]
+        );
+        assert_eq!(claimed(device, kind::DISTANCE), [("1 hop", 0.9)]);
+        let grepable =
+            "Host: 192.168.10.7 ()\tPorts: 22/open/tcp//ssh///\tOS: Linux 5.4|Linux 5.10\n";
+        let device = &read_grepable(grepable, Format::NmapGrepable).devices[0];
+        assert_eq!(
+            claimed(device, kind::OS_GUESS),
+            [("Linux 5.4", 1.0), ("Linux 5.10", 1.0)]
+        );
+    }
+
+    const GREPABLE: &str = "# Nmap 7.94 scan initiated Mon Nov  2 10:00:00 2026 as: nmap -sV -O -oG - 192.168.10.0/24\n\
+        Host: 192.168.10.1 (plc-line1.plant.example)\tStatus: Up\n\
+        Host: 192.168.10.1 (plc-line1.plant.example)\tPorts: 80/open/tcp//http//Apache httpd 2.4.41 ((Debian), mod_ssl)/, 445/open/tcp//microsoft-ds//Windows 10 microsoft-ds (workgroup: WORKGROUP)/, 502/open/tcp//mbap///\tIgnored State: closed (997)\tOS: Siemens Simatic 300\tSeq Index: 25\tIP ID Seq: Incremental\n\
+        Host: 192.168.10.9 ()\tStatus: Down\n\
+        # Nmap done at Mon Nov  2 10:05:00 2026 -- 256 IP addresses (1 host up) scanned in 300.00 seconds\n";
+
+    /// A copy through a terminal's clipboard, or an editor set to turn tabs
+    /// into spaces, leaves a grepable file with no tabs in it. It must read
+    /// as it did before: the same devices, the same names and every port.
+    #[test]
+    fn grepable_output_whose_tabs_became_spaces_keeps_its_ports() {
+        let expected = read_grepable(GREPABLE, Format::NmapGrepable);
+        assert_eq!(expected.devices[0].services.len(), 3);
+        for separator in ["    ", " ", "        "] {
+            let handled = GREPABLE.replace('\t', separator);
+            assert_eq!(
+                sniff(&handled, Some("txt")),
+                Some(Format::NmapGrepable),
+                "{separator:?}"
+            );
+            let survey = read_grepable(&handled, Format::NmapGrepable);
+            assert_eq!(survey.devices, expected.devices, "{separator:?}");
+            assert_eq!(survey.skipped, expected.skipped, "{separator:?}");
+        }
+    }
+
+    /// masscan's records use the same grammar, with the timestamp first and
+    /// a banner that is free text.
+    #[test]
+    fn masscan_records_whose_tabs_became_spaces_keep_their_ports_and_banners() {
+        let text = "# Masscan 1.3.2 scan initiated Mon Nov  2 10:00:00 2026\n\
+            Timestamp: 1793613610\tHost: 192.168.10.1 ()\tPorts: 80/open/tcp//http//\n\
+            Host: 192.168.10.1 ()\tPort: 80\tService: http\tBanner: HTTP/1.1 200 OK Host: plc Server: nginx\n";
+        let expected = read_grepable(text, Format::MasscanGrepable);
+        assert_eq!(expected.devices.len(), 1);
+        let handled = text.replace('\t', "  ");
+        assert_eq!(sniff(&handled, None), Some(Format::MasscanGrepable));
+        let survey = read_grepable(&handled, Format::MasscanGrepable);
+        assert_eq!(survey.devices, expected.devices);
+        // The banner's own `Host:` and `Server:` did not start new fields.
+        assert_eq!(
+            survey.devices[0].services[0].product.as_deref(),
+            Some("HTTP/1.1 200 OK Host: plc Server: nginx")
+        );
+    }
+
+    /// Output pasted out of a report, a ticket or a chat has every line
+    /// pushed in. It is the same scan.
+    #[test]
+    fn output_indented_as_a_whole_is_read_as_if_it_were_not() {
+        let expected = read_normal(HOST);
+        for indent in ["    ", "\t", "> "] {
+            let mut pasted = String::new();
+            for line in HOST.lines() {
+                pasted.push_str(indent);
+                pasted.push_str(line);
+                pasted.push('\n');
+            }
+            if indent == "> " {
+                // A quote mark is not indentation: this is not nmap output.
+                assert_eq!(sniff(pasted.trim_start(), Some("txt")), None);
+                continue;
+            }
+            // The detector is handed the text with its start trimmed.
+            assert_eq!(
+                sniff(pasted.trim_start(), Some("txt")),
+                Some(Format::NmapNormal),
+                "{indent:?}"
+            );
+            let survey = read_normal(&pasted);
+            assert_eq!(survey.devices, expected.devices, "{indent:?}");
+            assert_eq!(survey.run.key, expected.run.key, "{indent:?}");
+        }
+        // A script's own indentation is not shared by the lines around it,
+        // and stays.
+        assert!(expected.devices[0].services[0].scripts[0]
+            .output
+            .starts_with("  256 "));
     }
 }

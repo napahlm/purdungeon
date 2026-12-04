@@ -40,8 +40,14 @@ fn state(session: &Session) -> Result<Value, purdungeon_core::CoreError> {
     let hosts = session.hosts()?;
     let mut details = BTreeMap::new();
     let mut modbus = BTreeMap::new();
+    // What the app fetches when a finding is opened, for every finding.
+    let mut findings = BTreeMap::new();
     for host in &hosts {
-        details.insert(host.id, session.host_detail(host.id)?);
+        let detail = session.host_detail(host.id)?;
+        for finding in &detail.findings {
+            findings.insert(finding.id, session.finding_detail(finding.id)?);
+        }
+        details.insert(host.id, detail);
         if host.protocols.contains("modbus") {
             modbus.insert(host.id, session.modbus_host_activity(host.id)?);
         }
@@ -72,6 +78,7 @@ fn state(session: &Session) -> Result<Value, purdungeon_core::CoreError> {
         "questions": session.questions()?,
         "sources": session.sources()?,
         "host_details": details,
+        "finding_details": findings,
         "modbus_hosts": modbus,
         "modbus_conversations": conversations,
     }))

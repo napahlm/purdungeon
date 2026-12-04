@@ -67,6 +67,73 @@ impl Transport {
     }
 }
 
+/// How much of what one script or one plugin printed about one device is
+/// kept, in bytes. Most outputs are a few lines and nearly all are under a
+/// couple of kilobytes; the ones that are not are listings (every package
+/// installed, every share, every certificate in a chain) that run to tens
+/// or hundreds of kilobytes for every device they were made on, and those
+/// are what would make a project as large as the report it came from.
+/// 8 KiB is about 120 lines: the whole of an ordinary output, and enough of
+/// a listing to see what it is. What was left out is said (the full length
+/// is kept beside the text), and the file it came from still has it.
+pub const OUTPUT_CAP: usize = 8 * 1024;
+
+/// The longest any other text of a plugin (its description, its solution)
+/// is kept. These are stored once per file, so the cap only guards against
+/// an element that never ends.
+pub const TEXT_CAP: usize = 64 * 1024;
+
+/// `text` cut at `cap` bytes, on a character boundary.
+#[must_use]
+pub fn clip(text: &str, cap: usize) -> &str {
+    if text.len() <= cap {
+        return text;
+    }
+    let mut end = cap;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// What a scanner's script printed about a port, or about the device as a
+/// whole: the output of an nmap NSE script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    /// The script's own name (`http-title`, `smb-os-discovery`).
+    pub id: String,
+    /// What it printed, cut at [`OUTPUT_CAP`].
+    pub output: String,
+    /// How long the output was before it was cut.
+    pub bytes: usize,
+}
+
+impl Script {
+    /// A script and what it printed, without the empty lines around it.
+    /// `None` for a script that printed nothing.
+    #[must_use]
+    pub fn new(id: &str, output: &str) -> Option<Self> {
+        let id = id.trim();
+        let output = output.trim_start_matches(['\n', '\r']).trim_end();
+        if id.is_empty() || output.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_string(),
+            output: clip(output, OUTPUT_CAP).to_string(),
+            bytes: output.len(),
+        })
+    }
+}
+
+/// Add a script's output unless the same script is already listed: a file
+/// may describe a host twice.
+fn add_script(scripts: &mut Vec<Script>, script: Script) {
+    if !scripts.iter().any(|known| known.id == script.id) {
+        scripts.push(script);
+    }
+}
+
 /// A port a scan found open. Readers keep open ports only: closed and
 /// filtered ones say the device is there, which its record already does, and
 /// UDP's `open|filtered` means nothing answered.
@@ -82,6 +149,8 @@ pub struct Service {
     /// How sure the scanner is of the name: a probed banner is high, a
     /// lookup by port number is low. The port being open is not in doubt.
     pub confidence: f64,
+    /// What scripts run against the port printed.
+    pub scripts: Vec<Script>,
 }
 
 impl Service {
@@ -95,7 +164,13 @@ impl Service {
             version: None,
             extra: None,
             confidence: LOOKUP_CONFIDENCE,
+            scripts: Vec::new(),
         }
+    }
+
+    /// Note what a script run against the port printed.
+    pub fn add_script(&mut self, script: Script) {
+        add_script(&mut self.scripts, script);
     }
 }
 
@@ -126,6 +201,9 @@ pub struct Device {
     /// Names, operating system, model, description, role hints, ...
     pub claims: Vec<Claim>,
     pub services: Vec<Service>,
+    /// What scripts run against the device as a whole printed (nmap's
+    /// `Host script results`).
+    pub scripts: Vec<Script>,
     /// The route the scan traced to this device, nearest hop first. May end
     /// with the device itself, as nmap's does.
     pub route: Vec<Hop>,
@@ -167,6 +245,11 @@ impl Device {
         }
     }
 
+    /// Note what a script run against the device as a whole printed.
+    pub fn add_script(&mut self, script: Script) {
+        add_script(&mut self.scripts, script);
+    }
+
     /// Add an open port, or enrich the one already recorded for it: a tool
     /// may mention a port more than once (masscan writes one record per
     /// port, Nessus one per plugin).
@@ -196,6 +279,9 @@ impl Device {
         if known.extra.is_none() {
             known.extra = service.extra;
         }
+        for script in service.scripts {
+            known.add_script(script);
+        }
     }
 
     /// Fold another record for the same device into this one.
@@ -213,6 +299,9 @@ impl Device {
         }
         for service in more.services {
             self.add_service(service);
+        }
+        for script in more.scripts {
+            self.add_script(script);
         }
         if self.route.is_empty() {
             self.route = more.route;
@@ -250,6 +339,16 @@ pub struct Run {
     /// The same for every output file of one run of the tool, so the three
     /// files `nmap -oA` writes are recognised as one scan.
     pub key: Option<String>,
+    /// A second key, for a tool whose exports do not all carry what the
+    /// first is made of: a Nessus CSV has no host times, so a report and
+    /// its CSV are matched by the scan's name and the start date the scan
+    /// printed for itself.
+    pub alias: Option<String>,
+    /// The earliest start date the scan printed for itself (epoch seconds,
+    /// read as UTC whatever zone it names), and for how many hosts it
+    /// printed one. They only serve the alias.
+    pub stated_start: Option<f64>,
+    pub stated_hosts: usize,
     /// Addresses the file says the scan or table was taken from.
     pub vantage: Vec<IpAddr>,
 }
@@ -283,6 +382,12 @@ pub struct Survey {
     pub skipped: SkippedRecords,
     /// Things worth telling the user about this file, in plain words.
     pub notes: Vec<String>,
+    /// For each host record a reader numbered while it handed findings to a
+    /// [`super::findings::FindingSink`], the device in `devices` the record
+    /// became. `None`
+    /// for a record that described no device. Empty for a format without
+    /// findings.
+    pub records: Vec<Option<usize>>,
 }
 
 impl Survey {
@@ -294,6 +399,7 @@ impl Survey {
             devices: Vec::new(),
             skipped: SkippedRecords::default(),
             notes: Vec::new(),
+            records: Vec::new(),
         }
     }
 

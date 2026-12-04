@@ -1147,3 +1147,203 @@ fn a_traced_route_names_the_way_between_networks() {
     // nothing is claimed about who is next to it.
     assert_eq!(host(&session, "10.0.0.1").gateway_to.len(), 0);
 }
+
+// ── What scans found, kept with the project ─────────────────────────────────
+
+fn station(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/station")
+        .join(name)
+}
+
+/// A project saved by schema version 3: before scans kept what they found
+/// on a device.
+fn version_3_project() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projects/v3-scans.purdungeon")
+}
+
+/// A version 3 project opens in this version with its devices and their
+/// open ports, and with no findings, since that version kept none.
+#[test]
+fn a_version_3_project_opens_with_its_devices_and_ports() {
+    let old = version_3_project();
+    let on_disk = std::fs::read(&old).unwrap();
+    // The fixture is what it says: a version 3 project.
+    assert_eq!(&on_disk[60..64], 3_i32.to_be_bytes());
+
+    let session = Session::open_project(&old).unwrap();
+    let settings = session.settings().unwrap();
+    assert_eq!(settings.name, "Plant north");
+    assert_eq!(
+        settings.networks,
+        [declared("192.168.10.0/24", "Control network")]
+    );
+    assert_eq!(
+        source_labels(&session),
+        ["plant.pcap", "plant.xml", "plant.nessus", "masscan.json"]
+    );
+    let sources = session.sources().unwrap();
+    assert_eq!(sources[2].name.as_deref(), Some("Tenable scan"));
+    assert_eq!(sources[3].display, Display::Dimmed);
+
+    // Its devices, and the ports scans found open on them.
+    assert_eq!(session.hosts().unwrap().len(), 19);
+    let plc = host(&session, "192.168.10.1");
+    assert_eq!(plc.hostname.as_deref(), Some("plc-line1"));
+    assert_eq!(plc.open_ports, 3);
+    let detail = session.host_detail(plc.id).unwrap();
+    let ports: Vec<(u16, &str, Vec<&str>)> = detail
+        .services
+        .iter()
+        .map(|s| {
+            (
+                s.port,
+                s.transport.as_str(),
+                s.tools.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            (80, "tcp", vec!["nmap", "nessus"]),
+            (102, "tcp", vec!["nmap", "nessus", "masscan"]),
+            (502, "tcp", vec!["nessus", "nmap", "masscan"]),
+        ]
+    );
+    assert_eq!(host(&session, "192.168.10.50").open_ports, 4);
+    assert_eq!(session.connections().unwrap().len(), 10);
+    // What that version did not keep is not there, and nothing says it is.
+    assert!(detail.findings.is_empty() && detail.scripts.is_empty());
+    assert_eq!((plc.findings_critical, plc.findings_high), (0, 0));
+    assert!(session
+        .findings()
+        .unwrap()
+        .iter()
+        .all(|f| !f.kind.starts_with("vuln-")));
+
+    // Opening it wrote nothing to it.
+    assert_eq!(std::fs::read(&old).unwrap(), on_disk);
+}
+
+/// Dropping a version 3 project's files again brings in what they say
+/// beyond devices and ports, into the rows the files already have: the
+/// names the user gave, the order, what is greyed out and where the devices
+/// sit all stay as they were.
+#[test]
+fn a_version_3_project_takes_what_scans_found_when_its_files_are_dropped_again() {
+    let dir = TempDir::new();
+    let session = Session::open_project(&version_3_project()).unwrap();
+    let plc = host(&session, "192.168.10.1");
+    let placed = (plc.id, 120.0, -40.0);
+    session
+        .save_node_positions(ViewMode::Network, &[placed])
+        .unwrap();
+    let progress = AtomicU64::new(0);
+    for name in ["plant.nessus", "plant.xml"] {
+        let imported = session.add(&fixture(name), &progress, &|_| {}).unwrap();
+        assert_eq!(imported.source.duplicate_of, None, "{name}");
+        assert_eq!(imported.source.replaced, None, "{name}");
+        assert_eq!(imported.source.new_devices, 0, "{name}");
+        assert!(
+            imported
+                .source
+                .notes
+                .iter()
+                .any(|n| n.contains("read again")),
+            "{name}: {:?}",
+            imported.source.notes
+        );
+    }
+    assert_eq!(
+        source_labels(&session),
+        ["plant.pcap", "plant.xml", "plant.nessus", "masscan.json"]
+    );
+    let sources = session.sources().unwrap();
+    assert_eq!(sources[2].name.as_deref(), Some("Tenable scan"));
+    assert_eq!(sources[3].display, Display::Dimmed);
+    assert_eq!(session.hosts().unwrap().len(), 19);
+    let plc = host(&session, "192.168.10.1");
+    assert_eq!(plc.id, placed.0, "the device is the row it was");
+    assert_eq!(session.node_positions(ViewMode::Network).unwrap(), [placed]);
+    assert_eq!((plc.open_ports, plc.findings_high), (3, 1));
+    let detail = session.host_detail(plc.id).unwrap();
+    assert_eq!(detail.findings.len(), 7);
+    assert_eq!(detail.findings[0].sources, ["Tenable scan"]);
+    let s7 = detail.services.iter().find(|s| s.port == 102).unwrap();
+    assert_eq!(s7.scripts.len(), 1);
+    assert_eq!(s7.scripts[0].id, "s7-info");
+    // A second time they are what they were before this version: already
+    // there.
+    let again = session
+        .add(&fixture("plant.nessus"), &progress, &|_| {})
+        .unwrap();
+    assert_eq!(again.source.duplicate_of.as_deref(), Some("Tenable scan"));
+    assert_eq!(session.host_detail(plc.id).unwrap().findings.len(), 7);
+
+    // Saved, it is a project of this version, and opens as it was left.
+    let saved = dir.path("brought up to date.purdungeon");
+    session.save_to(&saved).unwrap();
+    let before = state(&session);
+    drop(session);
+    let header = std::fs::read(&saved).unwrap();
+    assert_eq!(
+        &header[60..64],
+        purdungeon_core::store::schema::SCHEMA_VERSION.to_be_bytes()
+    );
+    assert_eq!(state(&Session::open_project(&saved).unwrap()), before);
+}
+
+/// What a vulnerability scan found is part of the project: it is there
+/// when the project is opened again, texts and all, and goes when its file
+/// is taken out.
+#[test]
+fn findings_are_kept_with_the_project() {
+    let dir = TempDir::new();
+    let session = open(&station("station.xml"));
+    add(&session, &station("station.nessus"));
+    let plc = host(&session, "192.168.20.10");
+    let detail = session.host_detail(plc.id).unwrap();
+    let finding = session.finding_detail(detail.findings[0].id).unwrap();
+    let before = state(&session);
+    let path = dir.path("station.purdungeon");
+    session.save_to(&path).unwrap();
+    drop(session);
+
+    let reopened = Session::open_project(&path).unwrap();
+    assert_eq!(state(&reopened), before);
+    let again = reopened.finding_detail(detail.findings[0].id).unwrap();
+    assert_eq!(json!(again), json!(finding));
+    assert_eq!(
+        again.plugin.name,
+        "Example Controller Firmware Remote Code Execution"
+    );
+    // The scripts and what the scan made of the system came back too.
+    let s7 = reopened.host_detail(plc.id).unwrap();
+    assert!(s7
+        .services
+        .iter()
+        .any(|s| s.scripts.iter().any(|script| script.id == "s7-info")));
+
+    reopened
+        .remove_source(source_id(&reopened, "station.nessus"), &|_| {})
+        .unwrap();
+    assert!(reopened.host_detail(plc.id).unwrap().findings.is_empty());
+    assert!(reopened.finding_detail(detail.findings[0].id).is_err());
+    let emptied = dir.path("without.purdungeon");
+    reopened.save_to(&emptied).unwrap();
+    let saved = rusqlite::Connection::open(&emptied).unwrap();
+    for table in ["scan_findings", "scan_plugins"] {
+        let rows: i64 = saved
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0, "{table}");
+    }
+    // The scan that is still there keeps what its scripts printed.
+    let scripts: i64 = saved
+        .query_row("SELECT COUNT(*) FROM scan_scripts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(scripts, 19);
+}

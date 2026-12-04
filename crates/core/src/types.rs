@@ -457,6 +457,19 @@ pub struct Host {
     pub observed: bool,
     /// Further addresses the device is known at, beyond `ip_address`.
     pub addresses: Vec<String>,
+    /// How many ports scans found open on the device, each counted once.
+    /// What the canvas marks a device with, so like everything it draws
+    /// this follows the files: a port only hidden files know is not
+    /// counted, and the mark is `Dimmed` when every file left behind the
+    /// count is greyed (never `Hidden`: then the count is zero).
+    pub open_ports: i64,
+    pub open_ports_display: Display,
+    /// How many critical and how many high findings vulnerability scans
+    /// have on the device, each check on a port counted once. Counted from
+    /// the files that are not hidden and drawn like the open ports.
+    pub findings_critical: i64,
+    pub findings_high: i64,
+    pub findings_display: Display,
 }
 
 #[derive(Debug, Serialize)]
@@ -534,6 +547,84 @@ pub struct ServiceInfo {
     pub tools: Vec<String>,
     /// The files that reported it.
     pub sources: Vec<String>,
+    /// What scripts run against the port printed.
+    pub scripts: Vec<ScriptOutput>,
+}
+
+/// What a scanner's script printed about a port or a device (an nmap NSE
+/// script), merged across the files that have the same output.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScriptOutput {
+    /// The script's own name (`http-title`).
+    pub id: String,
+    /// What it printed, cut at `formats::model::OUTPUT_CAP`.
+    pub output: String,
+    /// How long the output was in full, in bytes.
+    pub bytes: i64,
+    /// The files that have it.
+    pub sources: Vec<String>,
+}
+
+/// One thing a vulnerability scan found on a device, as a list shows it:
+/// what, where and how severe. The texts behind it are a [`FindingDetail`],
+/// fetched when the finding is opened.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingRow {
+    /// The finding to open for the detail: the one from the latest scan,
+    /// when several files report the same check on the same port.
+    pub id: i64,
+    /// The scanner's number for the check (a Nessus plugin id).
+    pub plugin_id: i64,
+    /// `vulnerability`, or `compliance` for one check of an audit.
+    pub kind: String,
+    pub name: String,
+    pub family: Option<String>,
+    /// 0 informational, 1 low, 2 medium, 3 high, 4 critical.
+    pub severity: u8,
+    /// The port it was found on; 0 for the device as a whole.
+    pub port: u16,
+    /// `tcp`, `udp`, `icmp`, or empty.
+    pub protocol: String,
+    /// The scanner's name for the service on that port.
+    pub service: Option<String>,
+    /// The CVSS base score, version 3 where the plugin has both.
+    pub cvss: Option<f64>,
+    /// Whether an exploit is known to exist.
+    pub exploit: bool,
+    pub cves: Vec<String>,
+    /// A compliance check's outcome: `PASSED`, `FAILED`, `WARNING`, `ERROR`.
+    pub result: Option<String>,
+    /// The files that report it.
+    pub sources: Vec<String>,
+    /// How those files are drawn: hidden when every one of them is hidden,
+    /// greyed when every one left is greyed.
+    pub display: Display,
+}
+
+/// Everything one finding says.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingDetail {
+    pub id: i64,
+    pub host_id: i64,
+    pub severity: u8,
+    pub port: u16,
+    pub protocol: String,
+    pub service: Option<String>,
+    pub result: Option<String>,
+    /// What the check printed for this device, cut at
+    /// `formats::model::OUTPUT_CAP`, and how long it was in full.
+    pub output: Option<String>,
+    pub output_bytes: i64,
+    /// For a compliance check: what the setting was found to be.
+    pub actual_value: Option<String>,
+    pub first_found: Option<String>,
+    pub last_found: Option<String>,
+    pub state: Option<String>,
+    /// What the check is: its texts, scores, references and dates.
+    pub plugin: crate::formats::findings::Plugin,
+    /// The file it is from, and the tool that wrote it.
+    pub source: String,
+    pub tool: String,
 }
 
 /// One source's sighting of a device.
@@ -615,6 +706,10 @@ pub struct HostDetail {
     pub evidence: Vec<Evidence>,
     /// Ports scans found open, by port.
     pub services: Vec<ServiceInfo>,
+    /// What scripts run against the device as a whole printed.
+    pub scripts: Vec<ScriptOutput>,
+    /// What vulnerability scans found on the device, most severe first.
+    pub findings: Vec<FindingRow>,
     /// Which sources saw the device, in the order they were added.
     pub sightings: Vec<HostSighting>,
     /// The route a scan traced to this device, nearest hop first; empty when

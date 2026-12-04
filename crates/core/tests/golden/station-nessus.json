@@ -1,0 +1,193 @@
+{
+  "sources": [
+    {
+      "label": "station.nessus",
+      "format": "nessus",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.8.3",
+      "devices": 4,
+      "services": 12,
+      "vantage": "192.168.20.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.20.10",
+      "further_addresses": [],
+      "mac": "28:63:36:8a:20:10",
+      "vendor": null,
+      "hostname": "plc-pump1.station.example",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on s7comm (nessus); not seen answering requests",
+      "services": [
+        "80/tcp http",
+        "102/tcp s7comm",
+        "443/tcp http"
+      ],
+      "findings": [
+        "critical 990001 Example Controller Firmware Remote Code Execution @102/tcp cvss 9.8 exploit CVE-2000-10001,CVE-2000-10002 (station.nessus)",
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 8.8 (station.nessus)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp cvss 6.5 (station.nessus)",
+        "info 11219 Nessus SYN scanner @80/tcp (station.nessus)",
+        "info 11219 Nessus SYN scanner @102/tcp (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)",
+        "info 11936 OS Identification (station.nessus)"
+      ],
+      "marks": "3 open, 1 critical, 1 high",
+      "evidence": [
+        "cpe=cpe:/h:siemens:simatic_s7-1200 (nessus)",
+        "credentialed-scan=false (nessus)",
+        "device-type=embedded (nessus)",
+        "hostname=plc-pump1.station.example (nessus)",
+        "mac=28:63:36:8a:20:10 (nessus)",
+        "os=Siemens SIMATIC S7-1200 (nessus:11936)",
+        "os=Siemens SIMATIC S7-1200 (nessus)",
+        "os-guess=Siemens SIMATIC S7-1200 (nessus)"
+      ],
+      "seen_by": [
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.20",
+      "further_addresses": [],
+      "mac": "00:0c:29:5e:20:14",
+      "vendor": "VMware",
+      "hostname": "HMI-PS4",
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "Microsoft Windows 7 Professional Service Pack 1 host serving rdp, smb, vnc",
+      "services": [
+        "445/tcp smb",
+        "3389/tcp rdp",
+        "5900/tcp vnc"
+      ],
+      "findings": [
+        "critical 990010 Example Operating System Unsupported Version Detection cvss 10 (station.nessus)",
+        "critical 990011 Example SMB Server Remote Code Execution (uncredentialed check) @445/tcp cvss 8.1 exploit CVE-2000-20001,CVE-2000-20002,CVE-2000-20003 (station.nessus)",
+        "high 990012 Example Remote Desktop Weak Encryption @3389/tcp cvss 7.1 CVE-2000-20010 (station.nessus)",
+        "high 21156 1.1.4 Ensure 'Minimum password length' is set to '14 or more character(s)' FAILED (station.nessus)",
+        "medium 990013 Example SMB Signing Not Required @445/tcp cvss 5.3 (station.nessus)",
+        "medium 21156 18.9.1 Review the list of local administrators WARNING (station.nessus)",
+        "low 990014 Example VNC Server Unencrypted Communication @5900/tcp (station.nessus)",
+        "info 21156 2.3.1.1 Ensure 'Accounts: Guest account status' is set to 'Disabled' PASSED (station.nessus)",
+        "info 990015 Example Installed Software Enumeration (credentialed check) (station.nessus)",
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)"
+      ],
+      "marks": "3 open, 2 critical, 1 high",
+      "evidence": [
+        "bios-uuid=4C4C4544-0043-3610-8052-B4C04F4D5932 (nessus)",
+        "cpe=cpe:/o:microsoft:windows_7::sp1:professional (nessus)",
+        "credentialed-scan=true (nessus)",
+        "device-type=general-purpose (nessus)",
+        "epo-guid={A1B2C3D4-0000-4E5F-8A9B-000000000020} (nessus)",
+        "host-uuid=7f1c2a9e-5b3d-4e6f-8a01-2c3d4e5f6a7b (nessus)",
+        "hostname=HMI-PS4 (nessus)",
+        "local-checks=smb (nessus)",
+        "mac=00:0c:29:5e:20:14 (nessus)",
+        "os=Microsoft Windows 7 Professional Service Pack 1 (nessus)",
+        "os-guess=Microsoft Windows 7 Professional Service Pack 1 (nessus)"
+      ],
+      "seen_by": [
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.30",
+      "further_addresses": [],
+      "mac": "00:50:56:9c:20:30",
+      "vendor": "VMware",
+      "hostname": "hist-ps4.station.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on postgres (nessus); no database traffic seen",
+      "services": [
+        "22/tcp ssh [SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6]",
+        "5432/tcp postgres"
+      ],
+      "findings": [
+        "high 990020 Example Database Server Multiple Vulnerabilities @5432/tcp cvss 8.8 CVE-2000-30001 (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)",
+        "info 10267 SSH Server Type and Version Information @22/tcp (station.nessus)"
+      ],
+      "marks": "2 open, 0 critical, 1 high",
+      "evidence": [
+        "credentialed-scan=false (nessus)",
+        "device-type=general-purpose (nessus)",
+        "hostname=hist-ps4.station.example (nessus)",
+        "mac=00:50:56:9c:20:30 (nessus)",
+        "os=Linux Kernel 5.15 on Ubuntu 22.04 (jammy) (nessus)",
+        "os-guess=Linux Kernel 5.15 on Ubuntu 22.04 (jammy) (nessus)",
+        "os-guess=Linux Kernel 5.4 on Ubuntu 20.04 (focal) (nessus)"
+      ],
+      "seen_by": [
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.40",
+      "further_addresses": [],
+      "mac": "00:a0:45:7b:20:40",
+      "vendor": "Phoenix Contact",
+      "hostname": null,
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "nessus identifies it as \"switch\"",
+      "services": [
+        "23/tcp telnet",
+        "80/tcp http",
+        "161/udp snmp",
+        "443/tcp http"
+      ],
+      "findings": [
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 8.8 (station.nessus)",
+        "high 990031 Example SNMP Agent Default Community Name (public) @161/udp cvss 7.5 exploit CVE-2000-40001 (station.nessus)",
+        "high 990030 Example Unencrypted Telnet Server @23/tcp cvss 7.5 (station.nessus)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp cvss 6.5 (station.nessus)"
+      ],
+      "marks": "4 open, 0 critical, 3 high",
+      "evidence": [
+        "credentialed-scan=false (nessus)",
+        "device-type=switch (nessus)",
+        "mac=00:a0:45:7b:20:40 (nessus)"
+      ],
+      "seen_by": [
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine station.nessus was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=station.nessus (nessus)"
+      ],
+      "seen_by": [
+        "station.nessus"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": [],
+  "scan_findings": [
+    "high: Critical vulnerabilities on 2 devices - A vulnerability scan rated 3 findings critical. Most widespread: Example Controller Firmware Remote Code Execution (1 device), Example Operating System Unsupported Version Detection (1), Example SMB Server Remote Code Execution (uncredentialed check) (1). (192.168.20.10, 192.168.20.20)",
+    "high: Exploit available for 3 findings - On 3 devices, a scan found weaknesses that a public exploit or a module of an exploit framework exists for. Most widespread: Example Controller Firmware Remote Code Execution (1 device), Example SMB Server Remote Code Execution (uncredentialed check) (1), Example SNMP Agent Default Community Name (public) (1). (192.168.20.10, 192.168.20.20, 192.168.20.40)",
+    "medium: High-severity vulnerabilities on 4 devices - A vulnerability scan rated 6 findings high. Most widespread: Example Web Server Default Credentials (2 devices), Example Database Server Multiple Vulnerabilities (1), Example Remote Desktop Weak Encryption (1), and 2 more. (192.168.20.10, 192.168.20.20, 192.168.20.30, 192.168.20.40)",
+    "medium: Unsupported software on 1 device - 1 finding about software its maker no longer maintains, which gets no more fixes. Most widespread: Example Operating System Unsupported Version Detection (1 device). (192.168.20.20)"
+  ]
+}

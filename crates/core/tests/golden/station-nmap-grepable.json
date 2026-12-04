@@ -1,0 +1,174 @@
+{
+  "sources": [
+    {
+      "label": "station.gnmap",
+      "format": "nmap-grepable",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 7,
+      "services": 19,
+      "vantage": null
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.20.1",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "fw-ps4.station.example",
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on https, ssh (nmap)",
+      "services": [
+        "22/tcp ssh [OpenSSH 9.3 (protocol 2.0)]",
+        "443/tcp https [nginx]"
+      ],
+      "marks": "2 open, 0 critical, 0 high",
+      "evidence": [
+        "hostname=fw-ps4.station.example (nmap)"
+      ],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.10",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on s7comm (nmap); not seen answering requests",
+      "services": [
+        "80/tcp http [Siemens SIMATIC S7-1200 PLC httpd]",
+        "102/tcp s7comm [Siemens S7 PLC]",
+        "443/tcp https"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "os=Siemens SIMATIC S7-1200 PLC (nmap)",
+        "os-guess=Siemens SIMATIC S7-1200 PLC (nmap)"
+      ],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.11",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus (nmap); not seen answering requests",
+      "services": [
+        "21/tcp ftp [VxWorks ftpd 6.4]",
+        "80/tcp http [Schneider Electric Modicon M340 httpd (BMX P34 2020)]",
+        "502/tcp modbus [Modbus TCP]"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.20",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "Microsoft Windows 10 1809 - 21H2 host serving msrpc, netbios, rdp, smb, vnc",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "139/tcp netbios [Microsoft Windows netbios-ssn]",
+        "445/tcp smb [Windows 10 Enterprise 19045 microsoft-ds (workgroup: WORKGROUP)]",
+        "3389/tcp rdp [Microsoft Terminal Services]",
+        "5900/tcp vnc [VNC (protocol 3.8)]"
+      ],
+      "marks": "5 open, 0 critical, 0 high",
+      "evidence": [
+        "os=Microsoft Windows 10 1809 - 21H2 (nmap)",
+        "os-guess=Microsoft Windows 10 1809 - 21H2 (nmap)"
+      ],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.30",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "hist-ps4.station.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on postgres (nmap); no database traffic seen",
+      "services": [
+        "22/tcp ssh [OpenSSH 8.9p1 Ubuntu 3ubuntu0.6 (Ubuntu Linux; protocol 2.0)]",
+        "5432/tcp postgres [PostgreSQL DB 14.2 - 14.9]",
+        "8086/tcp http [InfluxDB http admin 1.8.10]"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "hostname=hist-ps4.station.example (nmap)",
+        "os=Linux 4.15 - 5.8 (nmap)",
+        "os-guess=Linux 4.15 - 5.8 (nmap)"
+      ],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.40",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on http, https, telnet (nmap)",
+      "services": [
+        "23/tcp telnet",
+        "80/tcp http [GoAhead WebServer]",
+        "443/tcp https [GoAhead WebServer]"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    },
+    {
+      "address": "192.168.20.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "known from nmap only; nothing it reports settles a role",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "station.gnmap"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": []
+}

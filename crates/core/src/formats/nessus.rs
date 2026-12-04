@@ -7,18 +7,24 @@
 //! that had something to say, carrying the port it spoke about and the
 //! plugin's texts.
 //!
-//! What is read is how the network is set up, not how it is vulnerable:
-//! the devices (address, MAC, vendor, names, operating system, type), their
-//! open ports and services, the routes traced to them, and where the scan
-//! was run from. A vulnerability finding contributes the open port it was
-//! found on and nothing else: its severity, CVEs, description and solution
-//! are never looked at.
+//! Two things are read. How the network is set up: the devices (address,
+//! MAC, vendor, names, operating system, type), their open ports and
+//! services, the routes traced to them, and where the scan was run from.
+//! And what the scan found on each device: every `<ReportItem>` is a
+//! finding, with its plugin's name, severity, scores, CVEs, texts and
+//! references, and what the plugin printed for that host. The two are kept
+//! apart. What a device *is* comes from the host tags and from the handful
+//! of plugins that describe the device or the scan (see [`apply_plugin`]),
+//! never from the text of a finding.
 //!
 //! The file is streamed, because a report runs to hundreds of megabytes and
-//! nearly all of it is plugin text. Only two kinds of element text are ever
-//! collected: the host tags, and the `plugin_output` of the handful of
-//! plugins that describe the device or the scan (see [`apply_plugin`]).
-//! Everything else passes through the reader's buffer and is dropped.
+//! nearly all of it is plugin text said again for every host. The devices
+//! come back as a survey; the findings do not wait in memory for the end of
+//! the file but are handed to a [`FindingSink`] one at a time, and a plugin
+//! the file has described before is not handed over again (see
+//! [`PluginIndex`]). What the reader holds at any moment is the devices so
+//! far, one item, and a number per distinct plugin. Every text is collected
+//! up to a cap (see [`Capped`]), so no element can cost more than that.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -27,10 +33,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use quick_xml::events::{BytesStart, Event};
 
+use super::findings::{severity, Capped, Finding, FindingKind, FindingSink, Plugin, PluginIndex};
 use super::model::{
-    Claim, Device, Hop, Run, Service, Survey, Transport, LOOKUP_CONFIDENCE, PROBED_CONFIDENCE,
+    clip, Claim, Device, Hop, Run, Service, Survey, Transport, LOOKUP_CONFIDENCE, OUTPUT_CAP,
+    PROBED_CONFIDENCE, TEXT_CAP,
 };
-use super::text::{is_device_address, non_empty, parse_asctime, parse_ip, parse_mac};
+use super::text::{epoch, is_device_address, non_empty, parse_asctime, parse_ip, parse_mac};
 use super::xml::{self, attr, attr_number};
 use super::Format;
 use crate::ingest::evidence::kind;
@@ -39,8 +47,9 @@ use crate::CoreError;
 /// The root element of a version 2 report.
 const ROOT: &str = "NessusClientData_v2";
 
-/// The plugins whose output is read, by id. They describe the device or
-/// the scan itself; no other plugin's text is looked at.
+/// The plugins whose output says what a device is, by id. They describe
+/// the device or the scan itself; no other plugin's text becomes a fact
+/// about the device.
 mod plugin {
     /// Nessus Scan Information: the scanner's version and its address.
     pub const SCAN_INFORMATION: u32 = 19506;
@@ -65,7 +74,8 @@ mod plugin {
 }
 
 /// Whether [`apply_plugin`] reads this plugin's output. The XML reader asks
-/// before it collects a `plugin_output`, so no other text is ever held.
+/// before it collects a `plugin_output`: these are read whole, every other
+/// only as far as it is kept.
 pub(super) fn reads_plugin(plugin_id: u32) -> bool {
     matches!(
         plugin_id,
@@ -207,9 +217,34 @@ fn scan_information(run: &mut Run, output: &str) {
             }
             // The CSV export has no report element to take the name from.
             "Scan name" if run.name.is_none() => run.name = non_empty(value),
+            // Printed for every host; the earliest is when the scan began.
+            "Scan Start Date" => {
+                if let Some(start) = stated_date(value) {
+                    let earliest = run.stated_start.map_or(start, |known| known.min(start));
+                    run.stated_start = Some(earliest);
+                    run.stated_hosts += 1;
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// `2026/11/2 10:00 CET`, the start date plugin 19506 prints. The zone is
+/// left out and the time read as UTC: the date is only ever compared with
+/// the same text in another export of the same scan.
+fn stated_date(text: &str) -> Option<f64> {
+    let mut words = text.split_whitespace();
+    let mut date = words.next()?.split('/').map(str::parse::<i64>);
+    let mut clock = words.next()?.split(':').map(str::parse::<i64>);
+    epoch(
+        date.next()?.ok()?,
+        date.next()?.ok()?,
+        date.next()?.ok()?,
+        clock.next()?.ok()?,
+        clock.next()?.ok()?,
+        0,
+    )
 }
 
 /// Plugin 10287 prints the path as a list of addresses, one per line, with
@@ -425,12 +460,274 @@ fn item_service(port: u16, transport: Transport, svc_name: Option<&str>) -> Serv
     service
 }
 
-/// The `<ReportItem>` being read.
-#[derive(Clone, Copy)]
+/// The children of a `<ReportItem>` that are read, by what they say. All
+/// are optional and some repeat; anything else in an item is skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Output,
+    RiskFactor,
+    Synopsis,
+    Description,
+    Solution,
+    SeeAlso,
+    Cve,
+    Bid,
+    Xref,
+    Cpe,
+    Cvss3Base,
+    Cvss3Vector,
+    Cvss3Temporal,
+    Cvss3TemporalVector,
+    Cvss2Base,
+    Cvss2Vector,
+    Cvss2Temporal,
+    Cvss2TemporalVector,
+    Vpr,
+    ExploitAvailable,
+    ExploitEase,
+    /// An exploit framework that carries an exploit, by its name.
+    Framework(&'static str),
+    MetasploitName,
+    ExploitedByMalware,
+    KnownExploited,
+    Unsupported,
+    InTheNews,
+    HasPatch,
+    PluginType,
+    PluginVersion,
+    PluginPublished,
+    PluginModified,
+    PatchPublished,
+    VulnPublished,
+    FirstFound,
+    LastFound,
+    State,
+    CheckName,
+    CheckResult,
+    CheckActual,
+    CheckPolicy,
+    CheckInfo,
+    CheckSolution,
+    CheckSeeAlso,
+    CheckReference,
+    CheckId,
+    CheckAudit,
+}
+
+impl Field {
+    /// The field an element of this name holds. Compliance checks write
+    /// theirs in a namespace of their own (`cm:compliance-result`); the
+    /// prefix a file binds it to is its own business, so only the local
+    /// name is looked at.
+    fn of(name: &str) -> Option<Self> {
+        if let Some((_, local)) = name.split_once(':') {
+            return Some(match local {
+                "compliance-check-name" => Self::CheckName,
+                "compliance-result" => Self::CheckResult,
+                "compliance-actual-value" => Self::CheckActual,
+                "compliance-policy-value" => Self::CheckPolicy,
+                "compliance-info" => Self::CheckInfo,
+                "compliance-solution" => Self::CheckSolution,
+                "compliance-see-also" => Self::CheckSeeAlso,
+                "compliance-reference" => Self::CheckReference,
+                "compliance-check-id" => Self::CheckId,
+                "compliance-audit-file" => Self::CheckAudit,
+                _ => return None,
+            });
+        }
+        Some(match name {
+            "plugin_output" => Self::Output,
+            "risk_factor" => Self::RiskFactor,
+            "synopsis" => Self::Synopsis,
+            "description" => Self::Description,
+            "solution" => Self::Solution,
+            "see_also" => Self::SeeAlso,
+            "cve" => Self::Cve,
+            "bid" => Self::Bid,
+            "xref" => Self::Xref,
+            "cpe" => Self::Cpe,
+            "cvss3_base_score" => Self::Cvss3Base,
+            "cvss3_vector" => Self::Cvss3Vector,
+            "cvss3_temporal_score" => Self::Cvss3Temporal,
+            "cvss3_temporal_vector" => Self::Cvss3TemporalVector,
+            "cvss_base_score" => Self::Cvss2Base,
+            "cvss_vector" => Self::Cvss2Vector,
+            "cvss_temporal_score" => Self::Cvss2Temporal,
+            "cvss_temporal_vector" => Self::Cvss2TemporalVector,
+            "vpr_score" => Self::Vpr,
+            "exploit_available" => Self::ExploitAvailable,
+            "exploitability_ease" => Self::ExploitEase,
+            "exploit_framework_metasploit" => Self::Framework("Metasploit"),
+            "exploit_framework_canvas" => Self::Framework("CANVAS"),
+            "exploit_framework_core" => Self::Framework("Core Impact"),
+            "exploit_framework_d2_elliot" => Self::Framework("D2 Elliot"),
+            "exploit_framework_exploithub" => Self::Framework("ExploitHub"),
+            "metasploit_name" => Self::MetasploitName,
+            "exploited_by_malware" => Self::ExploitedByMalware,
+            "cisa-known-exploited" => Self::KnownExploited,
+            "unsupported_by_vendor" => Self::Unsupported,
+            "in_the_news" => Self::InTheNews,
+            "has_patch" => Self::HasPatch,
+            "plugin_type" => Self::PluginType,
+            "plugin_version" | "script_version" => Self::PluginVersion,
+            "plugin_publication_date" => Self::PluginPublished,
+            "plugin_modification_date" => Self::PluginModified,
+            "patch_publication_date" => Self::PatchPublished,
+            "vuln_publication_date" => Self::VulnPublished,
+            "first_found" => Self::FirstFound,
+            "last_found" => Self::LastFound,
+            "vulnerability_state" => Self::State,
+            _ => return None,
+        })
+    }
+}
+
+/// `true`, as Nessus writes its flags.
+fn flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "1"
+    )
+}
+
+/// Add each line of `value` to a list that holds every entry once.
+fn add_lines(list: &mut Vec<String>, value: &str) {
+    for line in value.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !list.iter().any(|known| known == line) {
+            list.push(line.to_string());
+        }
+    }
+}
+
+/// What a plugin printed, without the empty lines Nessus puts around it,
+/// cut at [`OUTPUT_CAP`]: the text, and how long it was in full. `bytes` is
+/// that length where `output` is already only the start of it.
+pub(super) fn printed(output: &str, bytes: usize) -> (Option<String>, usize) {
+    let text = output.trim_start_matches(['\n', '\r']);
+    // The end of a text that was cut is not its end.
+    let (text, full) = if bytes > output.len() {
+        (text, bytes)
+    } else {
+        let whole = text.trim_end();
+        (whole, whole.len())
+    };
+    if text.trim().is_empty() {
+        return (None, 0);
+    }
+    (Some(clip(text, OUTPUT_CAP).to_string()), full)
+}
+
+/// The `<ReportItem>` being read: the plugin as this item describes it,
+/// and what it found on this host.
 struct ItemDraft {
-    plugin_id: u32,
-    port: u16,
+    plugin: Plugin,
+    finding: Finding,
     transport: Option<Transport>,
+    /// The `<description>`. A compliance check's is written out per host
+    /// (it quotes the value found), so where it goes is decided once the
+    /// item is complete.
+    description: Option<String>,
+    /// The output in full, for the plugins [`apply_plugin`] reads.
+    applied: Option<String>,
+}
+
+impl ItemDraft {
+    /// One child element's text.
+    fn apply(&mut self, field: Field, text: &Capped) {
+        let value = text.text().trim();
+        if value.is_empty() {
+            return;
+        }
+        let some = || Some(value.to_string());
+        // Nessus writes `n/a` where a plugin has nothing to suggest.
+        let said = || (!value.eq_ignore_ascii_case("n/a")).then(|| value.to_string());
+        let plugin = &mut self.plugin;
+        let finding = &mut self.finding;
+        match field {
+            Field::Output => {
+                if reads_plugin(plugin.plugin_id) {
+                    self.applied = Some(text.text().to_string());
+                }
+                (finding.output, finding.output_bytes) = printed(text.text(), text.bytes());
+            }
+            Field::RiskFactor => plugin.risk_factor = some(),
+            Field::Synopsis => plugin.synopsis = some(),
+            Field::Description => self.description = some(),
+            Field::Solution | Field::CheckSolution => plugin.solution = said(),
+            Field::SeeAlso | Field::CheckSeeAlso => add_lines(&mut plugin.see_also, value),
+            Field::Cve => add_lines(&mut plugin.cves, value),
+            Field::Bid => add_lines(&mut plugin.bids, value),
+            Field::Xref => add_lines(&mut plugin.xrefs, value),
+            Field::Cpe => add_lines(&mut plugin.cpes, value),
+            Field::Cvss3Base => plugin.cvss3_base_score = some(),
+            Field::Cvss3Vector => plugin.cvss3_vector = some(),
+            Field::Cvss3Temporal => plugin.cvss3_temporal_score = some(),
+            Field::Cvss3TemporalVector => plugin.cvss3_temporal_vector = some(),
+            Field::Cvss2Base => plugin.cvss_base_score = some(),
+            Field::Cvss2Vector => plugin.cvss_vector = some(),
+            Field::Cvss2Temporal => plugin.cvss_temporal_score = some(),
+            Field::Cvss2TemporalVector => plugin.cvss_temporal_vector = some(),
+            Field::Vpr => plugin.vpr_score = some(),
+            Field::ExploitAvailable => plugin.exploit_available = Some(flag(value)),
+            Field::ExploitEase => plugin.exploitability_ease = some(),
+            Field::Framework(name) => {
+                if flag(value) {
+                    add_lines(&mut plugin.exploit_frameworks, name);
+                }
+            }
+            Field::MetasploitName => plugin.metasploit_name = some(),
+            Field::ExploitedByMalware => plugin.exploited_by_malware = flag(value),
+            Field::KnownExploited => plugin.known_exploited = some(),
+            Field::Unsupported => plugin.unsupported_by_vendor = flag(value),
+            Field::InTheNews => plugin.in_the_news = flag(value),
+            Field::HasPatch => plugin.has_patch = Some(flag(value)),
+            Field::PluginType => plugin.plugin_type = some(),
+            Field::PluginVersion => plugin.plugin_version = some(),
+            Field::PluginPublished => plugin.plugin_publication_date = some(),
+            Field::PluginModified => plugin.plugin_modification_date = some(),
+            Field::PatchPublished => plugin.patch_publication_date = some(),
+            Field::VulnPublished => plugin.vuln_publication_date = some(),
+            Field::FirstFound => finding.first_found = some(),
+            Field::LastFound => finding.last_found = some(),
+            Field::State => finding.state = some(),
+            Field::CheckName => {
+                plugin.kind = FindingKind::Compliance;
+                plugin.name = value.to_string();
+            }
+            Field::CheckResult => {
+                plugin.kind = FindingKind::Compliance;
+                finding.result = Some(value.to_ascii_uppercase());
+            }
+            Field::CheckActual => finding.actual_value = Some(clip(value, OUTPUT_CAP).to_string()),
+            Field::CheckPolicy => plugin.policy_value = some(),
+            Field::CheckInfo => plugin.description = some(),
+            // `800-53|AC-3,CSF|PR.AC-4`: one reference between commas.
+            Field::CheckReference => {
+                for reference in value.split(',') {
+                    add_lines(&mut plugin.xrefs, reference);
+                }
+            }
+            Field::CheckId => plugin.check_id = some(),
+            Field::CheckAudit => plugin.audit_file = some(),
+        }
+    }
+
+    /// Settle what only the whole item can: where the description belongs.
+    fn complete(&mut self) {
+        let Some(description) = self.description.take() else {
+            return;
+        };
+        if self.plugin.kind == FindingKind::Compliance {
+            // Written out for this host, with the value found: it is what
+            // the check printed here, not what the check is.
+            if self.finding.output.is_none() {
+                (self.finding.output, self.finding.output_bytes) =
+                    printed(&description, description.len());
+            }
+        } else {
+            self.plugin.description = Some(description);
+        }
+    }
 }
 
 /// The host being read, between `<ReportHost>` and `</ReportHost>`. Tags
@@ -438,12 +735,16 @@ struct ItemDraft {
 /// until the host is complete.
 struct HostDraft {
     device: Device,
+    /// The host's number among the file's host records, which its findings
+    /// are handed to the sink under.
+    record: usize,
     /// `ReportHost name`: what the scanner was told to scan.
     name: String,
     /// The `host-ip` tag: the address that name resolved to.
     host_ip: Option<IpAddr>,
-    /// `operating-system` and `operating-system-conf`.
-    os: Option<String>,
+    /// `operating-system`, a line per system the fingerprint fits, and
+    /// `operating-system-conf`.
+    os: Vec<String>,
     os_level: Option<i32>,
     started: Option<f64>,
     finished: Option<f64>,
@@ -453,12 +754,13 @@ struct HostDraft {
 }
 
 impl HostDraft {
-    fn named(name: String) -> Self {
+    fn named(name: String, record: usize) -> Self {
         Self {
             device: Device::default(),
+            record,
             name,
             host_ip: None,
-            os: None,
+            os: Vec::new(),
             os_level: None,
             started: None,
             finished: None,
@@ -469,11 +771,12 @@ impl HostDraft {
 }
 
 /// The element whose text is being collected.
+#[derive(PartialEq, Eq)]
 enum Collecting {
     /// A `<tag>` of the host properties, by its name.
     Tag(String),
-    /// The `<plugin_output>` of an item [`apply_plugin`] reads.
-    Output,
+    /// A child of the `<ReportItem>` being read.
+    Field(Field),
 }
 
 /// What a host is filed under: its address, or the name it was scanned by
@@ -484,7 +787,7 @@ enum HostKey {
     Name(String),
 }
 
-struct State {
+struct State<'s> {
     survey: Survey,
     /// Where each host sits in `survey.devices`. Nessus writes a host once,
     /// but a report stitched together from several scans repeats it, and
@@ -492,7 +795,11 @@ struct State {
     index: HashMap<HostKey, usize>,
     host: Option<HostDraft>,
     hosts_seen: usize,
-    text: Option<(Collecting, String)>,
+    /// The text of the element being read, up to its cap.
+    text: Option<(Collecting, Capped)>,
+    /// The plugins the file has described so far, by number.
+    plugins: PluginIndex,
+    sink: &'s mut dyn FindingSink,
 }
 
 /// Epoch seconds as the `*_TIMESTAMP` tags carry them.
@@ -536,11 +843,25 @@ fn apply_tag(draft: &mut HostDraft, name: &str, value: &str) {
             }
         }
         // Every system the fingerprint fits, a line each, best first.
-        "operating-system" => draft.os = value.lines().next().and_then(non_empty),
+        "operating-system" => {
+            draft.os = value.lines().filter_map(non_empty).collect();
+        }
         "operating-system-conf" => draft.os_level = value.parse().ok(),
         "system-type" if !is_placeholder(value) => {
             claim(device, kind::DEVICE_TYPE, value, 0.7, None);
         }
+        // What the machine and its management tools call it, read with the
+        // credentials the scan was given.
+        "bios-uuid" => claim(device, kind::BIOS_UUID, value, 0.9, None),
+        "host-uuid" => claim(device, kind::HOST_UUID, value, 0.9, None),
+        "mcafee-epo-guid" => claim(device, kind::EPO_GUID, value, 0.9, None),
+        // The scanner's word on its own scan: whether it logged in to the
+        // device, and over what.
+        "Credentialed_Scan" => {
+            let logged_in = if flag(value) { "true" } else { "false" };
+            claim(device, kind::CREDENTIALED_SCAN, logged_in, 1.0, None);
+        }
+        "local-checks-proto" => claim(device, kind::LOCAL_CHECKS, value, 1.0, None),
         // The epoch tags are exact. The printed dates are the scanner's
         // local time with no zone, and only fill in for a missing one.
         "HOST_START_TIMESTAMP" => draft.started = timestamp(value).or(draft.started),
@@ -566,33 +887,56 @@ fn apply_tag(draft: &mut HostDraft, name: &str, value: &str) {
 /// open, whatever it went on to say about it and however severe.
 fn on_item(draft: &mut HostDraft, start: &BytesStart<'_>) {
     let port = attr_number::<u16>(start, "port").unwrap_or(0);
-    let transport = attr(start, "protocol").and_then(|p| Transport::parse(&p));
+    let protocol = attr(start, "protocol").and_then(|p| non_empty(&p.to_ascii_lowercase()));
+    let transport = protocol.as_deref().and_then(Transport::parse);
+    let svc_name = attr(start, "svc_name").and_then(|name| non_empty(&name));
     if let (Some(transport), true) = (transport, port != 0) {
-        let svc_name = attr(start, "svc_name");
         draft
             .device
             .add_service(item_service(port, transport, svc_name.as_deref()));
     }
+    let plugin_id = attr_number(start, "pluginID").unwrap_or(0);
     draft.item = Some(ItemDraft {
-        plugin_id: attr_number(start, "pluginID").unwrap_or(0),
-        port,
+        plugin: Plugin {
+            plugin_id,
+            name: attr(start, "pluginName")
+                .and_then(|name| non_empty(&name))
+                .unwrap_or_else(|| format!("Plugin {plugin_id}")),
+            family: attr(start, "pluginFamily").and_then(|family| non_empty(&family)),
+            ..Plugin::default()
+        },
+        finding: Finding {
+            port,
+            protocol,
+            service: svc_name,
+            severity: attr_number::<u8>(start, "severity")
+                .unwrap_or(severity::INFO)
+                .min(severity::CRITICAL),
+            ..Finding::default()
+        },
         transport,
+        description: None,
+        applied: None,
     });
 }
 
-fn on_start(state: &mut State, start: &BytesStart<'_>) {
-    // Neither a tag nor a plugin output holds elements. A start tag while
-    // one is being collected means its end was lost: drop the text rather
-    // than let it swallow the rest of the report.
+fn on_start(state: &mut State<'_>, start: &BytesStart<'_>) {
+    // Neither a tag nor a child of an item holds elements. A start tag
+    // while one is being collected means its end was lost: drop the text
+    // rather than let it swallow the rest of the report.
     state.text = None;
-    match start.name().as_ref() {
+    let name = start.name();
+    let name = name.as_ref();
+    match name {
         "Report" if state.survey.run.name.is_none() => {
             state.survey.run.name = attr(start, "name").and_then(|name| non_empty(&name));
         }
         "ReportHost" => {
             finish_host(state);
+            let record = state.survey.records.len();
+            state.survey.records.push(None);
             let name = attr(start, "name").unwrap_or_default();
-            state.host = Some(HostDraft::named(name));
+            state.host = Some(HostDraft::named(name, record));
         }
         "ReportItem" => {
             if let Some(draft) = state.host.as_mut() {
@@ -601,58 +945,86 @@ fn on_start(state: &mut State, start: &BytesStart<'_>) {
         }
         "tag" if state.host.as_ref().is_some_and(|h| h.item.is_none()) => {
             if let Some(name) = attr(start, "name") {
-                state.text = Some((Collecting::Tag(name), String::new()));
+                state.text = Some((Collecting::Tag(name), Capped::new(TEXT_CAP)));
             }
         }
-        "plugin_output" => {
-            let item = state.host.as_ref().and_then(|h| h.item);
-            if item.is_some_and(|item| reads_plugin(item.plugin_id)) {
-                state.text = Some((Collecting::Output, String::new()));
+        _ => {
+            let item = state.host.as_ref().and_then(|h| h.item.as_ref());
+            if let (Some(item), Some(field)) = (item, Field::of(name)) {
+                // An output is kept short. The few plugins that describe
+                // the device are read whole, short of an element that
+                // never ends.
+                let text = if field != Field::Output {
+                    Capped::new(TEXT_CAP)
+                } else if reads_plugin(item.plugin.plugin_id) {
+                    Capped::printed(TEXT_CAP)
+                } else {
+                    Capped::printed(OUTPUT_CAP)
+                };
+                state.text = Some((Collecting::Field(field), text));
             }
         }
-        _ => {}
     }
 }
 
-/// The end of a `<tag>` or a `<plugin_output>`: use what was collected.
-fn on_text_end(state: &mut State) {
-    let (Some((collecting, text)), Some(draft)) = (state.text.take(), state.host.as_mut()) else {
+/// The end of an element whose text was collected: use it.
+fn on_text_end(state: &mut State<'_>, name: &str) {
+    let Some((collecting, text)) = state.text.take() else {
+        return;
+    };
+    let Some(draft) = state.host.as_mut() else {
         return;
     };
     match collecting {
-        Collecting::Tag(name) => apply_tag(draft, &name, &text),
-        Collecting::Output => {
-            if let Some(item) = draft.item {
-                apply_plugin(
-                    &mut draft.device,
-                    &mut state.survey.run,
-                    item.plugin_id,
-                    item.port,
-                    item.transport,
-                    &text,
-                );
+        Collecting::Tag(tag) if name == "tag" => apply_tag(draft, &tag, text.text()),
+        Collecting::Field(field) if Field::of(name) == Some(field) => {
+            if let Some(item) = draft.item.as_mut() {
+                item.apply(field, &text);
             }
         }
+        // The end of some other element: the one being collected lost its
+        // own, and half a value is no fact.
+        _ => {}
     }
+}
+
+/// The end of a `<ReportItem>`: the item is complete, so what it says of
+/// the device is read and the finding is handed on.
+fn finish_item(state: &mut State<'_>) -> Result<(), CoreError> {
+    let Some(draft) = state.host.as_mut() else {
+        return Ok(());
+    };
+    let Some(mut item) = draft.item.take() else {
+        return Ok(());
+    };
+    if let Some(output) = item.applied.take() {
+        apply_plugin(
+            &mut draft.device,
+            &mut state.survey.run,
+            item.plugin.plugin_id,
+            item.finding.port,
+            item.transport,
+            &output,
+        );
+    }
+    item.complete();
+    item.finding.plugin = state.plugins.number(&item.plugin, state.sink)?;
+    state.sink.finding(draft.record, &item.finding)
 }
 
 /// Returns whether the element that ended is the document's root.
-fn on_end(state: &mut State, name: &str) -> bool {
+fn on_end(state: &mut State<'_>, name: &str) -> Result<bool, CoreError> {
+    on_text_end(state, name);
     match name {
-        "tag" | "plugin_output" => on_text_end(state),
-        "ReportItem" => {
-            if let Some(draft) = state.host.as_mut() {
-                draft.item = None;
-            }
-        }
+        "ReportItem" => finish_item(state)?,
         "ReportHost" => finish_host(state),
-        ROOT => return true,
+        ROOT => return Ok(true),
         _ => {}
     }
-    false
+    Ok(false)
 }
 
-fn finish_host(state: &mut State) {
+fn finish_host(state: &mut State<'_>) {
     let Some(draft) = state.host.take() else {
         return;
     };
@@ -682,9 +1054,19 @@ fn finish_host(state: &mut State) {
         state.survey.skipped.empty += 1;
         return;
     }
-    if let Some(os) = draft.os.filter(|os| !is_placeholder(os)) {
+    let candidates: Vec<&String> = draft.os.iter().filter(|os| !is_placeholder(os)).collect();
+    if let Some(os) = candidates.first() {
         let confidence = guess_confidence(draft.os_level);
-        device.claim(Claim::new(kind::OS, os, confidence));
+        device.claim(Claim::new(kind::OS, os.as_str(), confidence));
+    }
+    // Each system the fingerprint fits is a guess, rated as Nessus rated
+    // the identification; unrated, there is nothing to say of them beyond
+    // the one taken above.
+    if let Some(level) = draft.os_level {
+        for os in candidates {
+            let rated = (f64::from(level) / 100.0).clamp(0.0, 1.0);
+            device.claim(Claim::new(kind::OS_GUESS, os.as_str(), rated));
+        }
     }
     device.seen = match (draft.started, draft.finished) {
         (Some(from), Some(to)) => Some((from.min(to), from.max(to))),
@@ -702,18 +1084,34 @@ fn finish_host(state: &mut State) {
     // A host known only by a MAC address or by names it gave for itself has
     // no key, and is never taken for another.
     let known = key.as_ref().and_then(|key| state.index.get(key).copied());
-    if let Some(index) = known {
+    let at = if let Some(index) = known {
         state.survey.devices[index].absorb(device);
-        return;
-    }
-    if let Some(key) = key {
-        state.index.insert(key, state.survey.devices.len());
-    }
-    state.survey.devices.push(device);
+        index
+    } else {
+        if let Some(key) = key {
+            state.index.insert(key, state.survey.devices.len());
+        }
+        state.survey.devices.push(device);
+        state.survey.devices.len() - 1
+    };
+    state.survey.records[draft.record] = Some(at);
 }
 
-fn finish(mut state: State, complete: bool) -> Survey {
-    // A file that was cut short has no closing tags; keep what it held.
+/// The key a report and its CSV export share: the scan's name, the
+/// earliest start date the scan printed for itself (plugin 19506, which
+/// both carry word for word) and for how many hosts it printed one. An
+/// export of some of the hosts, or one without that plugin, has no such key
+/// or another one, and is then a file of its own.
+pub(super) fn alias(run: &Run) -> Option<String> {
+    let name = run.name.as_deref()?;
+    let start = run.stated_start?;
+    Some(format!("nessus-scan|{name}|{start}|{}", run.stated_hosts))
+}
+
+fn finish(state: State<'_>, complete: bool) -> Survey {
+    let mut state = state;
+    // A file that was cut short has no closing tags; keep what it held. The
+    // item it was cut in is half an item, and is not a finding.
     finish_host(&mut state);
     let mut survey = state.survey;
     if !complete {
@@ -742,12 +1140,18 @@ fn finish(mut state: State, complete: bool) -> Survey {
             survey.run.key = Some(format!("{tool}|{name}|{started}"));
         }
     }
+    survey.run.alias = alias(&survey.run);
     mark_vantage(&mut survey);
     survey
 }
 
-/// Read a `.nessus` report.
-pub fn read<R: Read>(source: R, progress: &AtomicU64) -> Result<Survey, CoreError> {
+/// Read a `.nessus` report. The devices come back as the survey; the
+/// findings go to `sink` one at a time as they are read.
+pub fn read<R: Read>(
+    source: R,
+    progress: &AtomicU64,
+    sink: &mut dyn FindingSink,
+) -> Result<Survey, CoreError> {
     let mut reader = xml::reader(source);
     let mut buf = Vec::new();
     let mut state = State {
@@ -756,6 +1160,8 @@ pub fn read<R: Read>(source: R, progress: &AtomicU64) -> Result<Survey, CoreErro
         host: None,
         hosts_seen: 0,
         text: None,
+        plugins: PluginIndex::default(),
+        sink,
     };
     let mut saw_root = false;
     let mut complete = false;
@@ -787,13 +1193,13 @@ pub fn read<R: Read>(source: R, progress: &AtomicU64) -> Result<Survey, CoreErro
                 saw_root |= start.name().as_ref() == ROOT;
                 on_start(&mut state, &start);
             }
-            Event::End(end) => complete |= on_end(&mut state, end.name().as_ref()),
+            Event::End(end) => complete |= on_end(&mut state, end.name().as_ref())?,
             Event::Eof => break,
             // Text, CDATA and entity references, kept only while an element
-            // that is wanted is open.
+            // that is wanted is open, and only up to its cap.
             other => {
                 if let Some((_, text)) = state.text.as_mut() {
-                    xml::push_text(&other, text);
+                    xml::with_text(&other, |piece| text.push(piece));
                 }
             }
         }
@@ -809,9 +1215,15 @@ pub fn read<R: Read>(source: R, progress: &AtomicU64) -> Result<Survey, CoreErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::findings::NoFindings;
+
+    /// Read for the devices alone.
+    fn read_plain<R: Read>(source: R, progress: &AtomicU64) -> Result<Survey, CoreError> {
+        read(source, progress, &mut NoFindings)
+    }
 
     fn parse(xml: &str) -> Survey {
-        read(xml.as_bytes(), &AtomicU64::new(0)).unwrap()
+        read_plain(xml.as_bytes(), &AtomicU64::new(0)).unwrap()
     }
 
     fn ip(text: &str) -> IpAddr {
@@ -1323,12 +1735,12 @@ Hop Count: 2
 
     #[test]
     fn other_xml_is_refused() {
-        let error = read("<html><body/></html>".as_bytes(), &AtomicU64::new(0)).unwrap_err();
+        let error = read_plain("<html><body/></html>".as_bytes(), &AtomicU64::new(0)).unwrap_err();
         assert!(
             error.to_string().contains("no <NessusClientData_v2>"),
             "{error}"
         );
-        let error = read(
+        let error = read_plain(
             "<NessusClientData_v2><Report".as_bytes(),
             &AtomicU64::new(0),
         );
@@ -1339,7 +1751,7 @@ Hop Count: 2
     fn progress_follows_the_bytes_read() {
         let whole = full_report();
         let progress = AtomicU64::new(0);
-        read(whole.as_bytes(), &progress).unwrap();
+        read_plain(whole.as_bytes(), &progress).unwrap();
         assert_eq!(progress.load(Ordering::Relaxed), whole.len() as u64);
     }
 
@@ -1395,5 +1807,590 @@ Hop Count: 2
         assert!(device.services.is_empty(), "{:?}", device.services);
         assert!(device.route.is_empty(), "{:?}", device.route);
         assert!(reads_plugin(10150) && !reads_plugin(99_999));
+    }
+}
+
+/// What a report says its scan found: every `<ReportItem>` as a finding.
+#[cfg(test)]
+mod finding_tests {
+    use super::*;
+    use crate::formats::findings::Collected;
+
+    fn parse(xml: &str) -> (Survey, Collected) {
+        let mut found = Collected::default();
+        let survey = read(xml.as_bytes(), &AtomicU64::new(0), &mut found).unwrap();
+        (survey, found)
+    }
+
+    fn report(hosts: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" ?>\n<NessusClientData_v2>\n\
+             <Policy><policyName>Advanced Scan</policyName></Policy>\n\
+             <Report name=\"Plant floor\" xmlns:cm=\"http://www.nessus.org/cm\">\n{hosts}</Report>\n\
+             </NessusClientData_v2>\n"
+        )
+    }
+
+    fn host(address: &str, items: &str) -> String {
+        format!(
+            "<ReportHost name=\"{address}\"><HostProperties>\
+             <tag name=\"host-ip\">{address}</tag></HostProperties>\n{items}</ReportHost>\n"
+        )
+    }
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// A text the reader kept: it keeps none that is empty.
+    fn some(text: &str) -> Option<String> {
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    /// An item with every child the reader knows, some of them repeated.
+    const EVERYTHING: &str = r#"<ReportItem port="102" svc_name="iso-tsap" protocol="TCP" severity="4" pluginID="990001" pluginName="Example Controller Firmware RCE" pluginFamily="SCADA">
+<agent>all</agent>
+<cpe>cpe:/o:example:controller_firmware</cpe>
+<cve>CVE-2000-10001</cve>
+<cve>CVE-2000-10002</cve>
+<cve>CVE-2000-10001</cve>
+<bid>100001</bid>
+<cvss3_base_score>9.8</cvss3_base_score>
+<cvss3_temporal_score>9.1</cvss3_temporal_score>
+<cvss3_temporal_vector>CVSS:3.0/E:F/RL:O/RC:C</cvss3_temporal_vector>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>10.0</cvss_base_score>
+<cvss_temporal_score>8.3</cvss_temporal_score>
+<cvss_temporal_vector>CVSS2#E:F/RL:OF/RC:C</cvss_temporal_vector>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:C/I:C/A:C</cvss_vector>
+<description>The firmware is earlier than 4.5.
+It mishandles requests &amp; sessions, &lt;as the advisory says&gt;.</description>
+<exploit_available>true</exploit_available>
+<exploit_framework_canvas>true</exploit_framework_canvas>
+<exploit_framework_core>false</exploit_framework_core>
+<exploit_framework_metasploit>true</exploit_framework_metasploit>
+<exploitability_ease>Exploits are available</exploitability_ease>
+<exploited_by_malware>true</exploited_by_malware>
+<cisa-known-exploited>2026/03/01</cisa-known-exploited>
+<fname>example_rce.nasl</fname>
+<has_patch>true</has_patch>
+<in_the_news>true</in_the_news>
+<metasploit_name>Example Controller Stop</metasploit_name>
+<patch_publication_date>2025/02/11</patch_publication_date>
+<plugin_modification_date>2026/09/30</plugin_modification_date>
+<plugin_name>Example Controller Firmware RCE</plugin_name>
+<plugin_publication_date>2025/02/14</plugin_publication_date>
+<plugin_type>remote</plugin_type>
+<plugin_version>1.9</plugin_version>
+<risk_factor>Critical</risk_factor>
+<see_also>https://advisories.example/EX-2025-0042
+https://vendor.example/security/ssa-000001</see_also>
+<solution>Update the firmware to 4.5 or later.</solution>
+<synopsis>The controller is affected by a remote code execution vulnerability.</synopsis>
+<unsupported_by_vendor>false</unsupported_by_vendor>
+<vpr_score>9.2</vpr_score>
+<vuln_publication_date>2025/02/11</vuln_publication_date>
+<first_found>2026/10/01</first_found>
+<last_found>2026/11/02</last_found>
+<vulnerability_state>Resurfaced</vulnerability_state>
+<xref>ICSA:25-042-01</xref>
+<xref>CWE:787</xref>
+<plugin_output>
+  Installed version : 4.2.3
+  Fixed version     : <![CDATA[4.5 <or later>]]>
+</plugin_output>
+</ReportItem>
+"#;
+
+    #[test]
+    fn every_child_of_an_item_is_read() {
+        let (survey, found) = parse(&report(&host("192.168.10.1", EVERYTHING)));
+        assert_eq!(survey.devices.len(), 1);
+        assert_eq!(survey.records, [Some(0)]);
+        assert_eq!(
+            found.plugins,
+            [Plugin {
+                plugin_id: 990_001,
+                kind: FindingKind::Vulnerability,
+                name: "Example Controller Firmware RCE".into(),
+                family: some("SCADA"),
+                risk_factor: some("Critical"),
+                synopsis: some(
+                    "The controller is affected by a remote code execution vulnerability."
+                ),
+                // Entity references are resolved; the line break is kept.
+                description: some(
+                    "The firmware is earlier than 4.5.\nIt mishandles requests & sessions, \
+                     <as the advisory says>."
+                ),
+                solution: some("Update the firmware to 4.5 or later."),
+                see_also: strings(&[
+                    "https://advisories.example/EX-2025-0042",
+                    "https://vendor.example/security/ssa-000001",
+                ]),
+                // Said twice, kept once.
+                cves: strings(&["CVE-2000-10001", "CVE-2000-10002"]),
+                bids: strings(&["100001"]),
+                xrefs: strings(&["ICSA:25-042-01", "CWE:787"]),
+                cpes: strings(&["cpe:/o:example:controller_firmware"]),
+                cvss3_base_score: some("9.8"),
+                cvss3_vector: some("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+                cvss3_temporal_score: some("9.1"),
+                cvss3_temporal_vector: some("CVSS:3.0/E:F/RL:O/RC:C"),
+                cvss_base_score: some("10.0"),
+                cvss_vector: some("CVSS2#AV:N/AC:L/Au:N/C:C/I:C/A:C"),
+                cvss_temporal_score: some("8.3"),
+                cvss_temporal_vector: some("CVSS2#E:F/RL:OF/RC:C"),
+                vpr_score: some("9.2"),
+                exploit_available: Some(true),
+                exploitability_ease: some("Exploits are available"),
+                // The framework that says `false` has none.
+                exploit_frameworks: strings(&["CANVAS", "Metasploit"]),
+                metasploit_name: some("Example Controller Stop"),
+                exploited_by_malware: true,
+                known_exploited: some("2026/03/01"),
+                unsupported_by_vendor: false,
+                in_the_news: true,
+                has_patch: Some(true),
+                plugin_type: some("remote"),
+                plugin_version: some("1.9"),
+                plugin_publication_date: some("2025/02/14"),
+                plugin_modification_date: some("2026/09/30"),
+                patch_publication_date: some("2025/02/11"),
+                vuln_publication_date: some("2025/02/11"),
+                check_id: None,
+                audit_file: None,
+                policy_value: None,
+            }]
+        );
+        // Version 3 of the score is the one a list shows.
+        assert_eq!(found.plugins[0].cvss(), Some(9.8));
+        assert!(found.plugins[0].exploitable());
+        let output = "  Installed version : 4.2.3\n  Fixed version     : 4.5 <or later>";
+        assert_eq!(
+            found.findings,
+            [(
+                0,
+                Finding {
+                    plugin: 0,
+                    port: 102,
+                    protocol: some("tcp"),
+                    service: some("iso-tsap"),
+                    severity: 4,
+                    output: some(output),
+                    output_bytes: output.len(),
+                    result: None,
+                    actual_value: None,
+                    first_found: some("2026/10/01"),
+                    last_found: some("2026/11/02"),
+                    state: some("Resurfaced"),
+                }
+            )]
+        );
+        // The finding gives the device its open port, and nothing else.
+        let device = &survey.devices[0];
+        assert_eq!(device.services.len(), 1);
+        assert_eq!(device.services[0].port, 102);
+        assert!(device.claims.is_empty(), "{:?}", device.claims);
+    }
+
+    #[test]
+    fn an_item_with_no_children_is_still_a_finding() {
+        let items = r#"<ReportItem port="0" svc_name="general" protocol="icmp" severity="9" pluginID="10114" pluginName="ICMP Timestamp Request" pluginFamily="General"/>
+<ReportItem port="23" protocol="tcp" pluginID="42263"><solution>n/a</solution><plugin_output>
+
+</plugin_output><risk_factor></risk_factor></ReportItem>
+"#;
+        let (survey, found) = parse(&report(&host("192.168.10.1", items)));
+        assert_eq!(
+            found.plugins,
+            [
+                Plugin {
+                    plugin_id: 10_114,
+                    name: "ICMP Timestamp Request".into(),
+                    family: some("General"),
+                    ..Plugin::default()
+                },
+                // No name: it goes by its number. `n/a` is no solution.
+                Plugin {
+                    plugin_id: 42_263,
+                    name: "Plugin 42263".into(),
+                    ..Plugin::default()
+                },
+            ]
+        );
+        assert_eq!(
+            found.findings,
+            [
+                (
+                    0,
+                    Finding {
+                        plugin: 0,
+                        protocol: some("icmp"),
+                        service: some("general"),
+                        // No severity is above critical.
+                        severity: 4,
+                        ..Finding::default()
+                    }
+                ),
+                (
+                    0,
+                    Finding {
+                        plugin: 1,
+                        port: 23,
+                        protocol: some("tcp"),
+                        ..Finding::default()
+                    }
+                ),
+            ]
+        );
+        // ICMP is no transport a port is open on.
+        let ports: Vec<u16> = survey.devices[0].services.iter().map(|s| s.port).collect();
+        assert_eq!(ports, [23]);
+    }
+
+    const CHECKS: &str = r#"<ReportItem port="0" svc_name="general" protocol="tcp" severity="3" pluginID="21156" pluginName="Windows Compliance Checks" pluginFamily="Policy Compliance">
+<compliance>true</compliance>
+<description>&quot;1.1.4 Minimum password length&quot; : [FAILED]
+
+Remote value: 0
+Policy value: [14..4294967295]</description>
+<risk_factor>None</risk_factor>
+<cm:compliance-check-name>1.1.4 Minimum password length</cm:compliance-check-name>
+<cm:compliance-check-id>0f5a6b3c</cm:compliance-check-id>
+<cm:compliance-audit-file>CIS_Example_L1.audit</cm:compliance-audit-file>
+<cm:compliance-info>The least number of characters a password may have.</cm:compliance-info>
+<cm:compliance-result>failed</cm:compliance-result>
+<cm:compliance-actual-value>0</cm:compliance-actual-value>
+<cm:compliance-policy-value>[14..4294967295]</cm:compliance-policy-value>
+<cm:compliance-reference>800-53|IA-5(1),CSF|PR.AC-1</cm:compliance-reference>
+<cm:compliance-see-also>https://benchmarks.example/windows</cm:compliance-see-also>
+<cm:compliance-solution>Set it to 14 or more.</cm:compliance-solution>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="21156" pluginName="Windows Compliance Checks" pluginFamily="Policy Compliance">
+<description>&quot;2.3.1.1 Guest account status&quot; : [PASSED]</description>
+<audit:compliance-check-name xmlns:audit="http://www.nessus.org/cm">2.3.1.1 Guest account status</audit:compliance-check-name>
+<audit:compliance-result xmlns:audit="http://www.nessus.org/cm">PASSED</audit:compliance-result>
+</ReportItem>
+"#;
+
+    #[test]
+    fn compliance_checks_are_a_kind_of_their_own() {
+        let two_hosts = format!(
+            "{}{}",
+            host("192.168.10.50", CHECKS),
+            host(
+                "192.168.10.51",
+                &CHECKS.replace("Remote value: 0", "Remote value: 8")
+            )
+        );
+        let (_, found) = parse(&report(&two_hosts));
+        // A check is told by its own name, whatever prefix the file binds
+        // the namespace to, and is described once for both hosts although
+        // its `<description>` quotes each host's value.
+        assert_eq!(
+            found.plugins,
+            [
+                Plugin {
+                    plugin_id: 21_156,
+                    kind: FindingKind::Compliance,
+                    name: "1.1.4 Minimum password length".into(),
+                    family: some("Policy Compliance"),
+                    risk_factor: some("None"),
+                    description: some("The least number of characters a password may have."),
+                    solution: some("Set it to 14 or more."),
+                    see_also: strings(&["https://benchmarks.example/windows"]),
+                    xrefs: strings(&["800-53|IA-5(1)", "CSF|PR.AC-1"]),
+                    check_id: some("0f5a6b3c"),
+                    audit_file: some("CIS_Example_L1.audit"),
+                    policy_value: some("[14..4294967295]"),
+                    ..Plugin::default()
+                },
+                Plugin {
+                    plugin_id: 21_156,
+                    kind: FindingKind::Compliance,
+                    name: "2.3.1.1 Guest account status".into(),
+                    family: some("Policy Compliance"),
+                    ..Plugin::default()
+                },
+            ]
+        );
+        let results: Vec<(usize, usize, Option<&str>, Option<&str>)> = found
+            .findings
+            .iter()
+            .map(|(record, finding)| {
+                (
+                    *record,
+                    finding.plugin,
+                    finding.result.as_deref(),
+                    finding.actual_value.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            results,
+            [
+                (0, 0, Some("FAILED"), Some("0")),
+                (0, 1, Some("PASSED"), None),
+                (1, 0, Some("FAILED"), Some("0")),
+                (1, 1, Some("PASSED"), None),
+            ]
+        );
+        // What the check printed for a host is that host's.
+        let printed = |index: usize| found.findings[index].1.output.clone().unwrap();
+        assert!(printed(0).ends_with("Remote value: 0\nPolicy value: [14..4294967295]"));
+        assert!(printed(2).contains("Remote value: 8"));
+    }
+
+    #[test]
+    fn a_plugin_is_described_once_however_many_hosts_repeat_it() {
+        let item = |output: &str| {
+            format!(
+                "<ReportItem port=\"80\" svc_name=\"www\" protocol=\"tcp\" severity=\"2\" \
+                 pluginID=\"990040\" pluginName=\"Example Self-Signed Certificate\" \
+                 pluginFamily=\"General\"><description>No authority signed it.</description>\
+                 <plugin_output>{output}</plugin_output></ReportItem>\n"
+            )
+        };
+        let later = item("CN=c").replace("No authority signed it.", "As described a year on.");
+        let hosts = format!(
+            "{}{}{}",
+            host("192.168.10.1", &item("CN=a")),
+            host("192.168.10.2", &item("CN=b")),
+            host("192.168.10.3", &later),
+        );
+        let (survey, found) = parse(&report(&hosts));
+        assert_eq!(survey.devices.len(), 3);
+        // Two hosts say the same of the plugin; the third says something
+        // else under the same number, and that is kept as it is.
+        let described: Vec<Option<&str>> = found
+            .plugins
+            .iter()
+            .map(|plugin| plugin.description.as_deref())
+            .collect();
+        assert_eq!(
+            described,
+            [
+                Some("No authority signed it."),
+                Some("As described a year on.")
+            ]
+        );
+        let fired: Vec<(usize, usize, Option<&str>)> = found
+            .findings
+            .iter()
+            .map(|(record, finding)| (*record, finding.plugin, finding.output.as_deref()))
+            .collect();
+        assert_eq!(
+            fired,
+            [
+                (0, 0, Some("CN=a")),
+                (1, 0, Some("CN=b")),
+                (2, 1, Some("CN=c"))
+            ]
+        );
+    }
+
+    #[test]
+    fn findings_follow_their_host_into_the_survey() {
+        let item = "<ReportItem port=\"22\" svc_name=\"ssh\" protocol=\"tcp\" severity=\"1\" \
+                    pluginID=\"990014\" pluginName=\"Example Weak Algorithm\" \
+                    pluginFamily=\"Misc.\"/>\n";
+        let hosts = format!(
+            "{}{}{}{}",
+            host("192.168.10.1", item),
+            // The scanner's own loopback describes nothing on the network.
+            host("127.0.0.1", item),
+            host("192.168.10.2", item),
+            // The first host again, from a second scan stitched in.
+            host("192.168.10.1", item),
+        );
+        let (survey, found) = parse(&report(&hosts));
+        assert_eq!(survey.devices.len(), 2);
+        assert_eq!(survey.skipped.empty, 1);
+        // One record per `<ReportHost>`: the device it became, or none.
+        assert_eq!(survey.records, [Some(0), None, Some(1), Some(0)]);
+        let records: Vec<usize> = found.findings.iter().map(|(record, _)| *record).collect();
+        assert_eq!(records, [0, 1, 2, 3]);
+        assert_eq!(found.plugins.len(), 1);
+    }
+
+    #[test]
+    fn a_long_output_is_cut_but_read_whole_where_it_describes_the_device() {
+        use std::fmt::Write as _;
+
+        let mut listing = String::new();
+        for n in 0..2000 {
+            let _ = writeln!(listing, "Example Package {n}  [version 1.{n}]");
+        }
+        // Enough addresses to run well past the cap.
+        let mut macs = String::new();
+        for n in 0..800 {
+            let _ = writeln!(macs, "  - 02:00:00:00:{:02x}:{:02x}", n / 256, n % 256);
+        }
+        let items = format!(
+            "<ReportItem port=\"0\" svc_name=\"general\" protocol=\"tcp\" severity=\"0\" \
+             pluginID=\"990015\" pluginName=\"Example Software Enumeration\" \
+             pluginFamily=\"Windows\"><plugin_output>\n{listing}</plugin_output></ReportItem>\n\
+             <ReportItem port=\"0\" svc_name=\"general\" protocol=\"tcp\" severity=\"0\" \
+             pluginID=\"86420\" pluginName=\"Ethernet MAC Addresses\" pluginFamily=\"General\">\
+             <plugin_output>The following is a consolidated list of detected MAC addresses:\n\
+             {macs}</plugin_output></ReportItem>\n"
+        );
+        let (survey, found) = parse(&report(&host("192.168.10.50", &items)));
+        let listed = &found.findings[0].1;
+        let kept = listed.output.as_deref().unwrap();
+        assert_eq!(kept.len(), OUTPUT_CAP);
+        // The line break Nessus opens an output with is no part of it.
+        assert!(kept.starts_with("Example Package 0  [version 1.0]\n"));
+        // What was left out is said: the full length is kept beside it.
+        assert_eq!(listed.output_bytes, listing.len());
+        assert!(listed.output_bytes > 8 * OUTPUT_CAP);
+        // The plugin that lists the device's interfaces is read to its end,
+        // though what is kept of its text is cut like any other.
+        assert!(macs.len() > 2 * OUTPUT_CAP);
+        assert_eq!(survey.devices[0].macs.len(), 800);
+        assert_eq!(
+            found.findings[1].1.output.as_deref().unwrap().len(),
+            OUTPUT_CAP
+        );
+    }
+
+    #[test]
+    fn a_file_cut_short_keeps_the_findings_it_had_whole() {
+        let whole = report(&format!(
+            "{}{}",
+            host("192.168.10.1", EVERYTHING),
+            host("192.168.10.2", EVERYTHING)
+        ));
+        // Cut in the middle of the second host's item, inside its
+        // description: half an item is not a finding, but the port it named
+        // is still an open port, as it was before findings were read.
+        let cut = &whole[..whole.rfind("It mishandles").unwrap()];
+        let (survey, found) = parse(cut);
+        assert_eq!(survey.devices.len(), 2);
+        assert_eq!(survey.records, [Some(0), Some(1)]);
+        assert_eq!(found.findings.len(), 1);
+        assert_eq!(found.findings[0].0, 0);
+        assert_eq!(survey.devices[1].services.len(), 1);
+        assert!(survey.notes.iter().any(|n| n.contains("cut short")));
+        // Cut in the middle of a tag of that item.
+        let ragged = &whole[..whole.rfind("<cvss3_vec").unwrap() + 6];
+        let (survey, found) = parse(ragged);
+        assert_eq!((survey.devices.len(), found.findings.len()), (2, 1));
+        assert!(survey.notes.iter().any(|n| n.contains("Reading stopped")));
+    }
+
+    #[test]
+    fn a_report_with_a_policy_and_no_scan_has_nothing_in_it() {
+        let policy_only = "<?xml version=\"1.0\" ?>\n<NessusClientData_v2>\n\
+            <Policy><policyName>Advanced Scan</policyName><Preferences><ServerPreferences>\
+            <preference><name>TARGET</name><value>192.168.10.0/24</value></preference>\
+            </ServerPreferences><PluginsPreferences><item><pluginName>Example</pluginName>\
+            <pluginId>990001</pluginId><description>Not a finding.</description></item>\
+            </PluginsPreferences></Preferences></Policy>\n</NessusClientData_v2>\n";
+        let (survey, found) = parse(policy_only);
+        assert_eq!(survey.devices, Vec::<Device>::new());
+        assert_eq!(survey.records, Vec::<Option<usize>>::new());
+        assert!(found.plugins.is_empty() && found.findings.is_empty());
+        // The file is whole: there is nothing to warn about.
+        assert!(survey.notes.is_empty(), "{:?}", survey.notes);
+        assert_eq!((survey.run.key, survey.run.alias), (None, None));
+    }
+
+    #[test]
+    fn the_host_tags_that_say_how_it_was_scanned_are_kept() {
+        let tagged = r#"<ReportHost name="192.168.10.50"><HostProperties>
+<tag name="host-ip">192.168.10.50</tag>
+<tag name="Credentialed_Scan">true</tag>
+<tag name="local-checks-proto">smb</tag>
+<tag name="smb-login-used">scan-service</tag>
+<tag name="bios-uuid">4C4C4544-0043-3610-8052-B4C04F4D5932</tag>
+<tag name="host-uuid">7f1c2a9e-5b3d-4e6f-8a01-2c3d4e5f6a7b</tag>
+<tag name="mcafee-epo-guid">{A1B2C3D4-0000-4E5F-8A9B-000000000020}</tag>
+<tag name="operating-system">Microsoft Windows 10 Enterprise
+Microsoft Windows Server 2019</tag>
+<tag name="operating-system-conf">70</tag>
+<tag name="patch-summary-total-cves">41</tag>
+</HostProperties></ReportHost>
+<ReportHost name="192.168.10.51"><HostProperties>
+<tag name="Credentialed_Scan">false</tag>
+<tag name="operating-system">Linux Kernel 5.15</tag>
+</HostProperties></ReportHost>
+"#;
+        let (survey, _) = parse(&report(tagged));
+        let said = |device: &Device, what: &str| -> Vec<(String, f64)> {
+            device
+                .claims
+                .iter()
+                .filter(|claim| claim.kind == what)
+                .map(|claim| (claim.value.clone(), claim.confidence))
+                .collect()
+        };
+        let windows = &survey.devices[0];
+        assert_eq!(
+            said(windows, kind::CREDENTIALED_SCAN),
+            [("true".to_string(), 1.0)]
+        );
+        assert_eq!(
+            said(windows, kind::LOCAL_CHECKS),
+            [("smb".to_string(), 1.0)]
+        );
+        assert_eq!(
+            said(windows, kind::BIOS_UUID),
+            [("4C4C4544-0043-3610-8052-B4C04F4D5932".to_string(), 0.9)]
+        );
+        assert_eq!(said(windows, kind::HOST_UUID).len(), 1);
+        assert_eq!(said(windows, kind::EPO_GUID).len(), 1);
+        // Each system the fingerprint fits, rated as Nessus rated it; the
+        // first is the one the device is taken to run.
+        assert_eq!(
+            said(windows, kind::OS_GUESS),
+            [
+                ("Microsoft Windows 10 Enterprise".to_string(), 0.7),
+                ("Microsoft Windows Server 2019".to_string(), 0.7),
+            ]
+        );
+        assert_eq!(said(windows, kind::OS).len(), 1);
+        // The account the scan logged in with is nobody's business here.
+        assert!(windows
+            .claims
+            .iter()
+            .all(|claim| !claim.value.contains("scan-service")));
+        let linux = &survey.devices[1];
+        assert_eq!(
+            said(linux, kind::CREDENTIALED_SCAN),
+            [("false".to_string(), 1.0)]
+        );
+        // Unrated, there is one system and no list of guesses.
+        assert_eq!(said(linux, kind::OS).len(), 1);
+        assert_eq!(said(linux, kind::OS_GUESS), Vec::new());
+    }
+
+    #[test]
+    fn a_report_and_its_csv_can_be_matched_by_what_the_scan_printed_of_itself() {
+        let info = |start: &str| {
+            format!(
+                "<ReportItem port=\"0\" svc_name=\"general\" protocol=\"tcp\" severity=\"0\" \
+                 pluginID=\"19506\" pluginName=\"Nessus Scan Information\" \
+                 pluginFamily=\"Settings\"><plugin_output>Information about this scan :\n\n\
+                 Scanner IP : 192.168.10.200\nScan Start Date : {start}\n</plugin_output>\
+                 </ReportItem>\n"
+            )
+        };
+        let hosts = format!(
+            "{}{}",
+            host("192.168.10.1", &info("2026/11/2 10:05 CET")),
+            host("192.168.10.2", &info("2026/11/2 10:00 CET")),
+        );
+        let (survey, _) = parse(&report(&hosts));
+        // The scan's name, the earliest date it printed (read as written,
+        // whatever the zone) and how many hosts printed one.
+        assert_eq!(survey.run.stated_start, Some(1_793_613_600.0));
+        assert_eq!(
+            survey.run.alias.as_deref(),
+            Some("nessus-scan|Plant floor|1793613600|2")
+        );
+        // No host times in this report: it has no key of its own.
+        assert_eq!(survey.run.key, None);
     }
 }

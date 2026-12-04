@@ -5,7 +5,8 @@
 //! of megabytes, and only the facts are kept. What is read per `<host>`:
 //! status, addresses (with the MAC and its vendor when the target was on
 //! the scanner's segment), hostnames, open ports with their service
-//! detection, the best operating-system match, the traced route, and the
+//! detection and what scripts printed about them, every operating-system
+//! match with its accuracy, uptime and distance, the traced route, and the
 //! scripts that describe the device (see `nmap_scripts`).
 
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use quick_xml::events::{BytesStart, Event};
 
 use super::model::{
-    Claim, Device, Hop, Service, Survey, Transport, LOOKUP_CONFIDENCE, PROBED_CONFIDENCE,
+    Claim, Device, Hop, Script, Service, Survey, Transport, LOOKUP_CONFIDENCE, PROBED_CONFIDENCE,
 };
 use super::text::{is_device_address, non_empty, parse_ip, parse_mac, squeeze};
 use super::xml::{self, attr, attr_number, attr_text};
@@ -101,6 +102,20 @@ fn on_host_child(draft: &mut HostDraft, name: &str, start: &BytesStart<'_>) {
         "script" => {
             if let (Some(id), Some(output)) = (attr(start, "id"), attr(start, "output")) {
                 nmap_scripts::apply(&mut draft.device, &id, &output);
+                // Under a port the script was run against that port; under
+                // `<hostscript>` against the host.
+                if let Some(script) = Script::new(&id, &output) {
+                    match draft.port.as_mut() {
+                        Some(port) => port.service.add_script(script),
+                        None => draft.device.add_script(script),
+                    }
+                }
+            }
+        }
+        "uptime" => on_uptime(&mut draft.device, start),
+        "distance" => {
+            if let Some(hops) = attr_number::<u32>(start, "value") {
+                draft.device.claim(nmap_scripts::distance(hops));
             }
         }
         "osmatch" => on_osmatch(draft, start),
@@ -191,12 +206,31 @@ fn os_confidence(accuracy: f64) -> f64 {
     (accuracy / 100.0 * 0.8).clamp(0.0, 0.8)
 }
 
+/// `<uptime seconds="3628800" lastboot="Mon Sep 21 09:21:29 2026"/>`, said
+/// the way the normal output says it.
+fn on_uptime(device: &mut Device, start: &BytesStart<'_>) {
+    let Some(seconds) = attr_number::<f64>(start, "seconds").filter(|s| s.is_finite()) else {
+        return;
+    };
+    let days = format!("{:.3} days", seconds / 86_400.0);
+    let value = match attr_text(start, "lastboot") {
+        Some(since) => format!("{days} (since {since})"),
+        None => days,
+    };
+    device.claim(nmap_scripts::uptime(&value));
+}
+
 fn on_osmatch(draft: &mut HostDraft, start: &BytesStart<'_>) {
     let accuracy = attr_number::<u8>(start, "accuracy").unwrap_or(0);
     let Some(name) = attr_text(start, "name") else {
         draft.in_best_os = false;
         return;
     };
+    // Every match is a guess worth showing; the best is also the device's
+    // operating system as far as the scan is concerned.
+    draft
+        .device
+        .claim(nmap_scripts::os_guess(&name, f64::from(accuracy)));
     // Matches are listed best first; ties keep the first.
     draft.in_best_os = draft.os.as_ref().is_none_or(|(best, _)| accuracy > *best);
     if draft.in_best_os {
@@ -577,5 +611,122 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("no <nmaprun>"), "{error}");
+    }
+}
+
+/// What is kept of a scan beyond its open ports: script output, every
+/// operating-system match, uptime and distance.
+#[cfg(test)]
+mod scan_detail_tests {
+    use super::*;
+
+    const HOST: &str = r#"<?xml version="1.0"?>
+<nmaprun scanner="nmap" args="nmap -sV -O -sC 192.168.10.50" start="1793613600" startstr="Mon Nov  2 10:00:00 2026" version="7.94">
+<prescript><script id="broadcast-ping" output="not about any host"/></prescript>
+<host starttime="1793613601" endtime="1793613660"><status state="up" reason="arp-response"/>
+<address addr="192.168.10.50" addrtype="ipv4"/>
+<ports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh" product="OpenSSH" version="9.3" extrainfo="protocol 2.0" method="probed" conf="10"/><script id="ssh-hostkey" output="&#xa;  256 3b:5e (ECDSA)&#xa;  256 7a:10 (ED25519)"><table><elem key="type">ecdsa-sha2-nistp256</elem></table></script></port>
+<port protocol="tcp" portid="443"><state state="closed" reason="reset"/><service name="https" method="table" conf="3"/><script id="ssl-date" output="TLS randomness does not represent time"/></port>
+<port protocol="tcp" portid="3389"><state state="open" reason="syn-ack"/><service name="ms-wbt-server" method="table" conf="3"/><script id="http-title" output="Login"><elem key="title">Login</elem></script><script id="empty" output=""/></port>
+</ports>
+<os>
+<osmatch name="Microsoft Windows Server 2019" accuracy="96" line="1"><osclass type="general purpose" vendor="Microsoft" osfamily="Windows" accuracy="96"/></osmatch>
+<osmatch name="Microsoft Windows 10 1909 (2004, 20H2)" accuracy="93" line="2"><osclass type="general purpose" vendor="Microsoft" osfamily="Windows" accuracy="93"/></osmatch>
+<osmatch name="FreeBSD 13.0-RELEASE" accuracy="87" line="3"><osclass type="firewall" vendor="FreeBSD" osfamily="FreeBSD" accuracy="87"/></osmatch>
+</os>
+<uptime seconds="432000" lastboot="Wed Oct 28 09:21:49 2026"/>
+<distance value="2"/>
+<hostscript><script id="smb-os-discovery" output="&#xa;  OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)&#xa;  Computer name: HMI-01&#xa;"><elem key="os">Windows 10 Enterprise 19045</elem></script><script id="clock-skew" output="mean: -19m59s"/></hostscript>
+</host>
+<runstats><finished time="1793613660" exit="success"/></runstats>
+</nmaprun>"#;
+
+    fn scripts(list: &[Script]) -> Vec<(&str, &str)> {
+        list.iter()
+            .map(|script| (script.id.as_str(), script.output.as_str()))
+            .collect()
+    }
+
+    fn claimed<'d>(device: &'d Device, kind: &str) -> Vec<(&'d str, f64)> {
+        device
+            .claims
+            .iter()
+            .filter(|claim| claim.kind == kind)
+            .map(|claim| (claim.value.as_str(), claim.confidence))
+            .collect()
+    }
+
+    #[test]
+    fn scripts_stay_with_the_port_they_were_run_against() {
+        let survey = read(HOST.as_bytes(), Format::NmapXml, &AtomicU64::new(0)).unwrap();
+        assert_eq!(survey.devices.len(), 1);
+        let device = &survey.devices[0];
+        assert_eq!(device.services.len(), 2, "the closed port is not kept");
+        assert_eq!(
+            scripts(&device.services[0].scripts),
+            [("ssh-hostkey", "  256 3b:5e (ECDSA)\n  256 7a:10 (ED25519)")]
+        );
+        // A script that printed nothing is not listed.
+        assert_eq!(
+            scripts(&device.services[1].scripts),
+            [("http-title", "Login")]
+        );
+        // What ran against the host, and nothing from the closed port or
+        // from before any host.
+        assert_eq!(
+            scripts(&device.scripts),
+            [
+                (
+                    "smb-os-discovery",
+                    "  OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)\n  \
+                     Computer name: HMI-01"
+                ),
+                ("clock-skew", "mean: -19m59s"),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_os_match_uptime_and_distance_are_kept() {
+        let survey = read(HOST.as_bytes(), Format::NmapXml, &AtomicU64::new(0)).unwrap();
+        let device = &survey.devices[0];
+        assert_eq!(
+            claimed(device, kind::OS_GUESS),
+            [
+                ("Microsoft Windows Server 2019", 0.96),
+                ("Microsoft Windows 10 1909 (2004, 20H2)", 0.93),
+                ("FreeBSD 13.0-RELEASE", 0.87),
+            ]
+        );
+        // Said the way the normal output of the same scan says it.
+        assert_eq!(
+            claimed(device, kind::UPTIME),
+            [("5.000 days (since Wed Oct 28 09:21:49 2026)", 0.5)]
+        );
+        assert_eq!(claimed(device, kind::DISTANCE), [("2 hops", 0.9)]);
+        // The type is still the best match's alone.
+        assert_eq!(
+            claimed(device, kind::DEVICE_TYPE)
+                .iter()
+                .map(|(value, _)| *value)
+                .collect::<Vec<_>>(),
+            ["general purpose"]
+        );
+    }
+
+    #[test]
+    fn a_long_script_output_is_cut_and_says_how_long_it_was() {
+        let long = "x".repeat(20_000);
+        let xml = format!(
+            r#"<nmaprun scanner="nmap" args="nmap" start="1"><host><status state="up"/>
+<address addr="192.168.10.50" addrtype="ipv4"/>
+<ports><port protocol="tcp" portid="80"><state state="open"/><script id="http-enum" output="{long}"/></port></ports>
+</host></nmaprun>"#
+        );
+        let survey = read(xml.as_bytes(), Format::NmapXml, &AtomicU64::new(0)).unwrap();
+        let script = &survey.devices[0].services[0].scripts[0];
+        assert_eq!(script.output.len(), crate::formats::model::OUTPUT_CAP);
+        assert_eq!(script.bytes, 20_000);
     }
 }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{params, Connection};
 
+use super::scans;
 use crate::types::{
     Connection as NetConnection, Display, Evidence, Host, HostConnection, HostDetail, HostSighting,
     Mark, ProjectSummary, Question, QuestionOption, RouteHop, RouteLink, ServiceInfo, ViewMode,
@@ -66,7 +67,76 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
         via: None,
         mark: None,
         display: Display::Shown,
+        open_ports: 0,
+        open_ports_display: Display::Shown,
+        findings_critical: 0,
+        findings_high: 0,
+        findings_display: Display::Shown,
     })
+}
+
+/// What scans found on each device that the canvas marks it with: how many
+/// ports are open, and how many critical and high findings it has.
+#[derive(Default, Clone, Copy)]
+struct ScanMarks {
+    open_ports: i64,
+    open_ports_dimmed: bool,
+    critical: i64,
+    high: i64,
+    findings_dimmed: bool,
+}
+
+/// How a mark is drawn: greyed when every file behind it is, as usual
+/// otherwise. A mark only hidden files are behind is not there at all (its
+/// count is zero).
+fn greyed_if(dimmed: bool) -> Display {
+    if dimmed {
+        Display::Dimmed
+    } else {
+        Display::Shown
+    }
+}
+
+/// The marks of every device that has any. They are part of the picture,
+/// so they follow the files like everything else on it: what only hidden
+/// files know is not counted, and a mark is greyed when every file left
+/// behind it is. A port, and a check on a port, counts once however many
+/// files report it. Compliance checks are not counted: an audit fails
+/// hundreds of them on any device, which says nothing about this one.
+fn scan_marks(conn: &Connection) -> Result<HashMap<i64, ScanMarks>, CoreError> {
+    let mut marks: HashMap<i64, ScanMarks> = HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT v.host_id, COUNT(DISTINCT v.transport || '/' || v.port),
+                SUM(s.display != 'dimmed')
+         FROM services v JOIN sources s ON s.id = v.source_id
+         WHERE s.display != 'hidden'
+         GROUP BY v.host_id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let entry = marks.entry(row.get(0)?).or_default();
+        entry.open_ports = row.get(1)?;
+        entry.open_ports_dimmed = row.get::<_, i64>(2)? == 0;
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.host_id,
+                COUNT(DISTINCT CASE WHEN f.severity = 4
+                    THEN f.plugin_id || '/' || f.port || '/' || f.protocol END),
+                COUNT(DISTINCT CASE WHEN f.severity = 3
+                    THEN f.plugin_id || '/' || f.port || '/' || f.protocol END),
+                SUM(s.display != 'dimmed')
+         FROM scan_findings f JOIN sources s ON s.id = f.source_id
+         WHERE f.severity >= 3 AND f.compliance = 0 AND s.display != 'hidden'
+         GROUP BY f.host_id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let entry = marks.entry(row.get(0)?).or_default();
+        entry.critical = row.get(1)?;
+        entry.high = row.get(2)?;
+        entry.findings_dimmed = row.get::<_, i64>(3)? == 0;
+    }
+    Ok(marks)
 }
 
 /// Rows of `(host id, text)` gathered per host, in the order the query
@@ -150,7 +220,15 @@ fn decorate(conn: &Connection, hosts: &mut [Host]) -> Result<(), CoreError> {
         "SELECT hs.host_id, COUNT(*), SUM(s.display = 'hidden'), SUM(s.display = 'dimmed')
          FROM host_sources hs JOIN sources s ON s.id = hs.source_id GROUP BY hs.host_id",
     )?;
+    let scans = scan_marks(conn)?;
     for host in hosts {
+        if let Some(found) = scans.get(&host.id) {
+            host.open_ports = found.open_ports;
+            host.open_ports_display = greyed_if(found.open_ports_dimmed);
+            host.findings_critical = found.critical;
+            host.findings_high = found.high;
+            host.findings_display = greyed_if(found.findings_dimmed);
+        }
         host.addresses = addresses.remove(&host.id).unwrap_or_default();
         host.networks = host.network.iter().cloned().collect();
         for network in further_networks.remove(&host.id).unwrap_or_default() {
@@ -453,7 +531,13 @@ pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, Co
         .collect::<Result<Vec<_>, _>>()?;
 
     let evidence = get_host_evidence(conn, host_id)?;
-    let services = get_host_services(conn, host_id)?;
+    let (scripts, mut port_scripts) = scans::host_scripts(conn, host_id)?;
+    let mut services = get_host_services(conn, host_id)?;
+    for service in &mut services {
+        let key = (service.port, service.transport.clone());
+        service.scripts = port_scripts.remove(&key).unwrap_or_default();
+    }
+    let findings = scans::host_findings(conn, host_id)?;
     let sightings = get_host_sightings(conn, host_id)?;
     let route = get_route_to(conn, host_id)?;
     let routes_through = conn.query_row(
@@ -471,6 +555,8 @@ pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, Co
         vlans,
         evidence,
         services,
+        scripts,
+        findings,
         sightings,
         route,
         routes_through,
@@ -573,6 +659,9 @@ pub fn get_host_services(conn: &Connection, host_id: i64) -> Result<Vec<ServiceI
             last_seen: row.get(9)?,
             tools: vec![row.get(10)?],
             sources: vec![row.get(11)?],
+            // Filled in by `get_host_detail`, which reads them for the
+            // whole device at once.
+            scripts: Vec::new(),
         })
     })?;
     let mut merged: BTreeMap<(u16, String), ServiceInfo> = BTreeMap::new();

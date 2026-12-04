@@ -128,6 +128,13 @@ CREATE TABLE IF NOT EXISTS sources (
     -- Identifies one run of a tool across its output files, so the
     -- three files of `nmap -oA` count once
     run_key TEXT,
+    -- A second key for the same purpose, where the exports of one run do
+    -- not all carry what the first is made of (a Nessus report and its CSV)
+    run_alias TEXT,
+    -- How much the build that read the file kept of it (sources::READER).
+    -- The same file dropped on a build that keeps more is read again into
+    -- this row instead of being turned away as already there.
+    reader INTEGER NOT NULL DEFAULT 0,
     started REAL,
     finished REAL,
     -- Whether those times come from the file's content. A table or an
@@ -275,6 +282,86 @@ CREATE TABLE IF NOT EXISTS services (
 );
 CREATE INDEX IF NOT EXISTS idx_services_host ON services(host_id);
 
+-- What a scanner's script printed about an open port, or about the
+-- device as a whole (port 0, no transport): nmap's NSE scripts. `output`
+-- is cut at formats::model::OUTPUT_CAP; `output_bytes` is its full length.
+CREATE TABLE IF NOT EXISTS scan_scripts (
+    id INTEGER PRIMARY KEY,
+    host_id INTEGER NOT NULL,
+    source_id INTEGER NOT NULL,
+    port INTEGER NOT NULL DEFAULT 0,
+    transport TEXT NOT NULL DEFAULT '',
+    script TEXT NOT NULL,
+    output TEXT NOT NULL,
+    output_bytes INTEGER NOT NULL,
+    UNIQUE(host_id, source_id, port, transport, script)
+);
+CREATE INDEX IF NOT EXISTS idx_scan_scripts_host ON scan_scripts(host_id);
+
+-- What a vulnerability scanner's check is and says wherever it fires:
+-- its name, texts, scores and references. A report repeats all of it for
+-- every host, so it is stored once per file, and each firing is a row of
+-- scan_findings that points here.
+CREATE TABLE IF NOT EXISTS scan_plugins (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL,
+    -- The scanner's own number for the check (a Nessus plugin id)
+    plugin_id INTEGER NOT NULL,
+    -- 'vulnerability' | 'compliance'
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    family TEXT,
+    -- What a list of findings shows and what the analysis counts by: the
+    -- CVSS base score (version 3 before 2), whether an exploit is known,
+    -- whether the software is out of support, and the CVEs, comma-joined
+    cvss REAL,
+    exploit INTEGER NOT NULL DEFAULT 0,
+    unsupported INTEGER NOT NULL DEFAULT 0,
+    cves TEXT NOT NULL DEFAULT '',
+    -- Everything it says (formats::findings::Plugin as JSON), read when
+    -- one finding is opened
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scan_plugins_source ON scan_plugins(source_id);
+
+-- One time a check fired on one device. While a file is being read,
+-- before its devices are placed, `host_id` is minus the number of the
+-- file's host record plus one (see ingest/survey.rs); no such row
+-- outlives the import.
+CREATE TABLE IF NOT EXISTS scan_findings (
+    id INTEGER PRIMARY KEY,
+    host_id INTEGER NOT NULL,
+    source_id INTEGER NOT NULL,
+    -- scan_plugins.id: what the check is, as this file describes it
+    plugin_ref INTEGER NOT NULL,
+    -- The scanner's number for it, so the same check reported by two
+    -- files is one finding
+    plugin_id INTEGER NOT NULL,
+    compliance INTEGER NOT NULL DEFAULT 0,
+    port INTEGER NOT NULL DEFAULT 0,
+    -- 'tcp' | 'udp' | 'icmp' | '' as the scanner wrote it
+    protocol TEXT NOT NULL DEFAULT '',
+    service TEXT,
+    -- 0 informational, 1 low, 2 medium, 3 high, 4 critical
+    severity INTEGER NOT NULL,
+    -- A compliance check's outcome: PASSED | FAILED | WARNING | ERROR
+    result TEXT,
+    -- What the check printed for this device, cut at
+    -- formats::model::OUTPUT_CAP; `output_bytes` is its full length
+    output TEXT,
+    output_bytes INTEGER NOT NULL DEFAULT 0,
+    -- What else is particular to this device (JSON): the value a
+    -- compliance check found, when the finding was first and last seen
+    extra TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_scan_findings_host ON scan_findings(host_id);
+CREATE INDEX IF NOT EXISTS idx_scan_findings_source ON scan_findings(source_id);
+-- The few findings a device is marked for on the canvas, and that the
+-- analysis summarises: read for every device at once, once a second
+-- during a live capture.
+CREATE INDEX IF NOT EXISTS idx_scan_findings_severe
+    ON scan_findings(host_id) WHERE severity >= 3 AND compliance = 0;
+
 -- One hop on the route a scan traced to a target. `hop_host_id` is
 -- NULL for a hop that did not answer.
 CREATE TABLE IF NOT EXISTS route_hops (
@@ -334,7 +421,7 @@ pub const APPLICATION_ID: i32 = 0x5044_4E47;
 /// The layout of the tables above (`PRAGMA user_version`). Raised when a
 /// change would make an older purdungeon misread a project; a project from
 /// a newer version is refused with a message rather than opened wrongly.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Bring a project written by an older purdungeon up to the layout above.
 /// Each step takes one version to the next, so a project several versions
@@ -370,6 +457,20 @@ pub fn migrate(conn: &Connection) -> Result<bool, CoreError> {
     // dual-stack device as one device and a link as one network, which the
     // analysis the caller runs next works out afresh. The tables it fills
     // are created with the rest.
+    if found < 4 {
+        // Version 4: scans keep what they found on a device (what scripts
+        // printed about its ports, a vulnerability scan's findings), in
+        // tables of their own that are created with the rest. A project
+        // from before has none of it: its files said more than was kept.
+        // So every source it has is marked as read by a build that kept
+        // less (`reader` 0), and dropping one of its files again reads it
+        // into the row it has, where a current file would be turned away
+        // as already there. A source can go by a second run key.
+        conn.execute_batch(
+            "ALTER TABLE sources ADD COLUMN run_alias TEXT;
+             ALTER TABLE sources ADD COLUMN reader INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(true)
 }
@@ -467,6 +568,9 @@ pub fn clear_data(conn: &Connection) -> Result<(), CoreError> {
          DELETE FROM host_sources;
          DELETE FROM host_addresses;
          DELETE FROM services;
+         DELETE FROM scan_scripts;
+         DELETE FROM scan_plugins;
+         DELETE FROM scan_findings;
          DELETE FROM route_hops;
          DELETE FROM questions;
          DELETE FROM decisions;

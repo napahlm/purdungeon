@@ -26,6 +26,7 @@
         "102/tcp s7comm",
         "502/tcp modbus"
       ],
+      "marks": "2 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "masscan.json"
@@ -44,6 +45,7 @@
       "services": [
         "80/tcp http [HTTP/1.0 200 OK\r\nServer: Hirschmann]"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "masscan.json"
@@ -62,6 +64,7 @@
       "services": [
         "44818/tcp enip"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "masscan.json"
@@ -80,6 +83,7 @@
       "services": [
         "502/tcp modbus"
       ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [],
       "seen_by": [
         "masscan.json"

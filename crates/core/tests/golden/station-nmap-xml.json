@@ -1,0 +1,261 @@
+{
+  "sources": [
+    {
+      "label": "station.xml",
+      "format": "nmap-xml",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 7,
+      "services": 19,
+      "vantage": "192.168.20.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.20.1",
+      "further_addresses": [],
+      "mac": "00:0d:b9:4a:10:01",
+      "vendor": "PC Engines GmbH",
+      "hostname": "fw-ps4.station.example",
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on https, ssh (nmap)",
+      "services": [
+        "22/tcp ssh [OpenSSH]",
+        "443/tcp https [nginx]"
+      ],
+      "scripts": [
+        "22/tcp ssh-hostkey",
+        "443/tcp http-title",
+        "443/tcp ssl-cert",
+        "443/tcp http-server-header"
+      ],
+      "marks": "2 open, 0 critical, 0 high",
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
+        "hostname=fw-ps4.station.example (nmap)",
+        "mac=00:0d:b9:4a:10:01 (nmap)",
+        "os=FreeBSD 13.0-RELEASE (nmap)",
+        "os-guess=FreeBSD 13.0-RELEASE (nmap)",
+        "os-guess=FreeBSD 12.2-RELEASE (nmap)",
+        "os-guess=OpenBSD 6.8 (nmap)",
+        "uptime=42.000 days (since Mon Sep 21 09:21:29 2026) (nmap)",
+        "vendor=PC Engines GmbH (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.10",
+      "further_addresses": [],
+      "mac": "28:63:36:8a:20:10",
+      "vendor": "Siemens AG",
+      "hostname": "S71200-PUMP1",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on s7comm (nmap); not seen answering requests; Siemens AG hardware",
+      "services": [
+        "80/tcp http [Siemens SIMATIC S7-1200 PLC httpd]",
+        "102/tcp s7comm [Siemens S7 PLC]",
+        "443/tcp https"
+      ],
+      "scripts": [
+        "80/tcp http-title",
+        "102/tcp s7-info"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "device-type=specialized (nmap)",
+        "distance=1 hop (nmap)",
+        "firmware=4.2.3 (nmap:s7-info)",
+        "hostname=S71200-PUMP1 (nmap:s7-info)",
+        "location=PS4 (nmap:s7-info)",
+        "mac=28:63:36:8a:20:10 (nmap)",
+        "model=CPU 1214C DC/DC/DC (nmap:s7-info)",
+        "model=6ES7 214-1AG40-0XB0 (nmap:s7-info)",
+        "os=Siemens SIMATIC S7-1200 PLC (nmap)",
+        "os-guess=Siemens SIMATIC S7-1200 PLC (nmap)",
+        "serial=S V-J5K812342020 (nmap:s7-info)",
+        "vendor=Siemens AG (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.11",
+      "further_addresses": [],
+      "mac": "00:80:f4:1b:20:11",
+      "vendor": "Schneider Electric",
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus (nmap); not seen answering requests; Schneider Electric hardware",
+      "services": [
+        "21/tcp ftp [VxWorks ftpd]",
+        "80/tcp http [Schneider Electric Modicon M340 httpd]",
+        "502/tcp modbus [Modbus TCP]"
+      ],
+      "scripts": [
+        "21/tcp ftp-anon",
+        "80/tcp http-title",
+        "502/tcp modbus-discover"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "description=Schneider Electric BMX P34 2020 v2.70 (nmap:modbus-discover)",
+        "device-type=specialized (nmap)",
+        "distance=1 hop (nmap)",
+        "mac=00:80:f4:1b:20:11 (nmap)",
+        "os=Wind River VxWorks 6.4 (nmap)",
+        "os=VxWorks (nmap)",
+        "os-guess=Wind River VxWorks 6.4 (nmap)",
+        "os-guess=Schneider Electric Modicon M340 PLC (nmap)",
+        "vendor=Telemecanique Electrique (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.20",
+      "further_addresses": [],
+      "mac": "00:0c:29:5e:20:14",
+      "vendor": "VMware",
+      "hostname": "HMI-PS4",
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3) host serving msrpc, netbios, rdp, smb, vnc",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "139/tcp netbios [Microsoft Windows netbios-ssn]",
+        "445/tcp smb [Windows 10 Enterprise 19045 microsoft-ds]",
+        "3389/tcp rdp [Microsoft Terminal Services]",
+        "5900/tcp vnc [VNC]"
+      ],
+      "scripts": [
+        "host smb-os-discovery",
+        "host nbstat",
+        "host smb2-security-mode",
+        "host clock-skew",
+        "3389/tcp rdp-ntlm-info",
+        "5900/tcp vnc-info"
+      ],
+      "marks": "5 open, 0 critical, 0 high",
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
+        "domain=HMI-PS4 (nmap:rdp-ntlm-info)",
+        "domain=WORKGROUP (nmap:smb-os-discovery)",
+        "firmware=10.0.19041 (nmap:rdp-ntlm-info)",
+        "hostname=HMI-PS4 (nmap:rdp-ntlm-info)",
+        "hostname=HMI-PS4 (nmap:smb-os-discovery)",
+        "hostname=HMI-PS4 (nmap:nbstat)",
+        "hostname=HMI-PS4 (nmap)",
+        "mac=00:0c:29:5e:20:14 (nmap)",
+        "os=Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3) (nmap:smb-os-discovery)",
+        "os=Microsoft Windows 10 1809 - 21H2 (nmap)",
+        "os=Windows (nmap)",
+        "os-guess=Microsoft Windows 10 1809 - 21H2 (nmap)",
+        "uptime=5.000 days (since Wed Oct 28 09:21:49 2026) (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.30",
+      "further_addresses": [],
+      "mac": "00:50:56:9c:20:30",
+      "vendor": "VMware",
+      "hostname": "hist-ps4.station.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on postgres (nmap); no database traffic seen",
+      "services": [
+        "22/tcp ssh [OpenSSH]",
+        "5432/tcp postgres [PostgreSQL DB]",
+        "8086/tcp http [InfluxDB http admin]"
+      ],
+      "scripts": [
+        "22/tcp ssh-hostkey",
+        "8086/tcp http-title"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
+        "hostname=hist-ps4.station.example (nmap)",
+        "mac=00:50:56:9c:20:30 (nmap)",
+        "os=Linux 4.15 - 5.8 (nmap)",
+        "os=Linux (nmap)",
+        "os-guess=Linux 4.15 - 5.8 (nmap)",
+        "uptime=12.344 days (since Wed Oct 21 01:05:48 2026) (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.40",
+      "further_addresses": [],
+      "mac": "00:a0:45:7b:20:40",
+      "vendor": "Phoenix Contact",
+      "hostname": null,
+      "observed": false,
+      "role": "field-device",
+      "level": 1,
+      "why": "Phoenix Contact hardware listening on http, https, telnet (nmap)",
+      "services": [
+        "23/tcp telnet",
+        "80/tcp http [GoAhead WebServer]",
+        "443/tcp https [GoAhead WebServer]"
+      ],
+      "scripts": [
+        "80/tcp http-title",
+        "80/tcp http-server-header"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "distance=1 hop (nmap)",
+        "mac=00:a0:45:7b:20:40 (nmap)",
+        "vendor=Phoenix Contact Electronics GmbH (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine station.xml was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "distance=0 hops (nmap)",
+        "vantage=station.xml (nmap)"
+      ],
+      "seen_by": [
+        "station.xml"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": []
+}

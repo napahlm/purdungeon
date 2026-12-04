@@ -54,6 +54,10 @@ struct Summary {
     /// answer in between.
     routes: Vec<String>,
     questions: Vec<QuestionLine>,
+    /// What the Findings tab says of what vulnerability scans found:
+    /// `severity: title - detail (devices)`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scan_findings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -82,6 +86,17 @@ struct DeviceLine {
     why: Option<String>,
     /// `port/transport name` with the product a scanner identified.
     services: Vec<String>,
+    /// What scripts printed about: `port/transport script`, or `host script`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    scripts: Vec<String>,
+    /// What a vulnerability scan found, most severe first: `severity plugin
+    /// name @place`, with what a list shows of it and the files it is from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    findings: Vec<String>,
+    /// What the canvas marks the device with: open ports, and critical and
+    /// high findings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marks: Option<String>,
     /// `kind=value (source)`, one per fact.
     evidence: Vec<String>,
     seen_by: Vec<String>,
@@ -118,6 +133,55 @@ fn device_line(session: &Session, h: purdungeon_core::types::Host) -> DeviceLine
         .iter()
         .map(|e| format!("{}={} ({})", e.kind, e.value, e.source_protocol))
         .collect();
+    let mut scripts: Vec<String> = detail
+        .scripts
+        .iter()
+        .map(|script| format!("host {}", script.id))
+        .collect();
+    for service in &detail.services {
+        for script in &service.scripts {
+            scripts.push(format!(
+                "{}/{} {}",
+                service.port, service.transport, script.id
+            ));
+        }
+    }
+    let findings = detail
+        .findings
+        .iter()
+        .map(|f| {
+            const SEVERITY: [&str; 5] = ["info", "low", "medium", "high", "critical"];
+            let mut line = format!(
+                "{} {} {}",
+                SEVERITY[usize::from(f.severity)],
+                f.plugin_id,
+                f.name
+            );
+            if f.port != 0 {
+                let _ = write!(line, " @{}/{}", f.port, f.protocol);
+            }
+            if let Some(result) = &f.result {
+                let _ = write!(line, " {result}");
+            }
+            if let Some(cvss) = f.cvss {
+                let _ = write!(line, " cvss {cvss}");
+            }
+            if f.exploit {
+                line.push_str(" exploit");
+            }
+            if !f.cves.is_empty() {
+                let _ = write!(line, " {}", f.cves.join(","));
+            }
+            let _ = write!(line, " ({})", f.sources.join(", "));
+            line
+        })
+        .collect();
+    let marks = (h.open_ports + h.findings_critical + h.findings_high > 0).then(|| {
+        format!(
+            "{} open, {} critical, {} high",
+            h.open_ports, h.findings_critical, h.findings_high
+        )
+    });
     DeviceLine {
         address: h.ip_address,
         further_addresses: h.addresses,
@@ -129,6 +193,9 @@ fn device_line(session: &Session, h: purdungeon_core::types::Host) -> DeviceLine
         level: h.purdue_level,
         why: h.role_evidence,
         services,
+        scripts,
+        findings,
+        marks,
         evidence,
         seen_by: detail.sightings.iter().map(|s| s.label.clone()).collect(),
     }
@@ -207,6 +274,22 @@ fn summarize(session: &Session) -> Summary {
                 options: q.options.into_iter().map(|o| o.id).collect(),
                 default: q.default_option,
                 answer: q.answer,
+            })
+            .collect(),
+        scan_findings: session
+            .findings()
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.kind.starts_with("vuln-"))
+            .map(|f| {
+                let devices: Vec<&str> = f.host_ids.iter().map(|id| name_of[id].as_str()).collect();
+                format!(
+                    "{}: {} - {} ({})",
+                    f.severity,
+                    f.title,
+                    f.detail,
+                    devices.join(", ")
+                )
             })
             .collect(),
     }
@@ -1218,4 +1301,820 @@ fn golden_plant_folder() {
             summary: summarize(&session),
         },
     );
+}
+
+// ── What scans know about a device: a pump station ──────────────────────────
+//
+// `tests/fixtures/station/` is one small made-up site, scanned the ways a
+// site gets scanned: with service and system detection and scripts from its
+// own segment, as all three files of `nmap -oA` (`station.*`); quickly and
+// without probing (`quick.nmap`); from another network through the
+// firewall, so with no MAC addresses (`office.xml`); over UDP (`udp.nmap`);
+// and by Nessus, as a report and as its CSV export. The capture is built
+// here, of some of the same devices talking.
+
+const STATION_HMI: ([u8; 4], [u8; 6]) = ([192, 168, 20, 20], [0x00, 0x0c, 0x29, 0x5e, 0x20, 0x14]);
+const STATION_S7: ([u8; 4], [u8; 6]) = ([192, 168, 20, 10], [0x28, 0x63, 0x36, 0x8a, 0x20, 0x10]);
+const STATION_M340: ([u8; 4], [u8; 6]) = ([192, 168, 20, 11], [0x00, 0x80, 0xf4, 0x1b, 0x20, 0x11]);
+const STATION_HISTORIAN: ([u8; 4], [u8; 6]) =
+    ([192, 168, 20, 30], [0x00, 0x50, 0x56, 0x9c, 0x20, 0x30]);
+
+/// The HMI and the historian poll the two controllers, having asked for
+/// them by ARP first: four of the station's devices, seen talking.
+fn station_capture() -> Vec<(f64, Vec<u8>)> {
+    let mut packets = Vec::new();
+    let mut ts = 1_793_600_000.0;
+    let pairs = [
+        (STATION_HMI, STATION_S7, 102),
+        (STATION_HMI, STATION_M340, 502),
+        (STATION_HISTORIAN, STATION_M340, 502),
+    ];
+    for (client, server, _) in pairs {
+        packets.push((
+            ts,
+            common::arp_frame(false, client, (server.0, [0; 6]), None),
+        ));
+        packets.push((ts + 0.001, common::arp_frame(true, server, client, None)));
+        ts += 0.01;
+    }
+    for tid in 1..=10 {
+        for (client, server, port) in pairs {
+            let (request, response) = if port == 502 {
+                (common::read_request(tid), common::read_response(tid))
+            } else {
+                (
+                    vec![3, 0, 0, 7, 2, 0xf0, 0x80],
+                    vec![3, 0, 0, 7, 2, 0xf0, 0x80],
+                )
+            };
+            let from = 49_000 + port;
+            packets.push((
+                ts,
+                common::tcp_packet(client.1, server.1, client.0, server.0, from, port, &request),
+            ));
+            packets.push((
+                ts + 0.004,
+                common::tcp_packet(
+                    server.1, client.1, server.0, client.0, port, from, &response,
+                ),
+            ));
+            ts += 0.02;
+        }
+        ts += 1.0;
+    }
+    packets
+}
+
+/// Every open port in a session, as `address port/transport`, sorted. Each
+/// address is listed once: a device that turned up twice would list its
+/// ports twice.
+fn open_ports(session: &Session) -> Vec<String> {
+    let mut lines = Vec::new();
+    for host in session.hosts().unwrap() {
+        let Some(address) = host.ip_address.clone() else {
+            continue;
+        };
+        let detail = session.host_detail(host.id).unwrap();
+        assert_eq!(
+            host.open_ports,
+            detail.services.len() as i64,
+            "{address}: the count the canvas marks is the ports the panel lists"
+        );
+        for service in detail.services {
+            lines.push(format!("{address} {}/{}", service.port, service.transport));
+        }
+    }
+    lines.sort();
+    lines
+}
+
+#[test]
+fn golden_station_nmap_xml() {
+    let (session, imported) = open("station/station.xml");
+    assert_eq!(imported.source.format, "nmap-xml");
+    assert_eq!((imported.source.devices, imported.source.services), (7, 19));
+    check("station-nmap-xml", &session);
+}
+
+#[test]
+fn golden_station_nmap_normal() {
+    let (session, imported) = open("station/station.nmap");
+    assert_eq!(imported.source.format, "nmap-normal");
+    check("station-nmap-normal", &session);
+}
+
+#[test]
+fn golden_station_nmap_grepable() {
+    let (session, imported) = open("station/station.gnmap");
+    assert_eq!(imported.source.format, "nmap-grepable");
+    check("station-nmap-grepable", &session);
+}
+
+#[test]
+fn golden_station_nessus() {
+    let (session, imported) = open("station/station.nessus");
+    assert_eq!(imported.source.format, "nessus");
+    assert_eq!(imported.source.devices, 4);
+    check("station-nessus", &session);
+}
+
+#[test]
+fn golden_station_nessus_csv() {
+    let (session, imported) = open("station/station-nessus.csv");
+    assert_eq!(imported.source.format, "nessus-csv");
+    check("station-nessus-csv", &session);
+}
+
+/// Everything about the station at once, the capture included.
+#[test]
+fn golden_station_stitched() {
+    let capture = pcap("station.pcap", &station_capture());
+    let (session, _) = capture.open();
+    for name in [
+        "station/station.xml",
+        "station/quick.nmap",
+        "station/office.xml",
+        "station/udp.nmap",
+        "station/station.nessus",
+    ] {
+        add(&session, name);
+    }
+    check("station-stitched", &session);
+}
+
+/// The three files of one run say the same ports are open on the same
+/// devices, whichever of them is the one that was kept.
+#[test]
+fn the_three_outputs_of_one_scan_agree_on_every_open_port() {
+    let (xml, _) = open("station/station.xml");
+    let expected = open_ports(&xml);
+    assert_eq!(expected.len(), 19);
+    for name in ["station/station.nmap", "station/station.gnmap"] {
+        let (session, _) = open(name);
+        assert_eq!(open_ports(&session), expected, "{name}");
+    }
+    // The XML and the normal output also carry what scripts printed, and
+    // agree on which port each script was run against.
+    let scripts = |session: &Session| -> Vec<String> {
+        let mut lines = Vec::new();
+        for host in session.hosts().unwrap() {
+            let detail = session.host_detail(host.id).unwrap();
+            let address = host.ip_address.unwrap();
+            for script in &detail.scripts {
+                lines.push(format!("{address} host {}", script.id));
+            }
+            for service in &detail.services {
+                for script in &service.scripts {
+                    lines.push(format!("{address} {} {}", service.port, script.id));
+                }
+            }
+        }
+        lines.sort();
+        lines
+    };
+    let (normal, _) = open("station/station.nmap");
+    let from_xml = scripts(&xml);
+    assert_eq!(scripts(&normal), from_xml);
+    assert!(from_xml.contains(&"192.168.20.10 102 s7-info".to_string()));
+    assert!(from_xml.contains(&"192.168.20.20 host smb-os-discovery".to_string()));
+    assert_eq!(from_xml.len(), 19, "{from_xml:#?}");
+}
+
+/// However the station's files are dropped, every open port ends up on the
+/// device at its address, and no device turns up twice: a scan with MAC
+/// addresses, one without, one over UDP, and a capture of the same devices.
+#[test]
+fn open_ports_land_on_the_right_device_in_any_order() {
+    let files = [
+        "station-any-order.pcap",
+        "station/station.xml",
+        "station/quick.nmap",
+        "station/office.xml",
+        "station/udp.nmap",
+    ];
+    let capture = pcap("station-any-order.pcap", &station_capture());
+    let load = |order: &[usize]| -> Session {
+        let mut session: Option<Session> = None;
+        for index in order {
+            let name = files[*index];
+            let is_capture = name == "station-any-order.pcap";
+            if let Some(session) = &session {
+                if is_capture {
+                    capture.add_to(session);
+                } else {
+                    add(session, name);
+                }
+            } else if is_capture {
+                session = Some(capture.open().0);
+            } else {
+                session = Some(open(name).0);
+            }
+        }
+        session.unwrap()
+    };
+    let first = load(&[0, 1, 2, 3, 4]);
+    let expected = open_ports(&first);
+    // The UDP scan and the scan from the office each know a port the
+    // others do not.
+    assert_eq!(expected.len(), 24, "{expected:#?}");
+    assert!(expected.contains(&"192.168.20.10 161/udp".to_string()));
+    assert!(expected.contains(&"192.168.20.30 9090/tcp".to_string()));
+    let devices = |session: &Session| -> Vec<String> {
+        let mut addresses: Vec<String> = session
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .filter_map(|host| host.ip_address)
+            .collect();
+        addresses.sort();
+        addresses
+    };
+    let expected_devices = devices(&first);
+    assert_eq!(expected_devices.len(), 8, "{expected_devices:?}");
+    for order in [
+        [4, 3, 2, 1, 0],
+        [1, 0, 2, 3, 4],
+        [3, 0, 1, 4, 2],
+        [2, 4, 0, 3, 1],
+        [3, 4, 2, 0, 1],
+    ] {
+        let session = load(&order);
+        assert_eq!(open_ports(&session), expected, "{order:?}");
+        assert_eq!(devices(&session), expected_devices, "{order:?}");
+        // Listening is still not talking: only the capture's conversations.
+        assert_eq!(session.connections().unwrap().len(), 6, "{order:?}");
+    }
+}
+
+/// A port says everything the scans know about it, and who said so.
+#[test]
+fn a_port_says_what_every_scan_knows_of_it() {
+    let (session, _) = open("station/quick.nmap");
+    add(&session, "station/station.xml");
+    add(&session, "station/office.xml");
+    let hosts = session.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.20.10");
+    assert_eq!(plc.open_ports, 3);
+    let detail = session.host_detail(plc.id).unwrap();
+    let s7 = detail.services.iter().find(|s| s.port == 102).unwrap();
+    assert_eq!(s7.transport, "tcp");
+    assert_eq!(s7.name.as_deref(), Some("iso-tsap"));
+    assert_eq!(s7.app_protocol.as_deref(), Some("s7comm"));
+    assert_eq!(s7.product.as_deref(), Some("Siemens S7 PLC"));
+    assert!(s7.confidence >= 0.5, "probed, not looked up");
+    assert_eq!(s7.tools, ["nmap"]);
+    assert_eq!(s7.sources, ["station.xml", "office.xml"]);
+    assert_eq!(s7.scripts.len(), 1);
+    assert_eq!(s7.scripts[0].id, "s7-info");
+    assert!(s7.scripts[0]
+        .output
+        .contains("Module Type: CPU 1214C DC/DC/DC"));
+    assert_eq!(s7.scripts[0].sources, ["station.xml"]);
+    // The quick scan only looked the number up; the probing scan agrees
+    // the port is open and has nothing better to call it.
+    let tls = detail.services.iter().find(|s| s.port == 443).unwrap();
+    assert_eq!(tls.name.as_deref(), Some("https"));
+    assert!(tls.confidence < 0.5, "named by its port number");
+    assert_eq!(tls.sources, ["quick.nmap", "station.xml"]);
+    // What the scan worked out about the device as a whole.
+    let said = |kind: &str| -> Vec<&str> {
+        detail
+            .evidence
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.value.as_str())
+            .collect()
+    };
+    assert_eq!(said("os-guess"), ["Siemens SIMATIC S7-1200 PLC"]);
+    assert_eq!(said("distance"), ["1 hop"]);
+    let firewall = session
+        .host_detail(host_at(&hosts, "192.168.20.1").id)
+        .unwrap();
+    let guesses: Vec<(&str, i64)> = firewall
+        .evidence
+        .iter()
+        .filter(|e| e.kind == "os-guess")
+        .map(|e| (e.value.as_str(), (e.confidence * 100.0).round() as i64))
+        .collect();
+    assert_eq!(
+        guesses,
+        [
+            ("FreeBSD 13.0-RELEASE", 93),
+            ("FreeBSD 12.2-RELEASE", 90),
+            ("OpenBSD 6.8", 87),
+        ]
+    );
+    assert!(firewall
+        .evidence
+        .iter()
+        .any(|e| e.kind == "uptime" && e.value.starts_with("42.000 days")));
+    // The host scripts of the workstation.
+    let hmi = session
+        .host_detail(host_at(&hosts, "192.168.20.20").id)
+        .unwrap();
+    let ids: Vec<&str> = hmi.scripts.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "smb-os-discovery",
+            "nbstat",
+            "smb2-security-mode",
+            "clock-skew"
+        ]
+    );
+}
+
+// ── What a vulnerability scan found ─────────────────────────────────────────
+
+/// The plugin ids and severities of a device's findings, as its panel
+/// lists them.
+fn finding_lines(session: &Session, address: &str) -> Vec<(i64, u8, Vec<String>)> {
+    let hosts = session.hosts().unwrap();
+    session
+        .host_detail(host_at(&hosts, address).id)
+        .unwrap()
+        .findings
+        .into_iter()
+        .map(|f| (f.plugin_id, f.severity, f.sources))
+        .collect()
+}
+
+fn scan_findings(session: &Session) -> Vec<String> {
+    session
+        .findings()
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.kind.starts_with("vuln-"))
+        .map(|f| f.title)
+        .collect()
+}
+
+#[test]
+fn a_report_puts_its_findings_on_its_devices() {
+    let (session, _) = open("station/station.nessus");
+    let hosts = session.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.20.10");
+    assert_eq!(
+        (plc.open_ports, plc.findings_critical, plc.findings_high),
+        (3, 1, 1)
+    );
+    let detail = session.host_detail(plc.id).unwrap();
+    // Most severe first.
+    let listed: Vec<(i64, u8)> = detail
+        .findings
+        .iter()
+        .map(|f| (f.plugin_id, f.severity))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (990_001, 4),
+            (990_002, 3),
+            (990_040, 2),
+            (11_219, 0),
+            (11_219, 0),
+            (19_506, 0),
+            (11_936, 0),
+        ]
+    );
+    let rce = &detail.findings[0];
+    assert_eq!(
+        rce.name,
+        "Example Controller Firmware Remote Code Execution"
+    );
+    assert_eq!((rce.port, rce.protocol.as_str()), (102, "tcp"));
+    assert_eq!(rce.service.as_deref(), Some("iso-tsap"));
+    assert_eq!(rce.cvss, Some(9.8), "version 3 of the score");
+    assert!(rce.exploit);
+    assert_eq!(rce.cves, ["CVE-2000-10001", "CVE-2000-10002"]);
+    assert_eq!(rce.sources, ["station.nessus"]);
+
+    // The texts are fetched for one finding at a time.
+    let full = session.finding_detail(rce.id).unwrap();
+    assert_eq!(full.host_id, plc.id);
+    assert_eq!(full.source, "station.nessus");
+    assert_eq!(full.tool, "nessus");
+    assert!(full
+        .plugin
+        .description
+        .unwrap()
+        .contains("control port & a second"));
+    assert_eq!(
+        full.plugin.solution.as_deref(),
+        Some("Update the controller's firmware to version 4.5 or later.")
+    );
+    assert_eq!(full.plugin.exploit_frameworks, ["CANVAS", "Metasploit"]);
+    assert_eq!(full.plugin.known_exploited.as_deref(), Some("2026/03/01"));
+    assert!(full.output.unwrap().contains("Installed version : 4.2.3"));
+    // A finding that is not there says so in words.
+    let gone = session.finding_detail(9_999).unwrap_err();
+    assert!(
+        gone.to_string().contains("no longer in the project"),
+        "{gone}"
+    );
+}
+
+/// A scan that logged in to a device ran an audit on it. The audit's checks
+/// are a kind of their own and do not mark the device; and the Findings tab
+/// sums up what the scan found in a few lines.
+#[test]
+fn a_report_keeps_its_audit_apart_and_is_summed_up_in_a_few_findings() {
+    let (session, _) = open("station/station.nessus");
+    let hosts = session.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.20.10");
+    let hmi = host_at(&hosts, "192.168.20.20");
+    assert_eq!((hmi.findings_critical, hmi.findings_high), (2, 1));
+    let hmi_detail = session.host_detail(hmi.id).unwrap();
+    let checks: Vec<(&str, Option<&str>)> = hmi_detail
+        .findings
+        .iter()
+        .filter(|f| f.kind == "compliance")
+        .map(|f| (f.name.as_str(), f.result.as_deref()))
+        .collect();
+    assert_eq!(checks.len(), 3);
+    assert!(checks.contains(&(
+        "1.1.4 Ensure 'Minimum password length' is set to '14 or more character(s)'",
+        Some("FAILED")
+    )));
+    let failed = hmi_detail
+        .findings
+        .iter()
+        .find(|f| f.result.as_deref() == Some("FAILED"))
+        .unwrap();
+    let check = session.finding_detail(failed.id).unwrap();
+    assert_eq!(check.actual_value.as_deref(), Some("0"));
+    assert_eq!(
+        check.plugin.policy_value.as_deref(),
+        Some("[14..4294967295]")
+    );
+    let said = |kind: &str| -> Vec<&str> {
+        hmi_detail
+            .evidence
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.value.as_str())
+            .collect()
+    };
+    assert_eq!(said("credentialed-scan"), ["true"]);
+    assert_eq!(said("local-checks"), ["smb"]);
+    assert_eq!(said("bios-uuid"), ["4C4C4544-0043-3610-8052-B4C04F4D5932"]);
+
+    // The Findings tab sums it up in a few lines, never one per plugin.
+    assert_eq!(
+        scan_findings(&session),
+        [
+            "Critical vulnerabilities on 2 devices",
+            "Exploit available for 3 findings",
+            "High-severity vulnerabilities on 4 devices",
+            "Unsupported software on 1 device",
+        ]
+    );
+    let critical = session
+        .findings()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.kind == "vuln-critical")
+        .unwrap();
+    assert_eq!(critical.severity, "high");
+    assert_eq!(critical.host_ids, [plc.id, hmi.id]);
+    // A scan found things on devices; it saw nobody talk.
+    assert!(session.connections().unwrap().is_empty());
+}
+
+/// A report and its CSV export are one scan, whichever is dropped first:
+/// the report is the one kept, and its findings with it.
+#[test]
+fn a_report_and_its_csv_are_one_scan_in_either_order() {
+    let (alone, _) = open("station/station.nessus");
+    let expected = serde_json::to_string_pretty(&summarize(&alone)).unwrap();
+
+    let (session, _) = open("station/station.nessus");
+    let csv = add(&session, "station/station-nessus.csv");
+    assert_eq!(csv.source.duplicate_of.as_deref(), Some("station.nessus"));
+    assert_eq!(
+        serde_json::to_string_pretty(&summarize(&session)).unwrap(),
+        expected
+    );
+
+    let (session, _) = open("station/station-nessus.csv");
+    assert_eq!(finding_lines(&session, "192.168.20.10").len(), 7);
+    let report = add(&session, "station/station.nessus");
+    assert_eq!(
+        report.source.replaced.as_deref(),
+        Some("station-nessus.csv")
+    );
+    assert_eq!(session.sources().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::to_string_pretty(&summarize(&session)).unwrap(),
+        expected
+    );
+}
+
+/// The export on its own carries the same findings, as far as its columns
+/// go.
+#[test]
+fn a_csv_alone_carries_the_findings() {
+    let (report, _) = open("station/station.nessus");
+    let (csv, _) = open("station/station-nessus.csv");
+    for address in ["192.168.20.10", "192.168.20.30", "192.168.20.40"] {
+        let ids = |session: &Session| -> Vec<(i64, u8)> {
+            let mut lines: Vec<(i64, u8)> = finding_lines(session, address)
+                .into_iter()
+                .map(|(plugin, severity, _)| (plugin, severity))
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(ids(&csv), ids(&report), "{address}");
+    }
+    let hosts = csv.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.20.10");
+    assert_eq!((plc.findings_critical, plc.findings_high), (1, 1));
+    let detail = csv.host_detail(plc.id).unwrap();
+    // The two rows the export has for the two CVEs are one finding.
+    assert_eq!(
+        detail.findings[0].cves,
+        ["CVE-2000-10001", "CVE-2000-10002"]
+    );
+    let full = csv.finding_detail(detail.findings[0].id).unwrap();
+    assert_eq!(full.plugin.see_also.len(), 2);
+    assert!(full.output.unwrap().contains("Fixed version     : 4.5"));
+    assert_eq!(
+        scan_findings(&csv),
+        [
+            "Critical vulnerabilities on 2 devices",
+            "High-severity vulnerabilities on 4 devices",
+        ]
+    );
+}
+
+/// An export that cannot be told to be the same scan (it lacks the plugin
+/// that says when the scan began) is a file of its own. What both files
+/// report is then listed once, with both named, and counted once.
+#[test]
+fn a_finding_two_files_report_is_listed_and_counted_once() {
+    let text = std::fs::read_to_string(fixture("station/station-nessus.csv")).unwrap();
+    let mut undated = String::new();
+    for line in text.lines() {
+        if !line.starts_with("Scan Start Date") {
+            undated.push_str(line);
+            undated.push('\n');
+        }
+    }
+    let export = TempFile::new("export.csv", undated.as_bytes());
+    let (session, _) = open("station/station.nessus");
+    let before = scan_findings(&session);
+    let added = export.add_to(&session);
+    assert_eq!(added.source.duplicate_of, None);
+    assert_eq!(session.sources().unwrap().len(), 2);
+
+    let hosts = session.hosts().unwrap();
+    let plc = host_at(&hosts, "192.168.20.10");
+    assert_eq!((plc.findings_critical, plc.findings_high), (1, 1));
+    let lines = finding_lines(&session, "192.168.20.10");
+    assert_eq!(lines.len(), 7, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        (
+            990_001,
+            4,
+            vec!["station.nessus".to_string(), "export.csv".to_string()]
+        )
+    );
+    // The report scanned at a known time and the export says nothing of
+    // when: the report speaks for the finding.
+    let detail = session.host_detail(plc.id).unwrap();
+    assert_eq!(
+        session
+            .finding_detail(detail.findings[0].id)
+            .unwrap()
+            .source,
+        "station.nessus"
+    );
+    assert_eq!(scan_findings(&session), before);
+}
+
+/// Hiding a file takes what only it found out of the picture: the marks on
+/// the canvas and the findings that sum scans up. The project still holds
+/// it, and says which findings are from hidden files. Taking the file out
+/// takes its findings out for good, and nothing else.
+#[test]
+fn hiding_or_removing_a_file_hides_or_removes_exactly_its_findings() {
+    use purdungeon_core::types::Display;
+
+    let (only_nmap, _) = open("station/station.xml");
+    let without = serde_json::to_string_pretty(&summarize(&only_nmap)).unwrap();
+
+    let (session, _) = open("station/station.xml");
+    add(&session, "station/station.nessus");
+    let id = |label: &str| -> i64 {
+        let sources = session.sources().unwrap();
+        sources.iter().find(|s| s.label == label).unwrap().id
+    };
+    let marks = |session: &Session| {
+        let hosts = session.hosts().unwrap();
+        let plc = host_at(&hosts, "192.168.20.10");
+        (
+            plc.open_ports,
+            plc.open_ports_display == Display::Dimmed,
+            plc.findings_critical,
+            plc.findings_high,
+            plc.findings_display == Display::Dimmed,
+        )
+    };
+    assert_eq!(marks(&session), (3, false, 1, 1, false));
+    assert_eq!(scan_findings(&session).len(), 4);
+
+    session
+        .set_source_display(id("station.nessus"), Display::Hidden)
+        .unwrap();
+    // The ports are nmap's too, so they still count; the findings do not.
+    assert_eq!(marks(&session), (3, false, 0, 0, false));
+    assert_eq!(scan_findings(&session), Vec::<String>::new());
+    let hosts = session.hosts().unwrap();
+    let detail = session
+        .host_detail(host_at(&hosts, "192.168.20.10").id)
+        .unwrap();
+    assert_eq!(detail.findings.len(), 7, "the project still holds them");
+    assert!(detail.findings.iter().all(|f| f.display == Display::Hidden));
+    // A device only the hidden file marks keeps what the shown file says.
+    assert!(detail
+        .services
+        .iter()
+        .all(|s| s.sources.contains(&"station.xml".to_string())));
+
+    session
+        .set_source_display(id("station.nessus"), Display::Dimmed)
+        .unwrap();
+    assert_eq!(marks(&session), (3, false, 1, 1, true));
+    assert_eq!(scan_findings(&session).len(), 4);
+    // With the scan that found the ports hidden as well, the ports that
+    // are left are the greyed report's.
+    session
+        .set_source_display(id("station.xml"), Display::Hidden)
+        .unwrap();
+    assert_eq!(marks(&session), (3, true, 1, 1, true));
+    session
+        .set_source_display(id("station.xml"), Display::Shown)
+        .unwrap();
+    session
+        .set_source_display(id("station.nessus"), Display::Shown)
+        .unwrap();
+    assert_eq!(marks(&session), (3, false, 1, 1, false));
+
+    session
+        .remove_source(id("station.nessus"), &|_| {})
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string_pretty(&summarize(&session)).unwrap(),
+        without
+    );
+    assert_eq!(scan_findings(&session), Vec::<String>::new());
+}
+
+/// Findings stay with their device when it turns out to be one device with
+/// another: while its own file is read, and when a later file says so.
+#[test]
+fn findings_follow_a_device_that_is_joined_with_another() {
+    let item = |plugin: u32, port: u16| {
+        format!(
+            "<ReportItem port=\"{port}\" svc_name=\"www\" protocol=\"tcp\" severity=\"4\" \
+             pluginID=\"{plugin}\" pluginName=\"Example Finding {plugin}\" \
+             pluginFamily=\"General\"><plugin_output>seen</plugin_output></ReportItem>\n"
+        )
+    };
+    let report = |hosts: &str| {
+        format!(
+            "<?xml version=\"1.0\" ?>\n<NessusClientData_v2>\n<Report name=\"Joined\">\n{hosts}\
+             </Report>\n</NessusClientData_v2>\n"
+        )
+    };
+    // Two addresses the session knows as two devices: the second with its
+    // MAC, the first without one.
+    let scan = TempFile::new(
+        "two.xml",
+        nmap_xml(
+            "nmap 192.168.30.0/24",
+            SCAN_TS,
+            &[
+                ("192.168.30.5", None, ""),
+                ("192.168.30.6", Some("00:1B:1B:30:30:06"), ""),
+            ],
+        )
+        .as_bytes(),
+    );
+    let (session, _) = scan.open();
+    assert_eq!(session.hosts().unwrap().len(), 2);
+    // The report finds something at the second address, then says the
+    // first address is the same interface: the device its first record was
+    // placed on is joined into the other while the file is read.
+    let hosts = format!(
+        "<ReportHost name=\"192.168.30.6\"><HostProperties>\
+         <tag name=\"host-ip\">192.168.30.6</tag>\
+         <tag name=\"HOST_START_TIMESTAMP\">{start}</tag>\
+         <tag name=\"HOST_END_TIMESTAMP\">{end}</tag></HostProperties>\n{}</ReportHost>\n\
+         <ReportHost name=\"192.168.30.5\"><HostProperties>\
+         <tag name=\"host-ip\">192.168.30.5</tag>\
+         <tag name=\"mac-address\">00:1B:1B:30:30:06</tag></HostProperties>\n{}</ReportHost>\n",
+        item(990_101, 80),
+        item(990_102, 443),
+        start = SCAN_TS + 100,
+        end = SCAN_TS + 200,
+    );
+    let joined = TempFile::new("joined.nessus", report(&hosts).as_bytes());
+    joined.add_to(&session);
+    let devices = session.hosts().unwrap();
+    assert_eq!(devices.len(), 1, "one interface, one device");
+    let device = &devices[0];
+    assert_eq!(device.findings_critical, 2);
+    let detail = session.host_detail(device.id).unwrap();
+    let plugins: Vec<i64> = detail.findings.iter().map(|f| f.plugin_id).collect();
+    assert_eq!(plugins, [990_101, 990_102]);
+    for finding in &detail.findings {
+        assert_eq!(
+            session.finding_detail(finding.id).unwrap().host_id,
+            device.id
+        );
+    }
+
+    // A later file joining two devices that each have findings already.
+    let (session, _) = scan.open();
+    let one = |address: &str, items: &str| {
+        format!(
+            "<ReportHost name=\"{address}\"><HostProperties>\
+             <tag name=\"host-ip\">{address}</tag></HostProperties>\n{items}</ReportHost>\n"
+        )
+    };
+    let apart = one("192.168.30.5", &item(990_101, 80)) + &one("192.168.30.6", &item(990_102, 443));
+    TempFile::new("apart.nessus", report(&apart).as_bytes()).add_to(&session);
+    let devices = session.hosts().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|device| device.findings_critical == 1));
+    let moved = TempFile::new(
+        "moved.xml",
+        nmap_xml(
+            "nmap 192.168.30.5",
+            SCAN_TS + 1000,
+            &[("192.168.30.5", Some("00:1B:1B:30:30:06"), "")],
+        )
+        .as_bytes(),
+    );
+    moved.add_to(&session);
+    let devices = session.hosts().unwrap();
+    assert_eq!(devices.len(), 1, "the scan saw the one interface at both");
+    assert_eq!(devices[0].findings_critical, 2);
+    let detail = session.host_detail(devices[0].id).unwrap();
+    let plugins: Vec<i64> = detail.findings.iter().map(|f| f.plugin_id).collect();
+    assert_eq!(plugins, [990_101, 990_102]);
+}
+
+/// A host the report names without an address, that nothing else knows
+/// either, cannot be placed. Its findings go with it: none is left filed
+/// under a record of the file, and no plugin is kept that nothing points
+/// at.
+#[test]
+fn findings_of_a_host_that_cannot_be_placed_are_not_kept() {
+    let report = "<?xml version=\"1.0\" ?>\n<NessusClientData_v2>\n<Report name=\"Named\">\n\
+        <ReportHost name=\"nowhere.station.example\"><HostProperties></HostProperties>\n\
+        <ReportItem port=\"80\" svc_name=\"www\" protocol=\"tcp\" severity=\"4\" \
+        pluginID=\"990201\" pluginName=\"Only On The Unplaced Host\" pluginFamily=\"General\"/>\n\
+        </ReportHost>\n\
+        <ReportHost name=\"192.168.30.9\"><HostProperties>\
+        <tag name=\"host-ip\">192.168.30.9</tag></HostProperties>\n\
+        <ReportItem port=\"22\" svc_name=\"ssh\" protocol=\"tcp\" severity=\"1\" \
+        pluginID=\"990202\" pluginName=\"On The Placed Host\" pluginFamily=\"General\"/>\n\
+        </ReportHost>\n</Report>\n</NessusClientData_v2>\n";
+    let file = TempFile::new("named.nessus", report.as_bytes());
+    let (session, imported) = file.open();
+    assert_eq!(imported.source.devices, 1);
+    assert_eq!(imported.source.skipped.empty, 1);
+    let project = std::env::temp_dir().join(format!(
+        "purdungeon-sources-{}-named.purdungeon",
+        std::process::id()
+    ));
+    session.save_to(&project).unwrap();
+    let saved = rusqlite::Connection::open(&project).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        saved
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows("SELECT name FROM scan_plugins"),
+        ["On The Placed Host"]
+    );
+    assert_eq!(
+        rows("SELECT CAST(host_id AS TEXT) FROM scan_findings WHERE host_id <= 0"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        rows("SELECT CAST(COUNT(*) AS TEXT) FROM scan_findings"),
+        ["1"]
+    );
+    drop(saved);
+    let _ = std::fs::remove_file(&project);
 }

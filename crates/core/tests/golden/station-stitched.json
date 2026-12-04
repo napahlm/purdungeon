@@ -1,0 +1,450 @@
+{
+  "sources": [
+    {
+      "label": "station.pcap",
+      "format": "pcap",
+      "kind": "capture",
+      "tool": "capture",
+      "tool_version": null,
+      "devices": 0,
+      "services": 0,
+      "vantage": null
+    },
+    {
+      "label": "station.xml",
+      "format": "nmap-xml",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 7,
+      "services": 19,
+      "vantage": "192.168.20.200"
+    },
+    {
+      "label": "quick.nmap",
+      "format": "nmap-normal",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 7,
+      "services": 16,
+      "vantage": null
+    },
+    {
+      "label": "office.xml",
+      "format": "nmap-xml",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 4,
+      "services": 6,
+      "vantage": null
+    },
+    {
+      "label": "udp.nmap",
+      "format": "nmap-normal",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 4,
+      "services": 4,
+      "vantage": null
+    },
+    {
+      "label": "station.nessus",
+      "format": "nessus",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.8.3",
+      "devices": 4,
+      "services": 12,
+      "vantage": "192.168.20.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "10.10.0.1",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "gw-office.station.example",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 4 other devices",
+      "services": [],
+      "evidence": [
+        "hostname=gw-office.station.example (nmap)"
+      ],
+      "seen_by": [
+        "office.xml"
+      ]
+    },
+    {
+      "address": "192.168.20.1",
+      "further_addresses": [],
+      "mac": "00:0d:b9:4a:10:01",
+      "vendor": "PC Engines GmbH",
+      "hostname": "fw-ps4.station.example",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 4 other devices",
+      "services": [
+        "22/tcp ssh [OpenSSH]",
+        "123/udp ntp [NTP v4 (secondary server)]",
+        "443/tcp https [nginx]"
+      ],
+      "scripts": [
+        "22/tcp ssh-hostkey",
+        "443/tcp http-title",
+        "443/tcp ssl-cert",
+        "443/tcp http-server-header"
+      ],
+      "marks": "3 open, 0 critical, 0 high",
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "distance=1 hop (nmap)",
+        "hostname=fw-ps4.station.example (nmap)",
+        "mac=00:0d:b9:4a:10:01 (nmap)",
+        "os=FreeBSD 13.0-RELEASE (nmap)",
+        "os-guess=FreeBSD 13.0-RELEASE (nmap)",
+        "os-guess=FreeBSD 12.2-RELEASE (nmap)",
+        "os-guess=OpenBSD 6.8 (nmap)",
+        "uptime=42.000 days (since Mon Sep 21 09:21:29 2026) (nmap)",
+        "vendor=PC Engines GmbH (nmap)"
+      ],
+      "seen_by": [
+        "station.xml",
+        "quick.nmap",
+        "office.xml",
+        "udp.nmap"
+      ]
+    },
+    {
+      "address": "192.168.20.10",
+      "further_addresses": [],
+      "mac": "28:63:36:8a:20:10",
+      "vendor": "Siemens AG",
+      "hostname": "S71200-PUMP1",
+      "observed": true,
+      "role": "plc",
+      "level": 1,
+      "why": "answers s7comm requests; Siemens AG hardware",
+      "services": [
+        "80/tcp http [Siemens SIMATIC S7-1200 PLC httpd]",
+        "102/tcp s7comm [Siemens S7 PLC]",
+        "161/udp snmp [SNMPv1 server (public)]",
+        "443/tcp http"
+      ],
+      "scripts": [
+        "80/tcp http-title",
+        "102/tcp s7-info",
+        "161/udp snmp-info",
+        "161/udp snmp-sysdescr"
+      ],
+      "findings": [
+        "critical 990001 Example Controller Firmware Remote Code Execution @102/tcp cvss 9.8 exploit CVE-2000-10001,CVE-2000-10002 (station.nessus)",
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 8.8 (station.nessus)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp cvss 6.5 (station.nessus)",
+        "info 11219 Nessus SYN scanner @80/tcp (station.nessus)",
+        "info 11219 Nessus SYN scanner @102/tcp (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)",
+        "info 11936 OS Identification (station.nessus)"
+      ],
+      "marks": "4 open, 1 critical, 1 high",
+      "evidence": [
+        "cpe=cpe:/h:siemens:simatic_s7-1200 (nessus)",
+        "credentialed-scan=false (nessus)",
+        "description=Siemens, SIMATIC S7, CPU-1200, 6ES7 214-1AG40-0XB0, HW: 6, FW: V.4.2.3, S V-J5K812342020 (nmap:snmp-sysdescr)",
+        "device-type=specialized (nmap)",
+        "device-type=embedded (nessus)",
+        "distance=1 hop (nmap)",
+        "firmware=4.2.3 (nmap:s7-info)",
+        "hostname=S71200-PUMP1 (nmap:s7-info)",
+        "hostname=plc-pump1.station.example (nmap)",
+        "hostname=plc-pump1.station.example (nessus)",
+        "location=PS4 (nmap:s7-info)",
+        "mac=28:63:36:8a:20:10 (arp)",
+        "mac=28:63:36:8a:20:10 (nmap)",
+        "mac=28:63:36:8a:20:10 (nessus)",
+        "mac=28:63:36:8a:20:10 (ethernet)",
+        "model=CPU 1214C DC/DC/DC (nmap:s7-info)",
+        "model=6ES7 214-1AG40-0XB0 (nmap:s7-info)",
+        "os=Siemens SIMATIC S7-1200 PLC (nmap)",
+        "os=Siemens SIMATIC S7-1200 (nessus:11936)",
+        "os=Siemens SIMATIC S7-1200 (nessus)",
+        "os-guess=Siemens SIMATIC S7-1200 PLC (nmap)",
+        "os-guess=Siemens SIMATIC S7-1200 (nessus)",
+        "serial=S V-J5K812342020 (nmap:s7-info)",
+        "vendor=Siemens AG (nmap)"
+      ],
+      "seen_by": [
+        "station.pcap",
+        "station.xml",
+        "quick.nmap",
+        "office.xml",
+        "udp.nmap",
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.11",
+      "further_addresses": [],
+      "mac": "00:80:f4:1b:20:11",
+      "vendor": "Schneider Electric",
+      "hostname": null,
+      "observed": true,
+      "role": "plc",
+      "level": 1,
+      "why": "answers modbus requests; Schneider Electric hardware",
+      "services": [
+        "21/tcp ftp [VxWorks ftpd]",
+        "80/tcp http [Schneider Electric Modicon M340 httpd]",
+        "161/udp snmp [SNMPv1 server (public)]",
+        "502/tcp modbus [Modbus TCP]"
+      ],
+      "scripts": [
+        "21/tcp ftp-anon",
+        "80/tcp http-title",
+        "161/udp snmp-sysdescr",
+        "502/tcp modbus-discover"
+      ],
+      "marks": "4 open, 0 critical, 0 high",
+      "evidence": [
+        "description=Schneider Electric Modicon M340 BMX P34 2020 (nmap:snmp-sysdescr)",
+        "description=Schneider Electric BMX P34 2020 v2.70 (nmap:modbus-discover)",
+        "device-type=specialized (nmap)",
+        "distance=1 hop (nmap)",
+        "mac=00:80:f4:1b:20:11 (arp)",
+        "mac=00:80:f4:1b:20:11 (nmap)",
+        "mac=00:80:f4:1b:20:11 (ethernet)",
+        "os=Wind River VxWorks 6.4 (nmap)",
+        "os=VxWorks (nmap)",
+        "os-guess=Wind River VxWorks 6.4 (nmap)",
+        "os-guess=Schneider Electric Modicon M340 PLC (nmap)",
+        "vendor=Telemecanique Electrique (nmap)"
+      ],
+      "seen_by": [
+        "station.pcap",
+        "station.xml",
+        "quick.nmap",
+        "office.xml",
+        "udp.nmap"
+      ]
+    },
+    {
+      "address": "192.168.20.20",
+      "further_addresses": [],
+      "mac": "00:0c:29:5e:20:14",
+      "vendor": "VMware",
+      "hostname": "HMI-PS4",
+      "observed": true,
+      "role": "hmi",
+      "level": 2,
+      "why": "reads from 1 modbus device",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "139/tcp netbios [Microsoft Windows netbios-ssn]",
+        "445/tcp smb [Windows 10 Enterprise 19045 microsoft-ds]",
+        "3389/tcp rdp [Microsoft Terminal Services]",
+        "5900/tcp vnc [VNC]"
+      ],
+      "scripts": [
+        "host smb-os-discovery",
+        "host nbstat",
+        "host smb2-security-mode",
+        "host clock-skew",
+        "3389/tcp rdp-ntlm-info",
+        "5900/tcp vnc-info"
+      ],
+      "findings": [
+        "critical 990010 Example Operating System Unsupported Version Detection cvss 10 (station.nessus)",
+        "critical 990011 Example SMB Server Remote Code Execution (uncredentialed check) @445/tcp cvss 8.1 exploit CVE-2000-20001,CVE-2000-20002,CVE-2000-20003 (station.nessus)",
+        "high 990012 Example Remote Desktop Weak Encryption @3389/tcp cvss 7.1 CVE-2000-20010 (station.nessus)",
+        "high 21156 1.1.4 Ensure 'Minimum password length' is set to '14 or more character(s)' FAILED (station.nessus)",
+        "medium 990013 Example SMB Signing Not Required @445/tcp cvss 5.3 (station.nessus)",
+        "medium 21156 18.9.1 Review the list of local administrators WARNING (station.nessus)",
+        "low 990014 Example VNC Server Unencrypted Communication @5900/tcp (station.nessus)",
+        "info 21156 2.3.1.1 Ensure 'Accounts: Guest account status' is set to 'Disabled' PASSED (station.nessus)",
+        "info 990015 Example Installed Software Enumeration (credentialed check) (station.nessus)",
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)"
+      ],
+      "marks": "5 open, 2 critical, 1 high",
+      "evidence": [
+        "bios-uuid=4C4C4544-0043-3610-8052-B4C04F4D5932 (nessus)",
+        "cpe=cpe:/o:microsoft:windows_7::sp1:professional (nessus)",
+        "credentialed-scan=true (nessus)",
+        "device-type=general purpose (nmap)",
+        "device-type=general-purpose (nessus)",
+        "distance=1 hop (nmap)",
+        "domain=HMI-PS4 (nmap:rdp-ntlm-info)",
+        "domain=WORKGROUP (nmap:smb-os-discovery)",
+        "epo-guid={A1B2C3D4-0000-4E5F-8A9B-000000000020} (nessus)",
+        "firmware=10.0.19041 (nmap:rdp-ntlm-info)",
+        "host-uuid=7f1c2a9e-5b3d-4e6f-8a01-2c3d4e5f6a7b (nessus)",
+        "hostname=HMI-PS4 (nmap:rdp-ntlm-info)",
+        "hostname=HMI-PS4 (nmap:smb-os-discovery)",
+        "hostname=HMI-PS4 (nmap:nbstat)",
+        "hostname=HMI-PS4 (nessus)",
+        "hostname=HMI-PS4 (nmap)",
+        "local-checks=smb (nessus)",
+        "mac=00:0c:29:5e:20:14 (arp)",
+        "mac=00:0c:29:5e:20:14 (nmap)",
+        "mac=00:0c:29:5e:20:14 (nessus)",
+        "mac=00:0c:29:5e:20:14 (ethernet)",
+        "os=Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3) (nmap:smb-os-discovery)",
+        "os=Microsoft Windows 10 1809 - 21H2 (nmap)",
+        "os=Microsoft Windows 7 Professional Service Pack 1 (nessus)",
+        "os=Windows (nmap)",
+        "os-guess=Microsoft Windows 10 1809 - 21H2 (nmap)",
+        "os-guess=Microsoft Windows 7 Professional Service Pack 1 (nessus)",
+        "uptime=5.000 days (since Wed Oct 28 09:21:49 2026) (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "station.pcap",
+        "station.xml",
+        "quick.nmap",
+        "office.xml",
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.30",
+      "further_addresses": [],
+      "mac": "00:50:56:9c:20:30",
+      "vendor": "VMware",
+      "hostname": "hist-ps4.station.example",
+      "observed": true,
+      "role": "hmi",
+      "level": 2,
+      "why": "reads from 1 modbus device",
+      "services": [
+        "22/tcp ssh [OpenSSH]",
+        "5432/tcp postgres [PostgreSQL DB]",
+        "8086/tcp http [InfluxDB http admin]",
+        "9090/tcp zeus-admin"
+      ],
+      "scripts": [
+        "22/tcp ssh-hostkey",
+        "8086/tcp http-title"
+      ],
+      "findings": [
+        "high 990020 Example Database Server Multiple Vulnerabilities @5432/tcp cvss 8.8 CVE-2000-30001 (station.nessus)",
+        "info 19506 Nessus Scan Information (station.nessus)",
+        "info 10267 SSH Server Type and Version Information @22/tcp (station.nessus)"
+      ],
+      "marks": "4 open, 0 critical, 1 high",
+      "evidence": [
+        "credentialed-scan=false (nessus)",
+        "device-type=general purpose (nmap)",
+        "device-type=general-purpose (nessus)",
+        "distance=1 hop (nmap)",
+        "hostname=hist-ps4.station.example (nessus)",
+        "hostname=hist-ps4.station.example (nmap)",
+        "mac=00:50:56:9c:20:30 (arp)",
+        "mac=00:50:56:9c:20:30 (nmap)",
+        "mac=00:50:56:9c:20:30 (nessus)",
+        "mac=00:50:56:9c:20:30 (ethernet)",
+        "os=Linux 4.15 - 5.8 (nmap)",
+        "os=Linux Kernel 5.15 on Ubuntu 22.04 (jammy) (nessus)",
+        "os=Linux (nmap)",
+        "os-guess=Linux 4.15 - 5.8 (nmap)",
+        "os-guess=Linux Kernel 5.15 on Ubuntu 22.04 (jammy) (nessus)",
+        "os-guess=Linux Kernel 5.4 on Ubuntu 20.04 (focal) (nessus)",
+        "uptime=12.344 days (since Wed Oct 21 01:05:48 2026) (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "station.pcap",
+        "station.xml",
+        "quick.nmap",
+        "office.xml",
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.40",
+      "further_addresses": [],
+      "mac": "00:a0:45:7b:20:40",
+      "vendor": "Phoenix Contact",
+      "hostname": null,
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "describes itself as \"FL SWITCH 2208\" (nmap)",
+      "services": [
+        "23/tcp telnet",
+        "80/tcp http [GoAhead WebServer]",
+        "161/udp snmp [SNMPv2c server (public)]",
+        "443/tcp https [GoAhead WebServer]"
+      ],
+      "scripts": [
+        "80/tcp http-title",
+        "80/tcp http-server-header",
+        "161/udp snmp-sysdescr"
+      ],
+      "findings": [
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 8.8 (station.nessus)",
+        "high 990031 Example SNMP Agent Default Community Name (public) @161/udp cvss 7.5 exploit CVE-2000-40001 (station.nessus)",
+        "high 990030 Example Unencrypted Telnet Server @23/tcp cvss 7.5 (station.nessus)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp cvss 6.5 (station.nessus)"
+      ],
+      "marks": "4 open, 0 critical, 3 high",
+      "evidence": [
+        "credentialed-scan=false (nessus)",
+        "description=FL SWITCH 2208 (nmap:snmp-sysdescr)",
+        "device-type=switch (nessus)",
+        "distance=1 hop (nmap)",
+        "mac=00:a0:45:7b:20:40 (nmap)",
+        "mac=00:a0:45:7b:20:40 (nessus)",
+        "vendor=Phoenix Contact Electronics GmbH (nmap)"
+      ],
+      "seen_by": [
+        "station.xml",
+        "quick.nmap",
+        "udp.nmap",
+        "station.nessus"
+      ]
+    },
+    {
+      "address": "192.168.20.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine station.xml was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "distance=0 hops (nmap)",
+        "vantage=station.nessus (nessus)",
+        "vantage=station.xml (nmap)"
+      ],
+      "seen_by": [
+        "station.xml",
+        "quick.nmap",
+        "station.nessus"
+      ]
+    }
+  ],
+  "connections": 6,
+  "routes": [
+    "10.10.0.1 -> 192.168.20.1 x4",
+    "192.168.20.1 -> 192.168.20.10 x1",
+    "192.168.20.1 -> 192.168.20.11 x1",
+    "192.168.20.1 -> 192.168.20.20 x1",
+    "192.168.20.1 -> 192.168.20.30 x1"
+  ],
+  "questions": [],
+  "scan_findings": [
+    "high: Critical vulnerabilities on 2 devices - A vulnerability scan rated 3 findings critical. Most widespread: Example Controller Firmware Remote Code Execution (1 device), Example Operating System Unsupported Version Detection (1), Example SMB Server Remote Code Execution (uncredentialed check) (1). (192.168.20.20, 192.168.20.10)",
+    "high: Exploit available for 3 findings - On 3 devices, a scan found weaknesses that a public exploit or a module of an exploit framework exists for. Most widespread: Example Controller Firmware Remote Code Execution (1 device), Example SMB Server Remote Code Execution (uncredentialed check) (1), Example SNMP Agent Default Community Name (public) (1). (192.168.20.20, 192.168.20.10, 192.168.20.40)",
+    "medium: High-severity vulnerabilities on 4 devices - A vulnerability scan rated 6 findings high. Most widespread: Example Web Server Default Credentials (2 devices), Example Database Server Multiple Vulnerabilities (1), Example Remote Desktop Weak Encryption (1), and 2 more. (192.168.20.20, 192.168.20.10, 192.168.20.30, 192.168.20.40)",
+    "medium: Unsupported software on 1 device - 1 finding about software its maker no longer maintains, which gets no more fixes. Most widespread: Example Operating System Unsupported Version Detection (1 device). (192.168.20.20)"
+  ]
+}

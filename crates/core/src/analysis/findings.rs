@@ -1,7 +1,7 @@
 //! Findings: the short "what to look at" list a consultant scans first.
 //! Generated once per import, after roles and levels are inferred.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 
@@ -40,6 +40,7 @@ pub fn generate(conn: &Connection) -> Result<(), CoreError> {
     scan_like_behavior(conn, &hosts, &mut findings)?;
     rejected_requests(conn, &hosts, &mut findings)?;
     cleartext_control(conn, &mut findings)?;
+    scan_summaries(conn, &mut findings)?;
 
     // Several generators iterate HashMaps, so impose an order here - the same
     // capture must always produce the same findings list.
@@ -402,6 +403,182 @@ fn rejected_requests(
             host_ids: vec![host_id],
             connection_ids: Vec::new(),
         });
+    }
+    Ok(())
+}
+
+/// `3 devices`, `1 device`.
+fn counted(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+/// One way of summing up what vulnerability scans found: the devices it
+/// concerns, how many findings, and which checks are behind most of it.
+#[derive(Default)]
+struct ScanSummary {
+    hosts: BTreeSet<i64>,
+    /// Device, check, port and protocol: a finding two files report counts
+    /// once.
+    found: HashSet<(i64, i64, u16, String)>,
+    /// The devices each check fired on, by the check's name.
+    by_check: BTreeMap<String, BTreeSet<i64>>,
+}
+
+impl ScanSummary {
+    fn add(&mut self, host: i64, plugin: i64, port: u16, protocol: &str, name: &str) {
+        self.hosts.insert(host);
+        self.found
+            .insert((host, plugin, port, protocol.to_string()));
+        self.by_check
+            .entry(name.to_string())
+            .or_default()
+            .insert(host);
+    }
+
+    /// The three checks found on the most devices, as one sentence.
+    fn most_widespread(&self) -> String {
+        let mut checks: Vec<(&String, usize)> = self
+            .by_check
+            .iter()
+            .map(|(name, hosts)| (name, hosts.len()))
+            .collect();
+        checks.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let named: Vec<String> = checks
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, (name, hosts))| {
+                if i == 0 {
+                    format!("{name} ({})", counted(*hosts, "device"))
+                } else {
+                    format!("{name} ({hosts})")
+                }
+            })
+            .collect();
+        let more = checks.len().saturating_sub(named.len());
+        let rest = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        format!("Most widespread: {}{rest}.", named.join(", "))
+    }
+
+    fn finding(
+        &self,
+        kind: &'static str,
+        severity: &'static str,
+        title: String,
+        what: &str,
+    ) -> FindingRow {
+        FindingRow {
+            kind,
+            severity,
+            title,
+            detail: format!("{what} {}", self.most_widespread()),
+            host_ids: self.hosts.iter().copied().collect(),
+            connection_ids: Vec::new(),
+        }
+    }
+}
+
+/// What vulnerability scans found, summed up in a few findings that each
+/// light up the devices concerned: never one per check, which is what the
+/// scan's own list on each device is for. Compliance checks are left out
+/// (an audit fails hundreds on any device), and so is what only hidden
+/// files know: hiding a file takes its findings out of the picture.
+fn scan_summaries(conn: &Connection, findings: &mut Vec<FindingRow>) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT f.host_id, f.plugin_id, f.port, f.protocol, f.severity, p.name, p.exploit,
+                p.unsupported
+         FROM scan_findings f
+         JOIN scan_plugins p ON p.id = f.plugin_ref
+         JOIN sources s ON s.id = f.source_id
+         WHERE f.compliance = 0 AND s.display != 'hidden'
+           AND (f.severity >= 3 OR (f.severity >= 1 AND p.exploit = 1) OR p.unsupported = 1)
+         ORDER BY f.id",
+    )?;
+    let mut critical = ScanSummary::default();
+    let mut high = ScanSummary::default();
+    let mut exploitable = ScanSummary::default();
+    let mut unsupported = ScanSummary::default();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let host: i64 = row.get(0)?;
+        let plugin: i64 = row.get(1)?;
+        let port: u16 = row.get(2)?;
+        let protocol: String = row.get(3)?;
+        let severity: u8 = row.get(4)?;
+        let name: String = row.get(5)?;
+        let note = |summary: &mut ScanSummary| summary.add(host, plugin, port, &protocol, &name);
+        match severity {
+            4 => note(&mut critical),
+            3 => note(&mut high),
+            _ => {}
+        }
+        if severity >= 1 && row.get::<_, bool>(6)? {
+            note(&mut exploitable);
+        }
+        if row.get::<_, bool>(7)? {
+            note(&mut unsupported);
+        }
+    }
+    if !critical.hosts.is_empty() {
+        findings.push(critical.finding(
+            "vuln-critical",
+            "high",
+            format!(
+                "Critical vulnerabilities on {}",
+                counted(critical.hosts.len(), "device")
+            ),
+            &format!(
+                "A vulnerability scan rated {} critical.",
+                counted(critical.found.len(), "finding")
+            ),
+        ));
+    }
+    if !exploitable.hosts.is_empty() {
+        findings.push(exploitable.finding(
+            "vuln-exploit",
+            "high",
+            format!(
+                "Exploit available for {}",
+                counted(exploitable.found.len(), "finding")
+            ),
+            &format!(
+                "On {}, a scan found weaknesses that a public exploit or a module of an \
+                 exploit framework exists for.",
+                counted(exploitable.hosts.len(), "device")
+            ),
+        ));
+    }
+    if !high.hosts.is_empty() {
+        findings.push(high.finding(
+            "vuln-high",
+            "medium",
+            format!(
+                "High-severity vulnerabilities on {}",
+                counted(high.hosts.len(), "device")
+            ),
+            &format!(
+                "A vulnerability scan rated {} high.",
+                counted(high.found.len(), "finding")
+            ),
+        ));
+    }
+    if !unsupported.hosts.is_empty() {
+        findings.push(unsupported.finding(
+            "vuln-unsupported",
+            "medium",
+            format!(
+                "Unsupported software on {}",
+                counted(unsupported.hosts.len(), "device")
+            ),
+            &format!(
+                "{} about software its maker no longer maintains, which gets no more fixes.",
+                counted(unsupported.found.len(), "finding")
+            ),
+        ));
     }
     Ok(())
 }

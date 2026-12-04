@@ -1,0 +1,157 @@
+{
+  "sources": [
+    {
+      "label": "station-nessus.csv",
+      "format": "nessus-csv",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.8.3",
+      "devices": 4,
+      "services": 12,
+      "vantage": "192.168.20.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.20.10",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on s7comm (nessus); not seen answering requests",
+      "services": [
+        "80/tcp http",
+        "102/tcp s7comm",
+        "443/tcp https"
+      ],
+      "findings": [
+        "critical 990001 Example Controller Firmware Remote Code Execution @102/tcp cvss 10 CVE-2000-10001,CVE-2000-10002 (station-nessus.csv)",
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 7.5 (station-nessus.csv)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp (station-nessus.csv)",
+        "info 11219 Nessus SYN scanner @80/tcp (station-nessus.csv)",
+        "info 11219 Nessus SYN scanner @102/tcp (station-nessus.csv)",
+        "info 19506 Nessus Scan Information (station-nessus.csv)",
+        "info 11936 OS Identification (station-nessus.csv)"
+      ],
+      "marks": "3 open, 1 critical, 1 high",
+      "evidence": [
+        "os=Siemens SIMATIC S7-1200 (nessus:11936)"
+      ],
+      "seen_by": [
+        "station-nessus.csv"
+      ]
+    },
+    {
+      "address": "192.168.20.20",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on rdp, smb, vnc (nessus)",
+      "services": [
+        "445/tcp smb",
+        "3389/tcp rdp",
+        "5900/tcp vnc"
+      ],
+      "findings": [
+        "critical 990010 Example Operating System Unsupported Version Detection cvss 10 (station-nessus.csv)",
+        "critical 990011 Example SMB Server Remote Code Execution (uncredentialed check) @445/tcp cvss 9.3 CVE-2000-20001,CVE-2000-20002,CVE-2000-20003 (station-nessus.csv)",
+        "high 990012 Example Remote Desktop Weak Encryption @3389/tcp cvss 7.1 CVE-2000-20010 (station-nessus.csv)",
+        "medium 990013 Example SMB Signing Not Required @445/tcp (station-nessus.csv)",
+        "low 990014 Example VNC Server Unencrypted Communication @5900/tcp (station-nessus.csv)",
+        "info 990015 Example Installed Software Enumeration (credentialed check) (station-nessus.csv)",
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (station-nessus.csv)",
+        "info 19506 Nessus Scan Information (station-nessus.csv)"
+      ],
+      "marks": "3 open, 2 critical, 1 high",
+      "evidence": [],
+      "seen_by": [
+        "station-nessus.csv"
+      ]
+    },
+    {
+      "address": "192.168.20.30",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on postgres (nessus); no database traffic seen",
+      "services": [
+        "22/tcp ssh [SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6]",
+        "5432/tcp postgres"
+      ],
+      "findings": [
+        "high 990020 Example Database Server Multiple Vulnerabilities @5432/tcp CVE-2000-30001 (station-nessus.csv)",
+        "info 19506 Nessus Scan Information (station-nessus.csv)",
+        "info 10267 SSH Server Type and Version Information @22/tcp (station-nessus.csv)"
+      ],
+      "marks": "2 open, 0 critical, 1 high",
+      "evidence": [],
+      "seen_by": [
+        "station-nessus.csv"
+      ]
+    },
+    {
+      "address": "192.168.20.40",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on http, https, snmp, telnet (nessus)",
+      "services": [
+        "23/tcp telnet",
+        "80/tcp http",
+        "161/udp snmp",
+        "443/tcp https"
+      ],
+      "findings": [
+        "high 990031 Example SNMP Agent Default Community Name (public) @161/udp cvss 7.5 CVE-2000-40001 (station-nessus.csv)",
+        "high 990002 Example Web Server Default Credentials @80/tcp cvss 7.5 (station-nessus.csv)",
+        "high 990030 Example Unencrypted Telnet Server @23/tcp (station-nessus.csv)",
+        "medium 990040 Example TLS Certificate Is Self-Signed @443/tcp (station-nessus.csv)"
+      ],
+      "marks": "4 open, 0 critical, 3 high",
+      "evidence": [],
+      "seen_by": [
+        "station-nessus.csv"
+      ]
+    },
+    {
+      "address": "192.168.20.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine station-nessus.csv was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=station-nessus.csv (nessus)"
+      ],
+      "seen_by": [
+        "station-nessus.csv"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": [],
+  "scan_findings": [
+    "high: Critical vulnerabilities on 2 devices - A vulnerability scan rated 3 findings critical. Most widespread: Example Controller Firmware Remote Code Execution (1 device), Example Operating System Unsupported Version Detection (1), Example SMB Server Remote Code Execution (uncredentialed check) (1). (192.168.20.10, 192.168.20.20)",
+    "medium: High-severity vulnerabilities on 4 devices - A vulnerability scan rated 6 findings high. Most widespread: Example Web Server Default Credentials (2 devices), Example Database Server Multiple Vulnerabilities (1), Example Remote Desktop Weak Encryption (1), and 2 more. (192.168.20.10, 192.168.20.20, 192.168.20.30, 192.168.20.40)"
+  ]
+}

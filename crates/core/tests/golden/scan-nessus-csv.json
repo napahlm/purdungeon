@@ -27,6 +27,14 @@
         "102/tcp s7comm",
         "502/tcp modbus"
       ],
+      "findings": [
+        "high 99999 Example High Severity Finding @80/tcp cvss 7.5 CVE-0000-0000 (plant-nessus.csv)",
+        "info 35716 Ethernet Card Manufacturer Detection (plant-nessus.csv)",
+        "info 11219 Nessus SYN scanner @102/tcp (plant-nessus.csv)",
+        "info 11219 Nessus SYN scanner @502/tcp (plant-nessus.csv)",
+        "info 19506 Nessus Scan Information (plant-nessus.csv)"
+      ],
+      "marks": "3 open, 0 critical, 1 high",
       "evidence": [
         "mac=00:1b:1b:44:55:66 (nessus)",
         "vendor=Siemens AG (nessus:35716)"
@@ -48,6 +56,10 @@
       "services": [
         "161/udp snmp"
       ],
+      "findings": [
+        "info 10800 SNMP Query System Information Disclosure @161/udp (plant-nessus.csv)"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "description=Hirschmann Rail Switch RS20 & firmware 09.0.04 (nessus:10800)",
         "hostname=SW-CORE (nessus:10800)",
@@ -71,6 +83,11 @@
       "services": [
         "445/tcp smb"
       ],
+      "findings": [
+        "info 11011 Microsoft Windows SMB Service Detection @445/tcp (plant-nessus.csv)",
+        "info 11936 OS Identification (plant-nessus.csv)"
+      ],
+      "marks": "1 open, 0 critical, 0 high",
       "evidence": [
         "os=Microsoft Windows 10 Enterprise (nessus:11936)"
       ],
@@ -99,5 +116,8 @@
   ],
   "connections": 0,
   "routes": [],
-  "questions": []
+  "questions": [],
+  "scan_findings": [
+    "medium: High-severity vulnerabilities on 1 device - A vulnerability scan rated 1 finding high. Most widespread: Example High Severity Finding (1 device). (192.168.10.1)"
+  ]
 }

@@ -5,7 +5,12 @@
 //! Adding a format is three steps: a [`Format`] variant with its row in
 //! [`REGISTRY`], a rule in [`sniff`], and a reader behind [`read`]. Nothing
 //! else in the core or the app names formats.
+//!
+//! A reader gives back the devices a file describes as a [`Survey`]. What a
+//! vulnerability scan found on them is too much to give back whole, and is
+//! handed to a [`FindingSink`] while the file is read (see [`findings`]).
 
+pub mod findings;
 mod inputs;
 mod inventory;
 mod masscan;
@@ -26,8 +31,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+pub use findings::{Finding, FindingKind, FindingSink, Plugin};
 pub use inputs::{inspect, InputFile, Inputs, PROJECT};
-pub use model::{Claim, Device, Hop, Run, Service, SkippedRecords, Survey, Transport};
+pub use model::{Claim, Device, Hop, Run, Script, Service, SkippedRecords, Survey, Transport};
 
 use crate::CoreError;
 
@@ -442,11 +448,14 @@ fn read_text(path: &Path, ctx: &ReadContext<'_>) -> Result<String, CoreError> {
 }
 
 /// Read a non-capture file into a survey. Captures go to the packet reader
-/// (`ingest::pcap`) instead.
+/// (`ingest::pcap`) instead. The findings of a file that has them (a
+/// vulnerability scan) do not come back in the survey: they are handed to
+/// `sink` as they are read.
 pub(crate) fn read(
     format: Format,
     path: &Path,
     ctx: &ReadContext<'_>,
+    sink: &mut dyn FindingSink,
 ) -> Result<Survey, CoreError> {
     let open = || File::open(path).map(BufReader::new);
     match format {
@@ -460,8 +469,8 @@ pub(crate) fn read(
         }
         Format::MasscanJson => Ok(masscan::read_json(&read_text(path, ctx)?)),
         Format::MasscanList => Ok(masscan::read_list(&read_text(path, ctx)?)),
-        Format::Nessus => nessus::read(open()?, ctx.progress),
-        Format::NessusCsv => nessus_csv::read(&read_text(path, ctx)?),
+        Format::Nessus => nessus::read(open()?, ctx.progress, sink),
+        Format::NessusCsv => nessus_csv::read(&read_text(path, ctx)?, sink),
         Format::NeighborTable => Ok(neighbors::read(&read_text(path, ctx)?)),
         Format::Inventory => inventory::read(&read_text(path, ctx)?),
     }

@@ -66,6 +66,30 @@ const KEYS: &[(&str, &str, f64)] = &[
     ("plant identification", kind::LOCATION, 0.8),
 ];
 
+/// An operating system nmap offers as a guess, with the accuracy it gives
+/// it as a percentage. Both outputs list several; they are kept as nmap
+/// rated them, beside the one the device is taken to run.
+pub fn os_guess(name: &str, accuracy: f64) -> Claim {
+    Claim::new(
+        kind::OS_GUESS,
+        name.trim(),
+        (accuracy / 100.0).clamp(0.0, 1.0),
+    )
+}
+
+/// How long the device has been up, in nmap's own words: `42.000 days
+/// (since Mon Sep 21 09:21:29 2026)`. nmap works it out from TCP
+/// timestamps and calls it a guess.
+pub fn uptime(value: &str) -> Claim {
+    Claim::new(kind::UPTIME, value.trim(), 0.5)
+}
+
+/// How far the device is from the scanner, as nmap says it: `1 hop`.
+pub fn distance(hops: u32) -> Claim {
+    let unit = if hops == 1 { "hop" } else { "hops" };
+    Claim::new(kind::DISTANCE, format!("{hops} {unit}"), 0.9)
+}
+
 /// Values a script prints when it has nothing to say.
 fn is_placeholder(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();

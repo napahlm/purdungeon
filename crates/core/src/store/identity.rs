@@ -168,6 +168,7 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
         ],
     )?;
     super::marks::follow_merge(conn, keep, absorb)?;
+    super::scans::follow_merge(conn, keep, absorb)?;
     // Where the user put the absorbed device stands in for the kept one
     // in any view the kept one was never placed in.
     conn.execute(
@@ -406,6 +407,7 @@ fn move_source_rows(
     ] {
         conn.execute(statement, params![to, from, source])?;
     }
+    super::scans::move_source_rows(conn, from, to, source)?;
     conn.execute(
         "INSERT INTO evidence
             (host_id, kind, value, source_protocol, first_seen, last_seen, confidence, count,
