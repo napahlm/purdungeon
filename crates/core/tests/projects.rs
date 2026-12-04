@@ -1018,6 +1018,53 @@ fn the_arrangement_of_the_network_view_is_kept() {
     assert_eq!(reopened.node_positions(ViewMode::Purdue).unwrap().len(), 0);
 }
 
+/// A name and a colour for a network that is already there move nothing:
+/// the range is the one its devices sit in. So neither needs the analysis
+/// to run again, and both can be given while a capture is running. A range
+/// that is no network yet, or a declaration taken away, places devices
+/// anew.
+#[test]
+fn a_network_is_named_and_coloured_without_placing_devices_anew() {
+    let session = plant();
+    let range = "192.168.10.0/24";
+    let mut settings = session.settings().unwrap();
+    settings.networks = vec![DeclaredNetwork {
+        color: Some("teal".into()),
+        ..declared(range, "Control")
+    }];
+    assert!(!session.would_regroup(&settings).unwrap());
+    session.set_settings(settings.clone()).unwrap();
+
+    let networks = session.networks().unwrap();
+    let control = networks.iter().find(|n| n.cidr == range).unwrap();
+    assert_eq!(control.name.as_deref(), Some("Control"));
+    assert_eq!(control.color.as_deref(), Some("teal"));
+    assert_eq!(control.origin, "declared");
+    // The others have neither.
+    assert!(networks
+        .iter()
+        .filter(|n| n.cidr != range)
+        .all(|n| n.name.is_none() && n.color.is_none()));
+
+    // Another name, no colour: still nothing moves.
+    settings.networks = vec![declared(range, "Cell 1")];
+    assert!(!session.would_regroup(&settings).unwrap());
+    session.set_settings(settings.clone()).unwrap();
+    let networks = session.networks().unwrap();
+    let cell = networks.iter().find(|n| n.cidr == range).unwrap();
+    assert_eq!(cell.name.as_deref(), Some("Cell 1"));
+    assert_eq!(cell.color, None);
+
+    // A range that is no network yet does place devices anew, and so does
+    // taking a declaration away.
+    let mut wider = settings.clone();
+    wider.networks.push(declared("10.0.0.0/8", "Plant"));
+    assert!(session.would_regroup(&wider).unwrap());
+    let mut none = settings;
+    none.networks.clear();
+    assert!(session.would_regroup(&none).unwrap());
+}
+
 // ── Devices between networks ────────────────────────────────────────────────
 
 /// In a capture, everything from beyond a router arrives in frames that

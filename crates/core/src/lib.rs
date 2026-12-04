@@ -161,23 +161,32 @@ impl Session {
     }
 
     /// Store the project's settings, tidied, and return them as stored.
-    /// Declaring or renaming a network changes where devices are placed and
-    /// which count as outside, so the analysis runs again when the networks
-    /// changed.
+    /// Declaring a range, or taking a declaration away, changes where
+    /// devices are placed and which count as outside, so the analysis runs
+    /// again then. A name or a colour changes neither.
     pub fn set_settings(&self, settings: Settings) -> Result<Settings, CoreError> {
         let settings = store::settings::normalize(settings)?;
         let mut conn = self
             .conn
             .lock()
             .map_err(|e| CoreError::Internal(e.to_string()))?;
-        let before = store::settings::load(&conn)?;
+        let regroups = store::settings::regroups(&conn, &settings)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         store::settings::save(&tx, &settings)?;
-        if before.networks != settings.networks {
+        if regroups {
             analysis::run(&tx, &|_| {})?;
         }
         tx.commit()?;
         Ok(settings)
+    }
+
+    /// Whether storing these settings would place devices anew. Something
+    /// that holds its own picture of the devices (a running capture) has to
+    /// stop before that; a name or a colour for a network that is already
+    /// there can be given at any time.
+    pub fn would_regroup(&self, settings: &Settings) -> Result<bool, CoreError> {
+        let settings = store::settings::normalize(settings.clone())?;
+        self.with_conn(|conn| store::settings::regroups(conn, &settings))
     }
 
     /// How much is in the project.

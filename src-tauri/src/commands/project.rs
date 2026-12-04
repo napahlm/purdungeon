@@ -152,9 +152,10 @@ pub async fn save_project_as(
     opened(&state, &app)
 }
 
-/// Store the project's settings. Declaring networks regroups devices, which
-/// a running capture's writer would not know about, so that waits for the
-/// capture to stop; everything else applies at once.
+/// Store the project's settings. Declaring a new range regroups devices,
+/// which a running capture's writer would not know about, so that waits for
+/// the capture to stop; everything else, a network's name and colour
+/// included, applies at once.
 #[tauri::command]
 pub async fn update_settings(
     settings: Settings,
@@ -169,9 +170,11 @@ pub async fn update_settings(
         let session = guard
             .as_ref()
             .ok_or_else(|| internal("no project is open"))?;
-        if capturing && session.settings()?.networks != settings.networks {
+        if capturing && session.would_regroup(&settings)? {
             return Err(CoreError::Invalid(
-                "Stop the live capture before changing the networks.".into(),
+                "Stop the live capture before changing which ranges are networks. \
+                 A name or a colour can be given while it runs."
+                    .into(),
             ));
         }
         session.set_settings(settings)

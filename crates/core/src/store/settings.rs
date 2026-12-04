@@ -98,6 +98,31 @@ pub fn save(conn: &Connection, settings: &Settings) -> Result<(), CoreError> {
     set(conn, PROJECT, &json)
 }
 
+/// Whether storing `next` would change where devices are placed: a range is
+/// declared that is not already a network of its own, or a declaration is
+/// taken away. Naming or colouring a network that devices already sit in
+/// adds its range to the list and moves nothing, since that range is the one
+/// it has; so does changing a name or a colour.
+pub fn regroups(conn: &Connection, next: &Settings) -> Result<bool, CoreError> {
+    let before: Vec<Cidr> = declared_networks(conn)?.into_iter().map(|n| n.0).collect();
+    let after: Vec<Cidr> = next
+        .networks
+        .iter()
+        .filter_map(|n| Cidr::parse(&n.cidr))
+        .collect();
+    if before.iter().any(|range| !after.contains(range)) {
+        return Ok(true);
+    }
+    let mut is_link =
+        conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM network_links WHERE link = ?1)")?;
+    for range in after.iter().filter(|range| !before.contains(range)) {
+        if !is_link.query_row(params![range.to_string()], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The colour the user gave each declared network that has one.
 pub fn declared_colors(
     conn: &Connection,
