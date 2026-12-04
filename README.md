@@ -20,11 +20,14 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 3. **Infers roles.** Every host gets a role (PLC, SCADA/master, HMI, engineering workstation, historian, network gear, server, workstation) and a Purdue level, from its traffic first and its evidence second, each as a best guess with a confidence and a quoted reason.
    Where traffic says nothing, an inventory's stated role and level come first, then what the device says about itself, then what a scan found: a device type, a place on traced routes, a control protocol it listens on.
    Both are overridable in the UI.
-4. **Draws the network first, the Purdue view when you ask.** By default devices sit in bands by the network they are in: what a file states, else the /24 or /64 the address falls in, else a range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included).
+4. **Draws the network first, the Purdue view when you ask.** By default every network is a bubble holding its devices: what a file states, else the /24 or /64 the address falls in, else a range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included).
+   Drag the bubbles and the devices in them wherever they make sense to you; a calm, damped physics keeps them from overlapping, makes room when a bubble grows, and comes to rest.
+   A device that belongs to more than one network, or that was seen forwarding for another (a router, a firewall, the way out), floats between the bubbles it joins, with a leg to each: solid where it has an address, dashed where it only leads.
    Nothing is coloured by level there, and nothing about levels is flagged.
    Switch to the Purdue levels view and the same devices sit in bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked, node colour as the level, and conversations that skip a level or cross the control/IT boundary in the alert colour.
    In both, the shape and glyph are the role, link colour is the protocol family and link width is volume.
-   Each view keeps its own arrangement, and the project remembers which one you left it in.
+   Each view keeps its own arrangement, exactly as you left it, and the project remembers which view that was.
+   On a trackpad two fingers pan and a pinch zooms; a mouse wheel zooms.
 5. **Surfaces findings.** A list of what a consultant checks first: cross-zone conduits, who writes to controllers, external addresses on OT segments, scan-like behaviour, cleartext control protocols.
    Each finding highlights its devices and conversations on the canvas.
 6. **Explains on click.** Any device or link opens a panel with identity, classification, the evidence behind both, per-register read/write activity, function-code breakdown and polling cadence.
@@ -40,13 +43,18 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 11. **Captures live.** Pick an interface on the Capture tab (libpcap; Npcap on Windows), optionally with a BPF filter, and watch frames arrive in a Wireshark-sized packet list: source, destination, protocol, length and info, with Modbus function codes and register ranges decoded, running counters and the kernel's own drop counts, a quick text filter, and the decoded fields of any packet you click.
     The topology updates as devices and conversations appear, without losing your pan, zoom, positions or time window, and the capture can be saved as a pcap when you stop.
     A live capture stitches into whatever is already loaded, the same as a dropped file.
+    The packet list only ever grows: rows on screen stay put while new ones arrive, it follows the newest until you scroll up, and nothing reloads on a tick.
 12. **Keeps it as a project.** Every session is a project, and every change is saved as you make it: there is no save button to forget.
     Until you give it a place it is kept among the unsaved sessions on the start screen (the newest five); "Save as project" puts it in one `.purdungeon` file wherever you like.
     That file holds the network, the list of files it came from, your answers, overrides, arrangement and settings, so it opens the same on another machine, on Windows, Linux or macOS, with none of the original files in reach.
     Send it to someone and they see what you see.
     It does not hold the original files, which keeps it small; it does record their names and where they were.
-13. **Lists the files, and lets go of them.** The files panel shows everything the network was put together from: what each file is, when it was taken, what it holds, how large it was.
-    Sort by any column, drag the rows into an order of your own (kept with the project), and take any file out again, captures included: its packets, and the devices and conversations nothing else saw, go with it.
+13. **Lists the files, and lets you work with them.** The Files tab of the sidebar shows everything the network was put together from: what each file is, when it was taken, what it holds, how large it was, and a capture in progress with a red dot and LIVE.
+    Sort the list, drag the rows into an order of your own (kept with the project), rename a file, and grey it out or hide it: what only that file knows is greyed or hidden on the canvas with it, while the file stays in the project.
+    Take any file out again, captures included: its packets, and the devices and conversations nothing else saw, go with it.
+14. **Marks and highlights.** Grey out or hide a single device from its panel; the sidebar lists what is greyed and hidden, one click from coming back.
+    A highlight is a named set of devices and connections with a note ("who can write to the PLCs"): make one, click what belongs in it, and showing it later dims everything else and brings it into view.
+    Highlights are kept with the project, in an order of your own, so a handful of them is a walk-through of the evidence.
 
 ## What it reads
 
@@ -154,6 +162,13 @@ A few decisions worth knowing:
 - **A project is that database, as one file.** The session works on a copy in the temp folder; a save writes a compact copy beside the project file and renames it over the old one.
   So the file on disk is always one whole save or the one before it, nothing holds it open and no journal sits beside it, which is what makes it safe in a synced folder, on a network share or on a stick.
   The file is marked with its own `application_id` and a schema version: it is recognised by content like every other input, and one from a newer purdungeon is refused with a message instead of being misread.
+- **Old projects open in new versions.** The project file carries a schema version; opening an older one migrates the working copy step by step (`store/schema.rs`), and the file itself is rewritten in the new layout only by the next save.
+  A fixture saved by version 1 is opened in the tests to keep that true.
+- **Hiding is about the picture.** Greying out or hiding a file or a device never changes what the project knows.
+  The core works out how each device, conversation and traced route is drawn (its own mark, and the files it is known from: something only hidden files know is hidden) and the canvas draws what it is told.
+- **A router is known by what it forwards.** Everything from beyond a router arrives in frames carrying the router's MAC, so a device that owns a MAC first hand, while others are known by that MAC only from the frames they came in, leads to those devices' networks; a hop on a traced route leads to where the next hop sits.
+  That is what places a router between its networks even when only one of its interfaces was ever seen.
+- **The layout is a small simulation, separate from the drawing.** Bubbles, the devices in them and the devices between them are laid out by a pure module (`src/canvas/bubbles/`) that knows nothing of Konva or Vue and is tested on its own: nothing overlaps at rest, the same input gives the same layout, and a saved arrangement loads at rest.
 - **Every packet names its capture.** Packets and Modbus events carry the source they came from, and a conversation's counts are the sum of its packets, so taking a capture out recounts exactly what the others saw.
   The tests pin that removing the capture added last leaves the session identical, row ids included, to one that never had it.
   What is not undone: two records a file caused to be joined into one device stay joined.
@@ -180,8 +195,9 @@ A few decisions worth knowing:
 | `pnpm dev` | Desktop app in dev mode (hot reload for the frontend, cargo rebuild for Rust) |
 | `pnpm build` | Release binary and installers |
 | `just ci` | Everything CI runs: lint, test, licence check |
-| `just test` | Every Rust test, including the golden-file tests |
+| `just test` | Every test: the Rust ones, golden files included, and the frontend's |
 | `just lint` | eslint on the frontend; clippy (pedantic, warnings are errors) on the workspace |
+| `pnpm test` | The frontend's tests |
 | `just deny` | Check the dependency tree against the licence policy in `deny.toml` |
 | `just fetch-corpus` | Download the large public captures listed in `crates/core/tests/corpus/manifest.toml` |
 | `just golden-update` | Rewrite the golden snapshots after an intended behaviour change |
@@ -196,6 +212,7 @@ The committed captures are the ones in `examples/`, checked by sha256; larger on
 When a change intentionally alters what the core reports, `just golden-update` rewrites the snapshots; the diff is the behaviour change, review it as such.
 
 `tests/projects.rs` covers projects: one reopens as it was (from another folder, read-only, after more files were added), a cut-short or foreign file says so, a removed capture leaves exactly what the others saw, the order of files is kept, and devices follow declared networks.
+`pnpm test` runs the frontend's tests (vitest): the bubble layout, the wheel and pinch classification, the canvas scene, the sidebar, saved highlights, and a packet list that must keep its rows across capture ticks.
 `cargo test -p purdungeon` tests the shell's own part: a change reaches the project file without being asked, a place that cannot be written is reported, unsaved sessions are kept and pruned, and forgetting a saved project never touches its file.
 
 To see what the core makes of a set of files without the desktop app, the `dump` example prints, as JSON, the outcome of each step and the whole session after it.

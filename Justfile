@@ -12,6 +12,7 @@ ci: lint test deny
 
 test:
     cargo test --workspace
+    pnpm test
 
 lint:
     pnpm eslint src/

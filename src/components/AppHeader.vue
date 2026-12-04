@@ -199,7 +199,7 @@ async function close(discard = false) {
       <QuestionsPanel />
       <span
         v-if="appStore.activeView === 'topology'"
-        class="mr-2 hidden text-xs text-text-muted sm:inline"
+        class="mr-2 hidden whitespace-nowrap text-xs text-text-muted lg:inline"
         >{{ modKeyLabel }} K to search</span
       >
       <button
