@@ -10,7 +10,7 @@ use super::schema;
 
 use crate::formats::{Format, SourceKind};
 use crate::ingest::ingester::link_names;
-use crate::types::{FrameCounts, SourceInfo};
+use crate::types::{Display, FrameCounts, SourceInfo};
 use crate::CoreError;
 
 fn now() -> f64 {
@@ -191,7 +191,8 @@ pub struct SameRun {
 
 pub fn find_run(conn: &Connection, run_key: &str) -> Result<Option<SameRun>, CoreError> {
     conn.query_row(
-        "SELECT id, format, label FROM sources WHERE run_key = ?1 ORDER BY id LIMIT 1",
+        "SELECT id, format, COALESCE(name, label) FROM sources
+         WHERE run_key = ?1 ORDER BY id LIMIT 1",
         params![run_key],
         |row| {
             Ok(SameRun {
@@ -233,6 +234,10 @@ fn remove_traffic(conn: &Connection, id: i64) -> Result<(), CoreError> {
         params![id],
     )?;
     conn.execute("DELETE FROM packets WHERE source_id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM connection_sources WHERE source_id = ?1",
+        params![id],
+    )?;
     conn.execute(
         "DELETE FROM modbus_events WHERE source_id = ?1",
         params![id],
@@ -307,6 +312,11 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
              AND id NOT IN (SELECT dst_host_id FROM connections);
          DELETE FROM host_addresses WHERE host_id NOT IN (SELECT id FROM hosts);
          DELETE FROM node_positions WHERE host_id NOT IN (SELECT id FROM hosts);
+         DELETE FROM host_marks WHERE host_id NOT IN (SELECT id FROM hosts);
+         DELETE FROM highlight_hosts WHERE host_id NOT IN (SELECT id FROM hosts);
+         DELETE FROM highlight_links
+           WHERE a_host_id NOT IN (SELECT id FROM hosts)
+              OR b_host_id NOT IN (SELECT id FROM hosts);
          DELETE FROM route_hops WHERE target_host_id NOT IN (SELECT id FROM hosts);
          UPDATE route_hops SET hop_host_id = NULL
            WHERE hop_host_id IS NOT NULL AND hop_host_id NOT IN (SELECT id FROM hosts);
@@ -323,6 +333,32 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
              AND id NOT IN (SELECT host_id FROM evidence WHERE kind = 'mac');",
     )?;
     recount_link_protocols(conn, &sighted)
+}
+
+/// Give a source a name of the user's own, or with `None` (or nothing but
+/// spaces) go back to its file name.
+pub fn rename(conn: &Connection, id: i64, name: Option<&str>) -> Result<(), CoreError> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    let changed = conn.execute(
+        "UPDATE sources SET name = ?1 WHERE id = ?2",
+        params![name, id],
+    )?;
+    if changed == 0 {
+        return Err(CoreError::Internal(format!("no source {id}")));
+    }
+    Ok(())
+}
+
+/// Show, grey out or hide a source on the canvas.
+pub fn set_display(conn: &Connection, id: i64, display: Display) -> Result<(), CoreError> {
+    let changed = conn.execute(
+        "UPDATE sources SET display = ?1 WHERE id = ?2",
+        params![display.id(), id],
+    )?;
+    if changed == 0 {
+        return Err(CoreError::Internal(format!("no source {id}")));
+    }
+    Ok(())
 }
 
 /// Put the project's files in the order given. Ids the list leaves out
@@ -351,7 +387,7 @@ pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, format, tool, tool_version, label, args, started, finished,
                 vantage_address, vantage_host_id, devices, services, path, added, size, frames,
-                time_known
+                time_known, name, display
          FROM sources ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -373,6 +409,8 @@ pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
             devices: row.get(11)?,
             services: row.get(12)?,
             time_known: row.get::<_, i64>(17)? != 0,
+            name: row.get(18)?,
+            display: Display::from_id(&row.get::<_, String>(19)?),
             path: row.get(13)?,
             added: row.get(14)?,
             size: row.get(15)?,

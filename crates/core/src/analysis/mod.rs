@@ -33,6 +33,7 @@ pub fn run(
     on_stage(ImportStage::InferringRoles);
     roles::infer_and_store(conn, &profiles)?;
     networks::assign(conn)?;
+    networks::gateways(conn)?;
 
     on_stage(ImportStage::SurfacingFindings);
     findings::generate(conn)?;

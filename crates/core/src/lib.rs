@@ -20,9 +20,9 @@ use std::sync::{Arc, Mutex};
 
 pub use error::CoreError;
 use types::{
-    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, Imported, ModbusConversation,
-    ModbusHostActivity, NetworkInfo, ProjectSummary, Question, RouteLink, Settings, SourceInfo,
-    ViewMode,
+    Connection, Display, Finding, Highlight, HighlightDraft, Host, HostDetail, ImportResult,
+    ImportStage, Imported, Mark, ModbusConversation, ModbusHostActivity, NetworkInfo,
+    ProjectSummary, Question, RouteLink, Settings, SourceInfo, ViewMode,
 };
 
 /// Everything stitched together from the files and captures given to it: a
@@ -260,6 +260,21 @@ impl Session {
         f(&conn)
     }
 
+    /// Run `f` in one transaction: it takes effect whole or not at all.
+    fn in_transaction<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     pub fn hosts(&self) -> Result<Vec<Host>, CoreError> {
         self.with_conn(store::queries::get_all_hosts)
     }
@@ -293,6 +308,61 @@ impl Session {
         y: f64,
     ) -> Result<(), CoreError> {
         self.with_conn(|c| store::queries::save_node_position(c, host_id, layout, x, y))
+    }
+
+    /// The same for many devices at once, all or none.
+    pub fn save_node_positions(
+        &self,
+        layout: ViewMode,
+        positions: &[(i64, f64, f64)],
+    ) -> Result<(), CoreError> {
+        self.in_transaction(|tx| store::queries::save_node_positions(tx, layout, positions))
+    }
+
+    /// Where the user put each bubble of the network view, by its key.
+    pub fn bubble_positions(&self) -> Result<Vec<(String, f64, f64)>, CoreError> {
+        self.with_conn(store::queries::get_bubble_positions)
+    }
+
+    pub fn save_bubble_positions(&self, positions: &[(String, f64, f64)]) -> Result<(), CoreError> {
+        self.in_transaction(|tx| store::queries::save_bubble_positions(tx, positions))
+    }
+
+    /// Grey out or hide devices on the canvas, or with `None` show them as
+    /// usual again. A choice about the picture: the devices stay in the
+    /// project.
+    pub fn set_host_mark(&self, host_ids: &[i64], mark: Option<Mark>) -> Result<(), CoreError> {
+        self.in_transaction(|tx| store::marks::set_host_mark(tx, host_ids, mark))
+    }
+
+    /// Show, grey out or hide a file on the canvas, with what only it
+    /// knows. The file stays in the project and its facts in the panels.
+    pub fn set_source_display(&self, id: i64, display: Display) -> Result<(), CoreError> {
+        self.with_conn(|c| store::sources::set_display(c, id, display))
+    }
+
+    /// Give a file a name of the user's own; `None` goes back to its own.
+    pub fn rename_source(&self, id: i64, name: Option<&str>) -> Result<(), CoreError> {
+        self.with_conn(|c| store::sources::rename(c, id, name))
+    }
+
+    /// The saved highlights, in the user's order.
+    pub fn highlights(&self) -> Result<Vec<Highlight>, CoreError> {
+        self.with_conn(store::marks::highlights)
+    }
+
+    /// Store a highlight: a new one, or the one of the draft's id replaced
+    /// whole.
+    pub fn save_highlight(&self, draft: &HighlightDraft) -> Result<Highlight, CoreError> {
+        self.in_transaction(|tx| store::marks::save_highlight(tx, draft))
+    }
+
+    pub fn delete_highlight(&self, id: i64) -> Result<(), CoreError> {
+        self.in_transaction(|tx| store::marks::delete_highlight(tx, id))
+    }
+
+    pub fn reorder_highlights(&self, ids: &[i64]) -> Result<(), CoreError> {
+        self.in_transaction(|tx| store::marks::reorder_highlights(tx, ids))
     }
 
     /// Saved `(host_id, x, y)` canvas positions for nodes the user has

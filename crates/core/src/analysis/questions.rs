@@ -148,7 +148,8 @@ fn address_conflicts(conn: &Connection) -> Result<Vec<AddressConflict>, CoreErro
     let mut by_address: BTreeMap<String, AddressConflict> = BTreeMap::new();
 
     let mut stmt = conn.prepare(
-        "SELECT h.id, h.ip_address, e.value, e.source_protocol, e.last_seen, s.id, s.label, s.kind
+        "SELECT h.id, h.ip_address, e.value, e.source_protocol, e.last_seen, s.id,
+                COALESCE(s.name, s.label), s.kind
          FROM evidence e
          JOIN hosts h ON h.id = e.host_id
          JOIN sources s ON s.id = e.source_id
@@ -191,7 +192,7 @@ fn address_conflicts(conn: &Connection) -> Result<Vec<AddressConflict>, CoreErro
     }
 
     let mut stmt = conn.prepare(
-        "SELECT d.id, d.mac_address, e.value, h.id, s.id, s.label, s.kind
+        "SELECT d.id, d.mac_address, e.value, h.id, s.id, COALESCE(s.name, s.label), s.kind
          FROM evidence e
          JOIN hosts d ON d.id = e.host_id AND d.ip_address IS NULL
          JOIN hosts h ON h.ip_address = e.value
@@ -369,7 +370,8 @@ struct SourceRow {
 
 fn source_rows(conn: &Connection) -> Result<Vec<SourceRow>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT id, label, kind, started, finished, time_known FROM sources ORDER BY id",
+        "SELECT id, COALESCE(name, label), kind, started, finished, time_known
+         FROM sources ORDER BY id",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(SourceRow {

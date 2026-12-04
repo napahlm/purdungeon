@@ -11,7 +11,9 @@ use common::{
     HMI_MAC, PLC_A_IP, PLC_B_IP, PLC_MAC, SCADA_IP, SCADA_MAC, SWITCH_MAC,
 };
 use purdungeon_core::formats;
-use purdungeon_core::types::{DeclaredNetwork, Settings, ViewMode};
+use purdungeon_core::types::{
+    DeclaredNetwork, Display, HighlightDraft, Host, Mark, Settings, ViewMode,
+};
 use purdungeon_core::{project, Session};
 use serde_json::{json, Value};
 
@@ -112,7 +114,9 @@ fn state(session: &Session) -> Value {
         "positions": {
             "network": session.node_positions(ViewMode::Network).unwrap(),
             "purdue": session.node_positions(ViewMode::Purdue).unwrap(),
+            "bubbles": session.bubble_positions().unwrap(),
         },
+        "highlights": session.highlights().unwrap(),
     })
 }
 
@@ -727,4 +731,370 @@ fn a_declared_network_is_inside_whatever_its_addresses() {
     // Taking the declaration back puts it outside again.
     session.set_settings(Settings::default()).unwrap();
     assert!(host(&session).is_external);
+}
+
+// ── Older projects ──────────────────────────────────────────────────────────
+
+/// A project saved by schema version 1 (before files could be renamed,
+/// greyed out and hidden, before highlights and bubbles) opens in this
+/// version with everything it held, gains what the newer layout derives,
+/// and is written back in the new layout only when it is saved.
+#[test]
+fn a_project_from_an_older_version_opens_and_is_brought_up_to_date() {
+    let dir = TempDir::new();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projects/v1.purdungeon");
+    let on_disk = std::fs::read(&old).unwrap();
+
+    let session = Session::open_project(&old).unwrap();
+    let settings = session.settings().unwrap();
+    assert_eq!(settings.name, "Plant north");
+    assert_eq!(settings.view, ViewMode::Purdue);
+    assert_eq!(
+        settings.networks,
+        [declared("192.168.10.0/24", "Control network")]
+    );
+    assert_eq!(
+        source_labels(&session),
+        ["plant.pcap", "plant.xml", "inventory.csv"]
+    );
+    // What version 2 added starts at its defaults.
+    for source in session.sources().unwrap() {
+        assert_eq!((source.name, source.display), (None, Display::Shown));
+    }
+    let hosts = session.hosts().unwrap();
+    assert!(hosts
+        .iter()
+        .all(|h| h.display == Display::Shown && h.mark.is_none()));
+    assert!(session
+        .connections()
+        .unwrap()
+        .iter()
+        .all(|c| c.display == Display::Shown));
+    assert_eq!(session.highlights().unwrap().len(), 0);
+    // And what it derives is there: the router the scan traced through.
+    assert_eq!(host(&session, "192.168.10.254").gateway_to, ["10.0.0.0/24"]);
+    // Conversations know which capture they were seen in, so hiding the
+    // capture hides them.
+    session
+        .set_source_display(source_id(&session, "plant.pcap"), Display::Hidden)
+        .unwrap();
+    assert!(session
+        .connections()
+        .unwrap()
+        .iter()
+        .all(|c| c.display == Display::Hidden));
+    session
+        .set_source_display(source_id(&session, "plant.pcap"), Display::Shown)
+        .unwrap();
+
+    // Opening it wrote nothing to it.
+    assert_eq!(std::fs::read(&old).unwrap(), on_disk);
+
+    let saved = dir.path("brought up to date.purdungeon");
+    session.save_to(&saved).unwrap();
+    let before = state(&session);
+    drop(session);
+    assert_eq!(state(&Session::open_project(&saved).unwrap()), before);
+}
+
+// ── Greying out, hiding, renaming ───────────────────────────────────────────
+
+fn host(session: &Session, address: &str) -> Host {
+    session
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.ip_address.as_deref() == Some(address))
+        .unwrap_or_else(|| panic!("no device at {address}"))
+}
+
+/// Hiding or greying a file changes how things are drawn, never what the
+/// project holds: a device only that file knows follows it, one another
+/// file also knows does not, and the same goes for conversations.
+#[test]
+fn greying_and_hiding_change_the_picture_not_the_project() {
+    let dir = TempDir::new();
+    let (monday, tuesday) = overlapping_captures(&dir);
+    let session = open(&monday);
+    add(&session, &tuesday);
+    let before = session.summary().unwrap();
+    let tuesday_id = source_id(&session, "tuesday.pcap");
+    let conversation_to = |session: &Session, address: &str| {
+        let id = host(session, address).id;
+        session
+            .connections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.dst_host_id == id)
+            .unwrap()
+            .display
+    };
+
+    session
+        .set_source_display(tuesday_id, Display::Hidden)
+        .unwrap();
+    // PLC B was only in Tuesday's capture; the server and PLC A were in both.
+    assert_eq!(host(&session, "192.168.10.2").display, Display::Hidden);
+    assert_eq!(host(&session, "192.168.10.1").display, Display::Shown);
+    assert_eq!(host(&session, "192.168.10.100").display, Display::Shown);
+    assert_eq!(conversation_to(&session, "192.168.10.2"), Display::Hidden);
+    assert_eq!(conversation_to(&session, "192.168.10.1"), Display::Shown);
+    assert_eq!(session.summary().unwrap(), before);
+    assert_eq!(session.sources().unwrap()[1].display, Display::Hidden);
+
+    session
+        .set_source_display(tuesday_id, Display::Dimmed)
+        .unwrap();
+    assert_eq!(host(&session, "192.168.10.2").display, Display::Dimmed);
+    assert_eq!(host(&session, "192.168.10.1").display, Display::Shown);
+    assert_eq!(conversation_to(&session, "192.168.10.2"), Display::Dimmed);
+
+    // With both files greyed, everything is.
+    session
+        .set_source_display(source_id(&session, "monday.pcap"), Display::Dimmed)
+        .unwrap();
+    assert_eq!(host(&session, "192.168.10.1").display, Display::Dimmed);
+    assert_eq!(conversation_to(&session, "192.168.10.1"), Display::Dimmed);
+    for label in ["monday.pcap", "tuesday.pcap"] {
+        session
+            .set_source_display(source_id(&session, label), Display::Shown)
+            .unwrap();
+    }
+
+    // A device can be marked by itself, whatever its files are doing.
+    let plc = host(&session, "192.168.10.1").id;
+    session.set_host_mark(&[plc], Some(Mark::Hidden)).unwrap();
+    let marked = host(&session, "192.168.10.1");
+    assert_eq!(
+        (marked.mark, marked.display),
+        (Some(Mark::Hidden), Display::Hidden)
+    );
+    session.set_host_mark(&[plc], Some(Mark::Dimmed)).unwrap();
+    assert_eq!(host(&session, "192.168.10.1").display, Display::Dimmed);
+
+    // All of it is kept with the project.
+    session
+        .set_source_display(tuesday_id, Display::Dimmed)
+        .unwrap();
+    let saved = dir.path("marked.purdungeon");
+    session.save_to(&saved).unwrap();
+    let reopened = Session::open_project(&saved).unwrap();
+    assert_eq!(host(&reopened, "192.168.10.1").mark, Some(Mark::Dimmed));
+    assert_eq!(host(&reopened, "192.168.10.2").display, Display::Dimmed);
+
+    session.set_host_mark(&[plc], None).unwrap();
+    let cleared = host(&session, "192.168.10.1");
+    assert_eq!((cleared.mark, cleared.display), (None, Display::Shown));
+}
+
+/// A file can be given a name of the user's own. Wherever the project
+/// says which file a fact came from, it says the new name; the file's own
+/// name is kept and comes back when the name is cleared.
+#[test]
+fn a_file_can_be_renamed() {
+    let session = plant();
+    let id = source_id(&session, "plant.xml");
+    session
+        .rename_source(id, Some("  Scan from the engineering laptop "))
+        .unwrap();
+    let source = session
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert_eq!(
+        source.name.as_deref(),
+        Some("Scan from the engineering laptop")
+    );
+    assert_eq!(source.label, "plant.xml");
+    let plc = host(&session, "192.168.10.1");
+    let detail = session.host_detail(plc.id).unwrap();
+    assert!(detail
+        .sightings
+        .iter()
+        .any(|s| s.label == "Scan from the engineering laptop"));
+    assert!(detail.evidence.iter().any(|e| e
+        .sources
+        .iter()
+        .any(|s| s == "Scan from the engineering laptop")));
+
+    session.rename_source(id, Some("   ")).unwrap();
+    let source = session
+        .sources()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert_eq!(source.name, None);
+    assert!(session.rename_source(9999, Some("x")).is_err());
+}
+
+// ── Highlights and arrangement ──────────────────────────────────────────────
+
+/// Saved highlights travel with the project, and lose a device when the
+/// only file that knew it is taken out.
+#[test]
+fn highlights_are_kept_with_the_project() {
+    let dir = TempDir::new();
+    let (monday, tuesday) = overlapping_captures(&dir);
+    let session = open(&monday);
+    add(&session, &tuesday);
+    let server = host(&session, "192.168.10.100").id;
+    let plc_a = host(&session, "192.168.10.1").id;
+    let plc_b = host(&session, "192.168.10.2").id;
+
+    let saved = session
+        .save_highlight(&HighlightDraft {
+            id: None,
+            name: "Who polls the controllers".into(),
+            note: "The server reaches both PLCs over Modbus.".into(),
+            host_ids: vec![server, plc_a, plc_b],
+            links: vec![(plc_a, server), (server, plc_b)],
+        })
+        .unwrap();
+    assert_eq!(saved.host_ids.len(), 3);
+    assert_eq!(saved.links.len(), 2);
+    assert!(saved.links.iter().all(|(a, b)| a < b));
+
+    let file = dir.path("walk-through.purdungeon");
+    session.save_to(&file).unwrap();
+    assert_eq!(
+        Session::open_project(&file).unwrap().highlights().unwrap(),
+        std::slice::from_ref(&saved)
+    );
+
+    // PLC B was only in Tuesday's capture.
+    session
+        .remove_source(source_id(&session, "tuesday.pcap"), &|_| {})
+        .unwrap();
+    let after = session.highlights().unwrap();
+    assert_eq!(after[0].host_ids.len(), 2);
+    assert!(!after[0].host_ids.contains(&plc_b));
+    assert_eq!(after[0].links.len(), 1);
+
+    session.delete_highlight(saved.id).unwrap();
+    assert_eq!(session.highlights().unwrap().len(), 0);
+}
+
+/// Where the user put the bubbles and the devices in them is kept.
+#[test]
+fn the_arrangement_of_the_network_view_is_kept() {
+    let dir = TempDir::new();
+    let session = plant();
+    let hosts = session.hosts().unwrap();
+    let devices = vec![(hosts[0].id, 12.5, -40.0), (hosts[1].id, -80.0, 3.25)];
+    session
+        .save_node_positions(ViewMode::Network, &devices)
+        .unwrap();
+    let bubbles = vec![
+        ("external".to_string(), -900.0, 40.0),
+        ("net:192.168.10.0/24".to_string(), 120.0, 0.5),
+    ];
+    session.save_bubble_positions(&bubbles).unwrap();
+    // Moving one again replaces where it was.
+    session
+        .save_bubble_positions(&[("external".to_string(), -950.0, 10.0)])
+        .unwrap();
+
+    let file = dir.path("arranged.purdungeon");
+    session.save_to(&file).unwrap();
+    let reopened = Session::open_project(&file).unwrap();
+    let mut kept = reopened.node_positions(ViewMode::Network).unwrap();
+    kept.sort_by_key(|p| p.0);
+    let mut wanted = devices;
+    wanted.sort_by_key(|p| p.0);
+    assert_eq!(kept, wanted);
+    assert_eq!(
+        reopened.bubble_positions().unwrap(),
+        [
+            ("external".to_string(), -950.0, 10.0),
+            ("net:192.168.10.0/24".to_string(), 120.0, 0.5)
+        ]
+    );
+    // The Purdue view's arrangement is its own.
+    assert_eq!(reopened.node_positions(ViewMode::Purdue).unwrap().len(), 0);
+}
+
+// ── Devices between networks ────────────────────────────────────────────────
+
+/// In a capture, everything from beyond a router arrives in frames that
+/// carry the router's MAC. A device that owns that MAC first hand is the
+/// way to those networks, and to the outside.
+#[test]
+fn a_router_is_known_by_what_it_forwards() {
+    let dir = TempDir::new();
+    let router_ip = [192, 168, 10, 254];
+    let router_mac = SWITCH_MAC;
+    let remote = [10, 20, 0, 5];
+    let outside = [203, 0, 113, 9];
+    let via_router = |to: [u8; 4], tid: u16| {
+        tcp_packet(
+            SCADA_MAC,
+            router_mac,
+            SCADA_IP,
+            to,
+            50_000,
+            502,
+            &read_request(tid),
+        )
+    };
+    let capture = dir.file(
+        "routed.pcap",
+        &write_pcap(&[
+            // The router says which MAC is its own.
+            (
+                BASE_TS,
+                arp_frame(true, (router_ip, router_mac), (SCADA_IP, SCADA_MAC), None),
+            ),
+            (BASE_TS + 1.0, via_router(remote, 1)),
+            (
+                BASE_TS + 1.1,
+                tcp_packet(
+                    router_mac,
+                    SCADA_MAC,
+                    remote,
+                    SCADA_IP,
+                    502,
+                    50_000,
+                    &read_response(1),
+                ),
+            ),
+            (BASE_TS + 2.0, via_router(outside, 2)),
+            // A neighbour on the same segment, with a MAC of its own.
+            (
+                BASE_TS + 3.0,
+                tcp_packet(
+                    SCADA_MAC,
+                    PLC_MAC,
+                    SCADA_IP,
+                    PLC_A_IP,
+                    50_000,
+                    502,
+                    &read_request(3),
+                ),
+            ),
+        ]),
+    );
+    let session = open(&capture);
+    let router = host(&session, "192.168.10.254");
+    assert_eq!(router.networks, ["192.168.10.0/24"]);
+    assert_eq!(router.gateway_to, ["10.20.0.0/24", "external"]);
+    // Nothing else is a way anywhere.
+    for address in ["192.168.10.100", "192.168.10.1", "10.20.0.5", "203.0.113.9"] {
+        assert!(host(&session, address).gateway_to.is_empty(), "{address}");
+    }
+    assert_eq!(host(&session, "10.20.0.5").networks, ["10.20.0.0/24"]);
+    assert_eq!(host(&session, "203.0.113.9").networks.len(), 0);
+}
+
+/// A scan's traced route says the same of each hop: it leads to where the
+/// hop after it sits. A hop that did not answer breaks the chain.
+#[test]
+fn a_traced_route_names_the_way_between_networks() {
+    let session = plant();
+    assert_eq!(host(&session, "192.168.10.254").gateway_to, ["10.0.0.0/24"]);
+    // Between 10.0.0.1 and the far network one hop stayed silent, so
+    // nothing is claimed about who is next to it.
+    assert_eq!(host(&session, "10.0.0.1").gateway_to.len(), 0);
 }

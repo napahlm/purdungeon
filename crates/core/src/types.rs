@@ -173,6 +173,10 @@ pub struct SourceInfo {
     pub tool_version: Option<String>,
     /// File name, or the interface of a live run.
     pub label: String,
+    /// The user's own name for it; `None` while it goes by its label.
+    pub name: Option<String>,
+    /// Shown, greyed out or hidden on the canvas, with what only it knows.
+    pub display: Display,
     /// Where the file was when it was added. It is not read again: the
     /// project holds what it said.
     pub path: Option<String>,
@@ -196,6 +200,111 @@ pub struct SourceInfo {
     /// What a capture or a live run read, decoded and skipped; `None` for
     /// anything else.
     pub frames: Option<FrameCounts>,
+}
+
+/// How something is drawn: as usual, greyed out, or not at all. A choice
+/// about the picture: hiding and greying never change what the project
+/// holds, and the panels still show everything a hidden file said.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Display {
+    #[default]
+    Shown,
+    Dimmed,
+    Hidden,
+}
+
+impl Display {
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Shown => "shown",
+            Self::Dimmed => "dimmed",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "dimmed" => Self::Dimmed,
+            "hidden" => Self::Hidden,
+            _ => Self::Shown,
+        }
+    }
+
+    /// How a thing is drawn given the user's own mark on it and how the
+    /// sources it is known from are drawn: hidden when marked so or when
+    /// every source is hidden, greyed when marked so or when every source
+    /// still showing is greyed. Something no source vouches for (`total`
+    /// of zero) follows its mark alone.
+    #[must_use]
+    pub fn resolve(mark: Option<Mark>, total: i64, hidden: i64, dimmed: i64) -> Self {
+        let showing = total - hidden;
+        if mark == Some(Mark::Hidden) || (total > 0 && showing == 0) {
+            Self::Hidden
+        } else if mark == Some(Mark::Dimmed) || (showing > 0 && dimmed == showing) {
+            Self::Dimmed
+        } else {
+            Self::Shown
+        }
+    }
+}
+
+/// What a user can set on a device itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    Dimmed,
+    Hidden,
+}
+
+impl Mark {
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dimmed => "dimmed",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "dimmed" => Some(Self::Dimmed),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+}
+
+/// A saved highlight: a named set of devices and connections picked out
+/// for a purpose. A connection is a pair of device ids, lower first:
+/// everything the two said to each other, which is what one link on the
+/// canvas stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Highlight {
+    pub id: i64,
+    pub name: String,
+    /// What it shows and why, in the user's words.
+    pub note: String,
+    pub host_ids: Vec<i64>,
+    pub links: Vec<(i64, i64)>,
+}
+
+/// A highlight to store: without an id it is new, with one it replaces
+/// the highlight of that id whole.
+#[derive(Debug, Clone, Deserialize)]
+pub struct HighlightDraft {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub host_ids: Vec<i64>,
+    #[serde(default)]
+    pub links: Vec<(i64, i64)>,
 }
 
 /// Which grouping the canvas opens in. The network view is the default:
@@ -310,6 +419,17 @@ pub struct Host {
     /// The network the device sits in, as a CIDR. `None` for an external
     /// host and for a device with no address.
     pub network: Option<String>,
+    /// Every network the device has an address in, its own first. More
+    /// than one means it sits between networks.
+    pub networks: Vec<String>,
+    /// Networks reached through this device that it has no address in
+    /// (see `analysis::networks::gateways`); `external` stands for
+    /// everything outside the site.
+    pub gateway_to: Vec<String>,
+    /// What the user set on the device itself.
+    pub mark: Option<Mark>,
+    /// How the device is drawn, all told (see [`Display::resolve`]).
+    pub display: Display,
     pub first_seen: f64,
     pub last_seen: f64,
     /// Comma-joined named services a scan found listening (`modbus,http`).
@@ -340,6 +460,8 @@ pub struct Connection {
     pub byte_count: i64,
     pub first_seen: f64,
     pub last_seen: f64,
+    /// How the conversation is drawn, from the captures it was seen in.
+    pub display: Display,
 }
 
 /// One time-bucket of traffic volume, for the timeline histogram.

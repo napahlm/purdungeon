@@ -118,6 +118,11 @@ CREATE TABLE IF NOT EXISTS sources (
     tool_version TEXT,
     -- File name, or the interface of a live run
     label TEXT NOT NULL,
+    -- The user's own name for it; NULL while it goes by its label
+    name TEXT,
+    -- How it is drawn: 'shown' | 'dimmed' | 'hidden'. A picture choice:
+    -- the file stays in the project and its facts stay in the panels.
+    display TEXT NOT NULL DEFAULT 'shown',
     path TEXT,
     args TEXT,
     -- Identifies one run of a tool across its output files, so the
@@ -161,7 +166,63 @@ CREATE TABLE IF NOT EXISTS host_sources (
 -- interface seen at another address by a source that names its MAC.
 CREATE TABLE IF NOT EXISTS host_addresses (
     address TEXT PRIMARY KEY,
-    host_id INTEGER NOT NULL
+    host_id INTEGER NOT NULL,
+    -- The network this address sits in (see analysis/networks.rs); a
+    -- device with addresses in two networks sits between them
+    network TEXT
+) WITHOUT ROWID;
+
+-- Networks reached through a device that it has no address in: it was
+-- seen forwarding for them, or it is a hop on a traced route into them.
+-- 'external' stands for everything outside the site. Derived: rebuilt by
+-- every analysis run.
+CREATE TABLE IF NOT EXISTS host_gateways (
+    host_id INTEGER NOT NULL,
+    network TEXT NOT NULL,
+    PRIMARY KEY (host_id, network)
+) WITHOUT ROWID;
+
+-- Which captures a conversation was seen in, so a file can be greyed out
+-- or hidden with the traffic only it saw.
+CREATE TABLE IF NOT EXISTS connection_sources (
+    connection_id INTEGER NOT NULL,
+    source_id INTEGER NOT NULL,
+    PRIMARY KEY (connection_id, source_id)
+) WITHOUT ROWID;
+
+-- What the user set on a device itself: 'dimmed' (greyed out) or
+-- 'hidden'. No row means shown.
+CREATE TABLE IF NOT EXISTS host_marks (
+    host_id INTEGER PRIMARY KEY,
+    display TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- Saved highlights: named sets of devices and connections picked out for
+-- a purpose. A connection is a pair of devices, lower id first.
+CREATE TABLE IF NOT EXISTS highlights (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS highlight_hosts (
+    highlight_id INTEGER NOT NULL,
+    host_id INTEGER NOT NULL,
+    PRIMARY KEY (highlight_id, host_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS highlight_links (
+    highlight_id INTEGER NOT NULL,
+    a_host_id INTEGER NOT NULL,
+    b_host_id INTEGER NOT NULL,
+    PRIMARY KEY (highlight_id, a_host_id, b_host_id)
+) WITHOUT ROWID;
+
+-- Where the user put each bubble of the network view, by its key
+-- ('net:10.0.1.0/24', 'external', 'no-address').
+CREATE TABLE IF NOT EXISTS bubble_positions (
+    key TEXT PRIMARY KEY,
+    x REAL NOT NULL,
+    y REAL NOT NULL
 ) WITHOUT ROWID;
 
 -- Ports a scan found open. Never a conversation: a scan proves a
@@ -220,7 +281,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 ) WITHOUT ROWID;
 
 -- Where the user put a device on the canvas, per view: a spot arranged in
--- the network view means nothing in the Purdue view.
+-- the network view means nothing in the Purdue view. In the network view
+-- it is the device's offset from the centre of its bubble.
 CREATE TABLE IF NOT EXISTS node_positions (
     host_id INTEGER NOT NULL,
     layout TEXT NOT NULL,
@@ -245,7 +307,41 @@ pub const APPLICATION_ID: i32 = 0x5044_4E47;
 /// The layout of the tables above (`PRAGMA user_version`). Raised when a
 /// change would make an older purdungeon misread a project; a project from
 /// a newer version is refused with a message rather than opened wrongly.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
+
+/// Bring a project written by an older purdungeon up to the layout above.
+/// Each step takes one version to the next, so a project several versions
+/// old walks through all of them. Returns whether anything changed, in
+/// which case the caller re-runs the analysis: a newer layout usually
+/// comes with something newly derived.
+///
+/// Runs on the working copy only. The project file itself is rewritten in
+/// the new layout by the next save, and is untouched until then.
+pub fn migrate(conn: &Connection) -> Result<bool, CoreError> {
+    let found: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found >= SCHEMA_VERSION {
+        return Ok(false);
+    }
+    if found < 2 {
+        // Version 2: files can be renamed, greyed out and hidden; devices
+        // can be marked; highlights; the network view became bubbles.
+        conn.execute_batch(
+            "ALTER TABLE sources ADD COLUMN name TEXT;
+             ALTER TABLE sources ADD COLUMN display TEXT NOT NULL DEFAULT 'shown';
+             ALTER TABLE host_addresses ADD COLUMN network TEXT;",
+        )?;
+        conn.execute_batch(TABLES)?;
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO connection_sources (connection_id, source_id)
+             SELECT DISTINCT connection_id, source_id FROM packets
+             WHERE connection_id IS NOT NULL;
+             -- Positions in the network view were places in rows of bands.
+             DELETE FROM node_positions WHERE layout = 'network';",
+        )?;
+    }
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(true)
+}
 
 /// Where a session's working database goes: the system's temp folder, under
 /// a name of its own.
@@ -280,21 +376,21 @@ pub fn init_db() -> Result<(Connection, PathBuf), CoreError> {
 }
 
 /// A working database that starts as a copy of the project file at
-/// `project`. The project file itself is never opened for writing.
-pub fn open_copy(project: &std::path::Path) -> Result<(Connection, PathBuf), CoreError> {
+/// `project`, brought up to the current layout. The project file itself is
+/// never opened for writing. The flag says whether the copy was migrated.
+pub fn open_copy(project: &std::path::Path) -> Result<(Connection, PathBuf, bool), CoreError> {
     let db_path = working_path();
     std::fs::copy(project, &db_path)?;
     let opened = (|| {
         make_writable(&db_path)?;
         let conn = Connection::open(&db_path)?;
         configure(&conn)?;
-        // Tables a newer build added are created here; nothing existing
-        // is touched.
+        let migrated = migrate(&conn)?;
         conn.execute_batch(TABLES)?;
-        Ok(conn)
+        Ok((conn, migrated))
     })();
     match opened {
-        Ok(conn) => Ok((conn, db_path)),
+        Ok((conn, migrated)) => Ok((conn, db_path, migrated)),
         Err(e) => {
             cleanup_db(&db_path);
             Err(e)
@@ -342,7 +438,14 @@ pub fn clear_data(conn: &Connection) -> Result<(), CoreError> {
          DELETE FROM services;
          DELETE FROM route_hops;
          DELETE FROM questions;
-         DELETE FROM decisions;",
+         DELETE FROM decisions;
+         DELETE FROM host_gateways;
+         DELETE FROM connection_sources;
+         DELETE FROM host_marks;
+         DELETE FROM highlights;
+         DELETE FROM highlight_hosts;
+         DELETE FROM highlight_links;
+         DELETE FROM bubble_positions;",
     )?;
     Ok(())
 }

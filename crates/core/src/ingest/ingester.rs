@@ -159,6 +159,8 @@ struct FlowAgg {
     last_seen: f64,
     tagged: bool,
     late_tag: Option<&'static str>,
+    /// Whether this source is on record as having seen the flow.
+    sourced: bool,
 }
 
 impl FlowAgg {
@@ -532,6 +534,7 @@ fn preload_caches(conn: &rusqlite::Connection, state: &mut IngestState) -> Resul
                 last_seen: f64::MIN,
                 tagged: app_protocol.is_some(),
                 late_tag: None,
+                sourced: false,
             },
         );
     }
@@ -579,7 +582,14 @@ fn flush_aggregates(conn: &rusqlite::Connection, state: &mut IngestState) -> Res
     )?;
     let mut tag_stmt =
         conn.prepare_cached("UPDATE connections SET app_protocol = ?1 WHERE id = ?2")?;
+    let mut seen_stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO connection_sources (connection_id, source_id) VALUES (?1, ?2)",
+    )?;
     for agg in state.flows.values_mut() {
+        if agg.packets > 0 && !agg.sourced {
+            seen_stmt.execute(params![agg.id, source_id])?;
+            agg.sourced = true;
+        }
         if agg.packets > 0 {
             flow_stmt.execute(params![
                 agg.packets,
@@ -1094,6 +1104,7 @@ fn upsert_connection(
             last_seen: timestamp,
             tagged: app_protocol.is_some(),
             late_tag: None,
+            sourced: false,
         },
     );
     Ok(id)

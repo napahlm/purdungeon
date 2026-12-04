@@ -3,8 +3,9 @@
 //! the session mutex during an import) must never freeze the window.
 
 use purdungeon_core::types::{
-    Connection, Finding, HistogramBucket, Host, HostDetail, ModbusConversation, ModbusHostActivity,
-    NetworkInfo, Question, RouteLink, SourceInfo, ViewMode,
+    Connection, Display, Finding, Highlight, HighlightDraft, HistogramBucket, Host, HostDetail,
+    Mark, ModbusConversation, ModbusHostActivity, NetworkInfo, Question, RouteLink, SourceInfo,
+    ViewMode,
 };
 use purdungeon_core::{CoreError, Session};
 use tauri::State;
@@ -55,6 +56,108 @@ pub async fn get_node_positions(
     state: State<'_, AppState>,
 ) -> Result<Vec<(i64, f64, f64)>, CoreError> {
     state.with_session(|s| s.node_positions(layout))
+}
+
+/// Where several devices sit in one view, stored in one go: what the
+/// network view writes once its layout has come to rest.
+#[tauri::command]
+pub async fn save_node_positions(
+    layout: ViewMode,
+    positions: Vec<(i64, f64, f64)>,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.save_node_positions(layout, &positions))?;
+    state.changed();
+    Ok(())
+}
+
+/// Where the user put each bubble of the network view, by its key.
+#[tauri::command]
+pub async fn get_bubble_positions(
+    state: State<'_, AppState>,
+) -> Result<Vec<(String, f64, f64)>, CoreError> {
+    state.with_session(Session::bubble_positions)
+}
+
+#[tauri::command]
+pub async fn save_bubble_positions(
+    positions: Vec<(String, f64, f64)>,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.save_bubble_positions(&positions))?;
+    state.changed();
+    Ok(())
+}
+
+/// Grey out or hide devices on the canvas, or with no mark show them as
+/// usual again. Nothing about the project's data changes.
+#[tauri::command]
+pub async fn set_host_mark(
+    host_ids: Vec<i64>,
+    mark: Option<Mark>,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.set_host_mark(&host_ids, mark))?;
+    state.changed();
+    Ok(())
+}
+
+/// Show, grey out or hide a file on the canvas, with what only it knows.
+#[tauri::command]
+pub async fn set_source_display(
+    id: i64,
+    display: Display,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.set_source_display(id, display))?;
+    state.changed();
+    Ok(())
+}
+
+/// Give a file a name of the user's own; no name goes back to its own.
+#[tauri::command]
+pub async fn rename_source(
+    id: i64,
+    name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.rename_source(id, name.as_deref()))?;
+    state.changed();
+    Ok(())
+}
+
+/// The saved highlights, in the user's order.
+#[tauri::command]
+pub async fn get_highlights(state: State<'_, AppState>) -> Result<Vec<Highlight>, CoreError> {
+    state.with_session(Session::highlights)
+}
+
+/// Store a highlight: a new one (no id), or one replaced whole (its id).
+#[tauri::command]
+pub async fn save_highlight(
+    highlight: HighlightDraft,
+    state: State<'_, AppState>,
+) -> Result<Highlight, CoreError> {
+    let saved = state.with_session(|s| s.save_highlight(&highlight))?;
+    state.changed();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn delete_highlight(id: i64, state: State<'_, AppState>) -> Result<(), CoreError> {
+    state.with_session(|s| s.delete_highlight(id))?;
+    state.changed();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reorder_highlights(
+    ids: Vec<i64>,
+    state: State<'_, AppState>,
+) -> Result<(), CoreError> {
+    state.with_session(|s| s.reorder_highlights(&ids))?;
+    state.changed();
+    Ok(())
 }
 
 /// The networks devices sit in, in address order.

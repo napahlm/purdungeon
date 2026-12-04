@@ -13,6 +13,10 @@
 //! - `remove:LABEL` to take the file of that name out again;
 //! - `reorder:LABEL,LABEL,...` to put the files in that order;
 //! - `settings:JSON` to store project settings;
+//! - `display:LABEL=shown|dimmed|hidden` to show, grey out or hide a file,
+//!   `rename:LABEL=NAME` to rename one;
+//! - `mark:ADDRESS=dimmed|hidden|none` to grey out, hide or restore a device;
+//! - `highlight:JSON` to store a highlight (`{"name": ..., "host_ids": [...]}`);
 //! - `save:PATH` to write the project file, `open:PATH` to open one.
 //!
 //! The output is one step per argument, each with the outcome (or the error
@@ -25,7 +29,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use purdungeon_core::formats;
-use purdungeon_core::types::ViewMode;
+use purdungeon_core::types::{Display, Mark, ViewMode};
 use purdungeon_core::{CoreError, Session};
 use serde_json::{json, Value};
 
@@ -59,6 +63,8 @@ fn state(session: &Session) -> Result<Value, purdungeon_core::CoreError> {
             "network": session.node_positions(ViewMode::Network)?,
             "purdue": session.node_positions(ViewMode::Purdue)?,
         },
+        "bubble_positions": session.bubble_positions()?,
+        "highlights": session.highlights()?,
         "networks": session.networks()?,
         "settings": session.settings()?,
         "summary": session.summary()?,
@@ -109,6 +115,19 @@ fn source_id(session: &Session, label: &str) -> Result<i64, CoreError> {
         .ok_or_else(|| CoreError::Internal(format!("no file named {label}")))
 }
 
+/// The steps that act on the open session.
+const VERBS: [&str; 9] = [
+    "answer",
+    "remove",
+    "reorder",
+    "settings",
+    "save",
+    "display",
+    "rename",
+    "mark",
+    "highlight",
+];
+
 /// Carry out one step that is not a file. `None` when `arg` is a file.
 fn operate(
     arg: &str,
@@ -122,7 +141,7 @@ fn operate(
             *session = Some(opened);
         }));
     }
-    if !matches!(verb, "answer" | "remove" | "reorder" | "settings" | "save") {
+    if !VERBS.contains(&verb) {
         return None;
     }
     step.insert(verb.into(), json!(rest));
@@ -143,6 +162,30 @@ fn operate(
         "settings" => serde_json::from_str(rest)
             .map_err(|e| CoreError::Invalid(e.to_string()))
             .and_then(|settings| current.set_settings(settings))
+            .map(|_| ()),
+        "display" => {
+            let (label, display) = rest.rsplit_once('=').expect("display:LABEL=HOW");
+            source_id(current, label)
+                .and_then(|id| current.set_source_display(id, Display::from_id(display)))
+        }
+        "rename" => {
+            let (label, name) = rest.split_once('=').expect("rename:LABEL=NAME");
+            source_id(current, label).and_then(|id| current.rename_source(id, Some(name)))
+        }
+        "mark" => {
+            let (address, mark) = rest.rsplit_once('=').expect("mark:ADDRESS=HOW");
+            current.hosts().and_then(|hosts| {
+                let id = hosts
+                    .iter()
+                    .find(|h| h.ip_address.as_deref() == Some(address))
+                    .map(|h| h.id)
+                    .ok_or_else(|| CoreError::Internal(format!("no device at {address}")))?;
+                current.set_host_mark(&[id], Mark::from_id(mark))
+            })
+        }
+        "highlight" => serde_json::from_str(rest)
+            .map_err(|e| CoreError::Invalid(e.to_string()))
+            .and_then(|draft| current.save_highlight(&draft))
             .map(|_| ()),
         _ => current.save_to(Path::new(rest)),
     })

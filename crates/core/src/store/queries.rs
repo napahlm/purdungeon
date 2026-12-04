@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use rusqlite::{params, Connection};
 
 use crate::types::{
-    Connection as NetConnection, Evidence, Host, HostConnection, HostDetail, HostSighting,
-    ProjectSummary, Question, QuestionOption, RouteHop, RouteLink, ServiceInfo, ViewMode,
+    Connection as NetConnection, Display, Evidence, Host, HostConnection, HostDetail, HostSighting,
+    Mark, ProjectSummary, Question, QuestionOption, RouteHop, RouteLink, ServiceInfo, ViewMode,
 };
 use crate::CoreError;
 
@@ -60,35 +60,120 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
         observed: row.get::<_, i64>(17)? != 0,
         network: row.get(18)?,
         addresses: Vec::new(),
+        // Filled in by `decorate`, which reads them for all hosts at once.
+        networks: Vec::new(),
+        gateway_to: Vec::new(),
+        mark: None,
+        display: Display::Shown,
     })
 }
 
-/// Further addresses per host, each list sorted so output is stable.
-fn further_addresses(conn: &Connection) -> Result<HashMap<i64, Vec<String>>, CoreError> {
-    let mut stmt = conn.prepare("SELECT host_id, address FROM host_addresses ORDER BY address")?;
+/// Rows of `(host id, text)` gathered per host, in the order the query
+/// gives them.
+fn per_host(conn: &Connection, sql: &str) -> Result<HashMap<i64, Vec<String>>, CoreError> {
+    let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map([], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut map: HashMap<i64, Vec<String>> = HashMap::new();
     for row in rows {
-        let (host_id, address) = row?;
-        map.entry(host_id).or_default().push(address);
+        let (host_id, text) = row?;
+        map.entry(host_id).or_default().push(text);
     }
     Ok(map)
 }
 
+/// How many sources a thing is known from, and how many of them are
+/// hidden and greyed out.
+#[derive(Default, Clone, Copy)]
+struct Shown {
+    total: i64,
+    hidden: i64,
+    dimmed: i64,
+}
+
+/// Per id (a host's or a conversation's), how its sources are drawn.
+/// `None` when every source is shown as usual, which is nearly always and
+/// saves reading the whole table.
+fn source_display(
+    conn: &Connection,
+    sql: &'static str,
+) -> Result<Option<HashMap<i64, Shown>>, CoreError> {
+    let any: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sources WHERE display != 'shown')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !any {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            Shown {
+                total: row.get(1)?,
+                hidden: row.get(2)?,
+                dimmed: row.get(3)?,
+            },
+        ))
+    })?;
+    Ok(Some(rows.collect::<Result<_, _>>()?))
+}
+
+/// Fill in what a host row does not carry itself: its further addresses,
+/// the networks it sits in and leads to, the user's mark on it, and how it
+/// is drawn. Read for all hosts at once, whether `hosts` is all of them or
+/// one.
+fn decorate(conn: &Connection, hosts: &mut [Host]) -> Result<(), CoreError> {
+    let mut addresses = per_host(
+        conn,
+        "SELECT host_id, address FROM host_addresses ORDER BY address",
+    )?;
+    let mut further_networks = per_host(
+        conn,
+        "SELECT DISTINCT host_id, network FROM host_addresses
+         WHERE network IS NOT NULL ORDER BY network",
+    )?;
+    let mut gateways = per_host(
+        conn,
+        "SELECT host_id, network FROM host_gateways ORDER BY network",
+    )?;
+    let marks = per_host(conn, "SELECT host_id, display FROM host_marks")?;
+    let sources = source_display(
+        conn,
+        "SELECT hs.host_id, COUNT(*), SUM(s.display = 'hidden'), SUM(s.display = 'dimmed')
+         FROM host_sources hs JOIN sources s ON s.id = hs.source_id GROUP BY hs.host_id",
+    )?;
+    for host in hosts {
+        host.addresses = addresses.remove(&host.id).unwrap_or_default();
+        host.networks = host.network.iter().cloned().collect();
+        for network in further_networks.remove(&host.id).unwrap_or_default() {
+            if !host.networks.contains(&network) {
+                host.networks.push(network);
+            }
+        }
+        host.gateway_to = gateways.remove(&host.id).unwrap_or_default();
+        host.mark = marks
+            .get(&host.id)
+            .and_then(|mark| mark.first())
+            .and_then(|mark| Mark::from_id(mark));
+        let shown = sources
+            .as_ref()
+            .and_then(|by_host| by_host.get(&host.id))
+            .copied()
+            .unwrap_or_default();
+        host.display = Display::resolve(host.mark, shown.total, shown.hidden, shown.dimmed);
+    }
+    Ok(())
+}
+
 pub fn get_all_hosts(conn: &Connection) -> Result<Vec<Host>, CoreError> {
     let mut stmt = conn.prepare(&format!("SELECT {HOST_COLUMNS} FROM hosts"))?;
-    let rows = stmt.query_map([], host_from_row)?;
-    let mut further = further_addresses(conn)?;
-    let mut hosts = Vec::new();
-    for row in rows {
-        let mut host = row?;
-        if let Some(addresses) = further.remove(&host.id) {
-            host.addresses = addresses;
-        }
-        hosts.push(host);
-    }
+    let mut hosts = stmt
+        .query_map([], host_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    decorate(conn, &mut hosts)?;
     Ok(hosts)
 }
 
@@ -157,6 +242,12 @@ pub fn get_all_connections(conn: &Connection) -> Result<Vec<NetConnection>, Core
                 app_protocol, packet_count, byte_count, first_seen, last_seen, vlan_id
          FROM connections",
     )?;
+    let sources = source_display(
+        conn,
+        "SELECT cs.connection_id, COUNT(*), SUM(s.display = 'hidden'), SUM(s.display = 'dimmed')
+         FROM connection_sources cs JOIN sources s ON s.id = cs.source_id
+         GROUP BY cs.connection_id",
+    )?;
     let rows = stmt.query_map([], |row| {
         Ok(NetConnection {
             id: row.get(0)?,
@@ -171,11 +262,16 @@ pub fn get_all_connections(conn: &Connection) -> Result<Vec<NetConnection>, Core
             first_seen: row.get(9)?,
             last_seen: row.get(10)?,
             vlan_id: row.get(11)?,
+            display: Display::Shown,
         })
     })?;
     let mut connections = Vec::new();
     for row in rows {
-        connections.push(row?);
+        let mut connection = row?;
+        if let Some(shown) = sources.as_ref().and_then(|by_id| by_id.get(&connection.id)) {
+            connection.display = Display::resolve(None, shown.total, shown.hidden, shown.dimmed);
+        }
+        connections.push(connection);
     }
     Ok(connections)
 }
@@ -244,6 +340,44 @@ pub fn save_node_position(
     Ok(())
 }
 
+/// The same for many devices at once: what the network view writes when
+/// its layout has come to rest.
+pub fn save_node_positions(
+    conn: &Connection,
+    layout: ViewMode,
+    positions: &[(i64, f64, f64)],
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO node_positions (host_id, layout, x, y) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(host_id, layout) DO UPDATE SET x = ?3, y = ?4",
+    )?;
+    for (host_id, x, y) in positions {
+        stmt.execute(params![host_id, layout.id(), x, y])?;
+    }
+    Ok(())
+}
+
+/// Where the user put each bubble of the network view, by key.
+pub fn get_bubble_positions(conn: &Connection) -> Result<Vec<(String, f64, f64)>, CoreError> {
+    let mut stmt = conn.prepare("SELECT key, x, y FROM bubble_positions ORDER BY key")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    rows.collect::<Result<_, _>>().map_err(CoreError::from)
+}
+
+pub fn save_bubble_positions(
+    conn: &Connection,
+    positions: &[(String, f64, f64)],
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO bubble_positions (key, x, y) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET x = ?2, y = ?3",
+    )?;
+    for (key, x, y) in positions {
+        stmt.execute(params![key, x, y])?;
+    }
+    Ok(())
+}
+
 pub fn get_node_positions(
     conn: &Connection,
     layout: ViewMode,
@@ -265,11 +399,7 @@ pub fn get_host_detail(conn: &Connection, host_id: i64) -> Result<HostDetail, Co
         params![host_id],
         host_from_row,
     )?;
-    let mut stmt =
-        conn.prepare("SELECT address FROM host_addresses WHERE host_id = ?1 ORDER BY address")?;
-    host.addresses = stmt
-        .query_map(params![host_id], |row| row.get(0))?
-        .collect::<Result<Vec<String>, _>>()?;
+    decorate(conn, std::slice::from_mut(&mut host))?;
 
     let mut stmt = conn.prepare(
         "SELECT c.id, COALESCE(h.ip_address, h.mac_address), h.mac_address,
@@ -355,7 +485,7 @@ fn push_distinct(list: &mut Vec<String>, value: String) {
 pub fn get_host_evidence(conn: &Connection, host_id: i64) -> Result<Vec<Evidence>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT e.id, e.kind, e.value, e.source_protocol, e.first_seen, e.last_seen,
-                e.confidence, e.count, s.label
+                e.confidence, e.count, COALESCE(s.name, s.label)
          FROM evidence e LEFT JOIN sources s ON s.id = e.source_id
          WHERE e.host_id = ?1
          ORDER BY e.id",
@@ -418,7 +548,7 @@ pub fn get_host_evidence(conn: &Connection, host_id: i64) -> Result<Vec<Evidence
 pub fn get_host_services(conn: &Connection, host_id: i64) -> Result<Vec<ServiceInfo>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT v.port, v.transport, v.name, v.app_protocol, v.product, v.version, v.extra,
-                v.confidence, v.first_seen, v.last_seen, s.tool, s.label
+                v.confidence, v.first_seen, v.last_seen, s.tool, COALESCE(s.name, s.label)
          FROM services v JOIN sources s ON s.id = v.source_id
          WHERE v.host_id = ?1
          ORDER BY v.confidence DESC, v.id",
@@ -467,7 +597,7 @@ pub fn get_host_services(conn: &Connection, host_id: i64) -> Result<Vec<ServiceI
 
 pub fn get_host_sightings(conn: &Connection, host_id: i64) -> Result<Vec<HostSighting>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT s.id, s.label, s.kind, s.tool, hs.first_seen, hs.last_seen
+        "SELECT s.id, COALESCE(s.name, s.label), s.kind, s.tool, hs.first_seen, hs.last_seen
          FROM host_sources hs JOIN sources s ON s.id = hs.source_id
          WHERE hs.host_id = ?1 ORDER BY s.id",
     )?;
@@ -533,7 +663,8 @@ struct TracedRoute {
 
 fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT r.source_id, r.target_host_id, r.ttl, r.hop_host_id, s.label, s.vantage_host_id
+        "SELECT r.source_id, r.target_host_id, r.ttl, r.hop_host_id, COALESCE(s.name, s.label),
+                s.vantage_host_id
          FROM route_hops r JOIN sources s ON s.id = r.source_id
          WHERE r.hop_host_id IS NOT NULL
          ORDER BY r.source_id, r.target_host_id, r.ttl",

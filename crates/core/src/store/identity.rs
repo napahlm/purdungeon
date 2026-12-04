@@ -167,6 +167,7 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
             union_csv(&kept.link_protocols, &gone.link_protocols)
         ],
     )?;
+    super::marks::follow_merge(conn, keep, absorb)?;
     // Where the user put the absorbed device stands in for the kept one
     // in any view the kept one was never placed in.
     conn.execute(

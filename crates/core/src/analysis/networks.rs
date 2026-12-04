@@ -74,18 +74,123 @@ pub fn assign(conn: &Connection) -> Result<(), CoreError> {
         })?
         .collect::<Result<_, _>>()?;
 
+    let place = |ip: IpAddr| {
+        narrowest(&declared, ip)
+            .or_else(|| narrowest(&stated, ip))
+            .or_else(|| assumed(ip))
+    };
     let mut update = conn.prepare("UPDATE hosts SET network = ?1 WHERE id = ?2")?;
     for (id, ip, role, is_external) in hosts {
         let network = ip
             .and_then(|ip| ip.parse::<IpAddr>().ok())
             .filter(|_| !is_external && role != "broadcast")
-            .and_then(|ip| {
-                narrowest(&declared, ip)
-                    .or_else(|| narrowest(&stated, ip))
-                    .or_else(|| assumed(ip))
-            });
+            .and_then(place);
         update.execute(params![network.map(|n| n.to_string()), id])?;
     }
+
+    // A device's further addresses each sit in a network too: one with
+    // addresses in two networks is what joins them.
+    let further: Vec<String> = conn
+        .prepare("SELECT address FROM host_addresses")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut update = conn.prepare("UPDATE host_addresses SET network = ?1 WHERE address = ?2")?;
+    for address in further {
+        // An address outside the site, unless the user says the range is
+        // theirs, is in no network of the site.
+        let network = address
+            .parse::<IpAddr>()
+            .ok()
+            .filter(|ip| is_inside(*ip) || narrowest(&declared, *ip).is_some())
+            .and_then(place);
+        update.execute(params![network.map(|n| n.to_string()), address])?;
+    }
+    Ok(())
+}
+
+/// Addresses that belong on a private network, the same test the role
+/// inference applies to a device's own address.
+fn is_inside(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local() || v6.is_loopback(),
+    }
+}
+
+/// Work out which devices lead to networks they have no address in, which
+/// is what makes a device a router in the picture even when only one of
+/// its interfaces was ever seen. Two things say so:
+///
+/// - **Forwarding.** In a capture, everything from beyond a router arrives
+///   in frames carrying the router's MAC. So a device that owns a MAC
+///   first hand (ARP, DHCP, an announcement, a scan on its segment), while
+///   other devices are known by that same MAC only from the frames they
+///   came in, forwards for those devices' networks.
+/// - **Traced routes.** A hop on a route leads to the network of the hop
+///   that answered right after it, the target included, when that is not
+///   a network it sits in itself.
+///
+/// Everything outside the site is one place, written `external`.
+/// Rebuilt whole on every run, after `assign`.
+pub fn gateways(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute("DELETE FROM host_gateways", [])?;
+    conn.execute_batch(
+        "-- Each MAC that exactly one device owns first hand.
+         CREATE TEMP TABLE IF NOT EXISTS mac_owners (mac TEXT PRIMARY KEY, host_id INTEGER);
+         DELETE FROM mac_owners;
+         INSERT INTO mac_owners
+         SELECT value, MIN(host_id) FROM evidence
+         WHERE kind = 'mac' AND source_protocol != 'ethernet'
+         GROUP BY value HAVING COUNT(DISTINCT host_id) = 1;
+
+         -- The network each device is in, as a gateway would lead to it.
+         CREATE TEMP TABLE IF NOT EXISTS host_places (host_id INTEGER PRIMARY KEY, place TEXT);
+         DELETE FROM host_places;
+         INSERT INTO host_places
+         SELECT id, CASE WHEN is_external THEN 'external' ELSE network END
+         FROM hosts WHERE role != 'broadcast';
+
+         -- Forwarding: devices known by a MAC only from frames, whose MAC
+         -- another device owns.
+         INSERT OR IGNORE INTO host_gateways (host_id, network)
+         SELECT o.host_id, p.place
+         FROM evidence e
+         JOIN mac_owners o ON o.mac = e.value AND o.host_id != e.host_id
+         JOIN host_places p ON p.host_id = e.host_id
+         WHERE e.kind = 'mac' AND e.source_protocol = 'ethernet'
+           AND p.place IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM evidence own
+               WHERE own.host_id = e.host_id AND own.kind = 'mac'
+                 AND own.source_protocol != 'ethernet');
+
+         -- Traced routes: each answering hop leads to where the next one
+         -- sits (the target is the last hop of its own route). A gap of
+         -- hops that did not answer says nothing about who is next to whom.
+         INSERT OR IGNORE INTO host_gateways (host_id, network)
+         SELECT r.hop_host_id, p.place
+         FROM route_hops r
+         JOIN route_hops next
+           ON next.source_id = r.source_id AND next.target_host_id = r.target_host_id
+          AND next.ttl = r.ttl + 1 AND next.hop_host_id IS NOT NULL
+         JOIN host_places p ON p.host_id = next.hop_host_id
+         WHERE r.hop_host_id IS NOT NULL AND r.hop_host_id != next.hop_host_id
+           AND p.place IS NOT NULL;
+
+         -- A network the device has an address in is one it sits in, not
+         -- one it leads to.
+         DELETE FROM host_gateways
+         WHERE network IN (SELECT network FROM hosts
+                           WHERE id = host_gateways.host_id AND network IS NOT NULL)
+            OR network IN (SELECT network FROM host_addresses
+                           WHERE host_id = host_gateways.host_id AND network IS NOT NULL);
+         -- An outside address leads outside; that says nothing.
+         DELETE FROM host_gateways
+         WHERE network = 'external'
+           AND host_id IN (SELECT id FROM hosts WHERE is_external);
+         DELETE FROM mac_owners;
+         DELETE FROM host_places;",
+    )?;
     Ok(())
 }
 

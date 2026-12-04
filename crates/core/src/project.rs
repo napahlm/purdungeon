@@ -118,10 +118,20 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, PathBuf), CoreError> {
     check(path)?;
     // A file can pass the header checks and still not be a database the
     // engine will read; that is damage too, not a database error to show.
-    schema::open_copy(path).map_err(|error| match error {
+    let (conn, working, migrated) = schema::open_copy(path).map_err(|error| match error {
         CoreError::Db(_) => CoreError::Invalid(DAMAGED.into()),
         other => other,
-    })
+    })?;
+    if migrated {
+        // What the newer layout derives (which devices sit between
+        // networks, say) does not exist in an older project yet.
+        if let Err(error) = crate::analysis::run(&conn, &|_| {}) {
+            drop(conn);
+            schema::cleanup_db(&working);
+            return Err(error);
+        }
+    }
+    Ok((conn, working))
 }
 
 /// A project at a glance, read without opening it: what a list of recent
@@ -142,6 +152,7 @@ pub fn peek(path: &Path) -> Result<Peek, CoreError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let first_file = conn
         .query_row(
+            // An older project has no `name` column yet; its label will do.
             "SELECT label FROM sources ORDER BY position, id LIMIT 1",
             [],
             |row| row.get(0),

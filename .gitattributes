@@ -10,5 +10,7 @@ crates/core/tests/fixtures/** text eol=lf
 *.pcap   binary
 *.pcapng binary
 *.cap    binary
+# So are project files (SQLite databases), such as the old-version fixtures.
+*.purdungeon binary
 # Golden snapshots are compared byte-for-byte after CRLF normalisation; keep LF.
 crates/core/tests/golden/*.json text eol=lf
