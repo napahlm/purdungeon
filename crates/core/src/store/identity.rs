@@ -125,11 +125,12 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
         params![keep, absorb],
     )?;
     conn.execute(
-        "INSERT INTO host_sources (host_id, source_id, first_seen, last_seen)
-         SELECT ?1, source_id, first_seen, last_seen FROM host_sources WHERE host_id = ?2
+        "INSERT INTO host_sources (host_id, source_id, first_seen, last_seen, links)
+         SELECT ?1, source_id, first_seen, last_seen, links FROM host_sources WHERE host_id = ?2
          ON CONFLICT(host_id, source_id) DO UPDATE SET
             first_seen = MIN(first_seen, excluded.first_seen),
-            last_seen = MAX(last_seen, excluded.last_seen)",
+            last_seen = MAX(last_seen, excluded.last_seen),
+            links = links | excluded.links",
         params![keep, absorb],
     )?;
     // A port both rows list for the same source is the same port.
@@ -165,6 +166,12 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
             absorb,
             union_csv(&kept.link_protocols, &gone.link_protocols)
         ],
+    )?;
+    // Where the user put the absorbed device stands in for the kept one
+    // in any view the kept one was never placed in.
+    conn.execute(
+        "UPDATE OR IGNORE node_positions SET host_id = ?1 WHERE host_id = ?2",
+        params![keep, absorb],
     )?;
     for table in ["evidence", "host_sources", "services", "node_positions"] {
         conn.execute(

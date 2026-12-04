@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::formats::model::SkippedRecords;
 
@@ -27,7 +27,8 @@ pub struct Finding {
 
 /// Frames that were decoded, by what they carried. Every one of these became
 /// a row in `packets`, so the timeline counts them too.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LinkLayerCounts {
     pub ipv4: usize,
     pub ipv6: usize,
@@ -48,7 +49,8 @@ impl LinkLayerCounts {
 
 /// Frames read but not decoded, by reason. Lets the UI say *why* a capture
 /// looks thin instead of leaving "0 packets" ambiguous.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SkippedPackets {
     /// The interface's link type is one we do not read (Wi-Fi, USB, …).
     pub unsupported_link_type: usize,
@@ -95,6 +97,28 @@ pub struct ImportResult {
     pub host_count: usize,
     pub connection_count: usize,
     pub time_range: (f64, f64),
+}
+
+/// A capture's frame accounting, kept with its source so a project opened
+/// later can still say why a view looks thin.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameCounts {
+    pub frames_read: usize,
+    pub packet_count: usize,
+    pub decoded: LinkLayerCounts,
+    pub skipped: SkippedPackets,
+}
+
+impl From<&ImportResult> for FrameCounts {
+    fn from(result: &ImportResult) -> Self {
+        Self {
+            frames_read: result.frames_read,
+            packet_count: result.packet_count,
+            decoded: result.decoded,
+            skipped: result.skipped,
+        }
+    }
 }
 
 /// What one file added to the session, whatever kind of file it was. A
@@ -149,6 +173,9 @@ pub struct SourceInfo {
     pub tool_version: Option<String>,
     /// File name, or the interface of a live run.
     pub label: String,
+    /// Where the file was when it was added. It is not read again: the
+    /// project holds what it said.
+    pub path: Option<String>,
     /// The tool's command line, when the file records it.
     pub args: Option<String>,
     pub started: Option<f64>,
@@ -159,6 +186,99 @@ pub struct SourceInfo {
     pub vantage_host_id: Option<i64>,
     pub devices: i64,
     pub services: i64,
+    /// When it was added to the project (epoch seconds).
+    pub added: f64,
+    /// The file's size in bytes when it was added; `None` for a live run.
+    pub size: Option<i64>,
+    /// What a capture or a live run read, decoded and skipped; `None` for
+    /// anything else.
+    pub frames: Option<FrameCounts>,
+}
+
+/// Which grouping the canvas opens in. The network view is the default:
+/// what is there comes first, the Purdue mapping is a lens over it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    #[default]
+    Network,
+    Purdue,
+}
+
+impl ViewMode {
+    /// The name node positions are stored under.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Purdue => "purdue",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "network" => Some(Self::Network),
+            "purdue" => Some(Self::Purdue),
+            _ => None,
+        }
+    }
+}
+
+/// A network the user has named: devices in the range are grouped under
+/// it and count as inside the site, whatever the address looks like.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredNetwork {
+    /// `10.0.1.0/24`
+    pub cidr: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// What belongs to a project rather than to its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The project's name. Empty until the user gives one; the file name
+    /// stands in for it.
+    pub name: String,
+    /// Free text: the site, the scope, who took what and when.
+    pub notes: String,
+    pub view: ViewMode,
+    /// Whether traced routes are drawn.
+    pub show_routes: bool,
+    pub networks: Vec<DeclaredNetwork>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            notes: String::new(),
+            view: ViewMode::default(),
+            show_routes: true,
+            networks: Vec::new(),
+        }
+    }
+}
+
+/// A network devices sit in, and how purdungeon knows of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkInfo {
+    pub cidr: String,
+    /// The user's name for it, when they gave one.
+    pub name: Option<String>,
+    /// `declared` by the user, `stated` by a file (an inventory's subnet
+    /// column), or `inferred` from the addresses alone.
+    pub origin: &'static str,
+    pub devices: i64,
+}
+
+/// A project at a glance, for a list of recent ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub files: i64,
+    pub devices: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +304,9 @@ pub struct Host {
     /// Comma-joined link-layer protocols the host was seen in (e.g. `arp`).
     pub link_protocols: String,
     pub is_external: bool,
+    /// The network the device sits in, as a CIDR. `None` for an external
+    /// host and for a device with no address.
+    pub network: Option<String>,
     pub first_seen: f64,
     pub last_seen: f64,
     /// Comma-joined named services a scan found listening (`modbus,http`).

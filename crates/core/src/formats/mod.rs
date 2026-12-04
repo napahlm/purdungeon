@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
-pub use inputs::{inspect, InputFile, Inputs};
+pub use inputs::{inspect, InputFile, Inputs, PROJECT};
 pub use model::{Claim, Device, Hop, Run, Service, SkippedRecords, Survey, Transport};
 
 use crate::CoreError;
@@ -367,6 +367,13 @@ fn sniff_binary(head: &[u8]) -> Option<Result<Format, String>> {
         return Some(Err(format!(
             "This is {kind}. Unpack it and drop the files inside."
         )));
+    }
+    if crate::project::is_project(head) {
+        return Some(Err(
+            "This is a purdungeon project. Open it on its own: a project cannot be added to \
+             another one."
+                .to_string(),
+        ));
     }
     let probe = &head[..head.len().min(1024)];
     if !text::is_utf16(head) && probe.contains(&0) {

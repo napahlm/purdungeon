@@ -6,19 +6,27 @@
 //!     answer:address-conflict:192.168.10.77=split
 //! ```
 //!
-//! Each argument is a file to stitch in, or `answer:KEY=CHOICE` to answer a
-//! question the files so far have raised. The output is one step per
-//! argument, each with the import's outcome (or the error a user would see)
-//! and the whole session as the queries return it. It is how the frontend is
-//! exercised without the desktop shell: a page that mocks the Tauri IPC
-//! replays these steps.
+//! Each argument is one step:
+//!
+//! - a file to stitch in;
+//! - `answer:KEY=CHOICE` to answer a question the files so far have raised;
+//! - `remove:LABEL` to take the file of that name out again;
+//! - `reorder:LABEL,LABEL,...` to put the files in that order;
+//! - `settings:JSON` to store project settings;
+//! - `save:PATH` to write the project file, `open:PATH` to open one.
+//!
+//! The output is one step per argument, each with the outcome (or the error
+//! a user would see) and the whole session as the queries return it. It is
+//! how the frontend is exercised without the desktop shell: a page that
+//! mocks the Tauri IPC replays these steps.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use purdungeon_core::formats;
-use purdungeon_core::Session;
+use purdungeon_core::types::ViewMode;
+use purdungeon_core::{CoreError, Session};
 use serde_json::{json, Value};
 
 /// Resolution of the traffic histogram the app asks for.
@@ -47,7 +55,13 @@ fn state(session: &Session) -> Result<Value, purdungeon_core::CoreError> {
         "time_range": session.time_range()?,
         "histogram": session.traffic_histogram(HISTOGRAM_BUCKETS)?,
         "findings": session.findings()?,
-        "positions": session.node_positions()?,
+        "positions": {
+            "network": session.node_positions(ViewMode::Network)?,
+            "purdue": session.node_positions(ViewMode::Purdue)?,
+        },
+        "networks": session.networks()?,
+        "settings": session.settings()?,
+        "summary": session.summary()?,
         "route_links": session.route_links()?,
         "questions": session.questions()?,
         "sources": session.sources()?,
@@ -59,6 +73,11 @@ fn state(session: &Session) -> Result<Value, purdungeon_core::CoreError> {
 
 /// What the shell's `inspect_paths` would say about a file.
 fn inspect(path: &Path) -> Value {
+    if let Some(file) = formats::inspect(&[path.to_path_buf()]).files.first() {
+        if file.kind == Some(formats::PROJECT) {
+            return json!(file);
+        }
+    }
     match formats::detect(path) {
         Ok(format) => json!({
             "path": path.to_string_lossy(),
@@ -80,21 +99,62 @@ fn inspect(path: &Path) -> Value {
     }
 }
 
+/// The id of the source the user would know by `label`.
+fn source_id(session: &Session, label: &str) -> Result<i64, CoreError> {
+    session
+        .sources()?
+        .iter()
+        .find(|source| source.label == label)
+        .map(|source| source.id)
+        .ok_or_else(|| CoreError::Internal(format!("no file named {label}")))
+}
+
+/// Carry out one step that is not a file. `None` when `arg` is a file.
+fn operate(
+    arg: &str,
+    session: &mut Option<Session>,
+    step: &mut serde_json::Map<String, Value>,
+) -> Option<Result<(), CoreError>> {
+    let (verb, rest) = arg.split_once(':')?;
+    if verb == "open" {
+        step.insert("open".into(), json!(rest));
+        return Some(Session::open_project(Path::new(rest)).map(|opened| {
+            *session = Some(opened);
+        }));
+    }
+    if !matches!(verb, "answer" | "remove" | "reorder" | "settings" | "save") {
+        return None;
+    }
+    step.insert(verb.into(), json!(rest));
+    let current = session.as_ref().expect("this step needs a session");
+    Some(match verb {
+        "answer" => {
+            let (key, choice) = rest
+                .rsplit_once('=')
+                .expect("an answer is written answer:KEY=CHOICE");
+            current.answer_question(key, choice)
+        }
+        "remove" => source_id(current, rest).and_then(|id| current.remove_source(id, &|_| {})),
+        "reorder" => rest
+            .split(',')
+            .map(|label| source_id(current, label))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|ids| current.reorder_sources(&ids)),
+        "settings" => serde_json::from_str(rest)
+            .map_err(|e| CoreError::Invalid(e.to_string()))
+            .and_then(|settings| current.set_settings(settings))
+            .map(|_| ()),
+        _ => current.save_to(Path::new(rest)),
+    })
+}
+
 fn main() {
     let mut session: Option<Session> = None;
     let mut steps = Vec::new();
     let progress = AtomicU64::new(0);
     for arg in std::env::args().skip(1) {
         let mut step = serde_json::Map::new();
-        if let Some(answer) = arg.strip_prefix("answer:") {
-            let (key, choice) = answer
-                .rsplit_once('=')
-                .expect("an answer is written answer:KEY=CHOICE");
-            step.insert("answer".into(), json!({ "key": key, "choice": choice }));
-            let outcome = match session.as_ref() {
-                Some(session) => session.answer_question(key, choice),
-                None => panic!("no session to answer a question in"),
-            };
+        if let Some(outcome) = operate(&arg, &mut session, &mut step) {
             if let Err(error) = outcome {
                 step.insert("error".into(), json!(error.to_string()));
             }

@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use rusqlite::{params, Connection};
 
 use super::ports;
+use crate::store::settings;
 use crate::CoreError;
 
 /// Vendors whose devices on the wire are usually controllers or field gear.
@@ -79,6 +80,9 @@ pub struct HostProfile {
     pub peers_contacted: i64,
     pub ports_contacted: i64,
     pub vendor: Option<String>,
+    /// The address is in a network the user declared, so it is inside the
+    /// site even where it is a public one.
+    pub declared_inside: bool,
     /// `None` for a device known only by its MAC (seen in LLDP/CDP/DHCP but
     /// never in IP traffic).
     pub ip: Option<String>,
@@ -231,8 +235,15 @@ pub fn build_profiles(conn: &Connection) -> Result<HashMap<i64, HostProfile>, Co
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    // A range the user declared is inside the site, whatever it looks
+    // like: plants do run on public addresses that never reach the Internet.
+    let declared = settings::declared_networks(conn)?;
     for (id, ip, vendor, link_protocols, hostname) in hosts {
         let p = profiles.entry(id).or_default();
+        p.declared_inside = ip
+            .as_deref()
+            .and_then(|ip| ip.parse::<IpAddr>().ok())
+            .is_some_and(|ip| declared.iter().any(|(network, _)| network.contains(ip)));
         p.ip = ip;
         p.vendor = vendor;
         p.link_protocols = link_protocols;
@@ -598,7 +609,7 @@ fn infer_from_address(profile: &HostProfile) -> Option<Inference> {
             evidence: "unspecified address (a client without an address yet)".into(),
         });
     }
-    if !is_private(ip) {
+    if !is_private(ip) && !profile.declared_inside {
         return Some(Inference {
             role: "external",
             confidence: 0.9,

@@ -22,7 +22,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::analysis;
 use crate::ingest::{CheckpointReport, Ingester, Linktype};
 use crate::store::{schema, sources};
-use crate::types::ImportResult;
+use crate::types::{FrameCounts, ImportResult};
 use crate::CoreError;
 
 /// How long the newest traffic keeps its DHCP and LLDP/CDP facts waiting
@@ -218,6 +218,7 @@ impl LiveWriter {
         self.ingester.checkpoint(&tx, 0.0)?;
         let result = self.ingester.result();
         sources::set_span(&tx, self.source_id, result.time_range)?;
+        sources::set_frames(&tx, self.source_id, &FrameCounts::from(&result))?;
         analysis::run(&tx, &|_| {})?;
         tx.commit()?;
         Ok(result)

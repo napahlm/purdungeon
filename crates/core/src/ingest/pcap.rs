@@ -14,7 +14,7 @@ use pcap_parser::*;
 use crate::formats::Format;
 use crate::ingest::Ingester;
 use crate::store::{schema, sources};
-use crate::types::{ImportResult, Imported, SkippedRecords, SourceSummary};
+use crate::types::{FrameCounts, ImportResult, Imported, SkippedRecords, SourceSummary};
 use crate::CoreError;
 
 /// The reader buffer must hold one complete block - a full-snaplen (65535 B)
@@ -105,6 +105,7 @@ fn ingest(
 
     let frames = ingester.result();
     sources::set_span(&tx, source_id, frames.time_range)?;
+    sources::set_frames(&tx, source_id, &FrameCounts::from(&frames))?;
 
     // Recreate indexes after all data is inserted
     schema::create_packet_indexes(&tx)?;

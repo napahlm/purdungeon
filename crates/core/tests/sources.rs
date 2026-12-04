@@ -1054,17 +1054,18 @@ fn file_associations_follow_the_registry() {
             .map(|e| e.as_str().unwrap().to_string())
             .collect()
     };
+    let project = purdungeon_core::project::EXTENSION;
     for file in ["tauri.conf.json", "tauri.macos.conf.json"] {
         let registered = extensions(file);
         for ext in &registered {
             assert!(
-                known.contains(&ext.as_str()),
+                ext == project || known.contains(&ext.as_str()),
                 "{file} registers .{ext}, which no format in the registry uses"
             );
         }
         // Extensions that mean one thing; generic ones (.xml, .csv, .txt)
         // are only offered where the OS lets an app be a non-default opener.
-        for ext in ["pcap", "pcapng", "cap", "nmap", "gnmap", "nessus"] {
+        for ext in [project, "pcap", "pcapng", "cap", "nmap", "gnmap", "nessus"] {
             assert!(
                 registered.iter().any(|e| e == ext),
                 "{file} does not register .{ext}"

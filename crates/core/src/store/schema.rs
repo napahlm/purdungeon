@@ -24,6 +24,9 @@ const TABLES: &str = "CREATE TABLE IF NOT EXISTS hosts (
     -- Comma-joined named services a scan found listening (see `services`)
     services TEXT NOT NULL DEFAULT '',
     is_external INTEGER NOT NULL DEFAULT 0,
+    -- The network the device sits in, as a CIDR (see analysis/networks.rs).
+    -- NULL for an external host and for a device with no address.
+    network TEXT,
     first_seen REAL NOT NULL,
     last_seen REAL NOT NULL
 );
@@ -51,7 +54,10 @@ CREATE TABLE IF NOT EXISTS packets (
     -- NULL for link-layer-only frames (ARP, LLDP, CDP)
     connection_id INTEGER,
     timestamp REAL NOT NULL,
-    length INTEGER NOT NULL
+    length INTEGER NOT NULL,
+    -- The capture file or live run the frame came from, so a capture can
+    -- be taken out of the project again with exactly what it added
+    source_id INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS modbus_events (
@@ -68,7 +74,8 @@ CREATE TABLE IF NOT EXISTS modbus_events (
     exception_code INTEGER,
     start_address INTEGER,
     quantity INTEGER,
-    is_write INTEGER NOT NULL DEFAULT 0
+    is_write INTEGER NOT NULL DEFAULT 0,
+    source_id INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS findings (
@@ -126,7 +133,15 @@ CREATE TABLE IF NOT EXISTS sources (
     vantage_address TEXT,
     vantage_host_id INTEGER,
     devices INTEGER NOT NULL DEFAULT 0,
-    services INTEGER NOT NULL DEFAULT 0
+    services INTEGER NOT NULL DEFAULT 0,
+    -- Where the file sits in the project's list. The order is the user's.
+    position INTEGER NOT NULL DEFAULT 0,
+    -- When it was added to the project, and how large the file was
+    added REAL NOT NULL DEFAULT 0,
+    size INTEGER,
+    -- A capture's frame accounting (types::FrameCounts as JSON): what was
+    -- read, what was decoded and what was skipped, by reason
+    frames TEXT
 );
 
 -- Which source saw which device, and when. A device no capture or
@@ -136,6 +151,9 @@ CREATE TABLE IF NOT EXISTS host_sources (
     source_id INTEGER NOT NULL,
     first_seen REAL NOT NULL,
     last_seen REAL NOT NULL,
+    -- The link-layer protocols this source saw the device in, as the bit
+    -- flags of ingest/ingester.rs (ARP 1, LLDP 2, CDP 4)
+    links INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (host_id, source_id)
 ) WITHOUT ROWID;
 
@@ -201,29 +219,106 @@ CREATE TABLE IF NOT EXISTS decisions (
     answer TEXT NOT NULL
 ) WITHOUT ROWID;
 
+-- Where the user put a device on the canvas, per view: a spot arranged in
+-- the network view means nothing in the Purdue view.
 CREATE TABLE IF NOT EXISTS node_positions (
-    host_id INTEGER PRIMARY KEY REFERENCES hosts(id),
+    host_id INTEGER NOT NULL,
+    layout TEXT NOT NULL,
     x REAL NOT NULL,
-    y REAL NOT NULL
-);";
+    y REAL NOT NULL,
+    PRIMARY KEY (host_id, layout)
+) WITHOUT ROWID;
 
-pub fn init_db() -> Result<(Connection, PathBuf), CoreError> {
-    let db_path = std::env::temp_dir().join(format!("purdungeon-{}.db", uuid::Uuid::new_v4()));
-    let conn = Connection::open(&db_path)?;
+-- What belongs to the project rather than to its files: its name and
+-- notes, the view it opens in, the networks the user has named. One JSON
+-- value per key (see store/settings.rs).
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;";
 
-    // The database is a disposable per-session temp file, so durability
-    // doesn't matter - but ROLLBACK must still work for failed imports, which
-    // rules out journal_mode=OFF. MEMORY keeps the journal in RAM.
+/// Marks a database file as a purdungeon project (`PRAGMA application_id`),
+/// so a project is recognised by its content like every other file: the
+/// ASCII bytes `PDNG`.
+pub const APPLICATION_ID: i32 = 0x5044_4E47;
+
+/// The layout of the tables above (`PRAGMA user_version`). Raised when a
+/// change would make an older purdungeon misread a project; a project from
+/// a newer version is refused with a message rather than opened wrongly.
+pub const SCHEMA_VERSION: i32 = 1;
+
+/// Where a session's working database goes: the system's temp folder, under
+/// a name of its own.
+fn working_path() -> PathBuf {
+    std::env::temp_dir().join(format!("purdungeon-{}.db", uuid::Uuid::new_v4()))
+}
+
+/// Settings for the working database. It is a disposable copy: what lasts
+/// is the project file, written whole by [`crate::project::save`]. So
+/// durability does not matter here - but ROLLBACK must still work for
+/// failed imports, which rules out `journal_mode=OFF`. MEMORY keeps the
+/// journal in RAM.
+fn configure(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch("PRAGMA journal_mode=MEMORY;")?;
     conn.execute_batch("PRAGMA synchronous=OFF;")?;
     conn.execute_batch("PRAGMA foreign_keys=OFF;")?;
     conn.execute_batch("PRAGMA cache_size=-64000;")?; // 64MB cache
     conn.execute_batch("PRAGMA temp_store=MEMORY;")?;
     conn.execute_batch("PRAGMA mmap_size=268435456;")?; // 256MB mmap
+    Ok(())
+}
 
+/// A fresh, empty working database.
+pub fn init_db() -> Result<(Connection, PathBuf), CoreError> {
+    let db_path = working_path();
+    let conn = Connection::open(&db_path)?;
+    configure(&conn)?;
     conn.execute_batch(TABLES)?;
-
+    conn.pragma_update(None, "application_id", APPLICATION_ID)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok((conn, db_path))
+}
+
+/// A working database that starts as a copy of the project file at
+/// `project`. The project file itself is never opened for writing.
+pub fn open_copy(project: &std::path::Path) -> Result<(Connection, PathBuf), CoreError> {
+    let db_path = working_path();
+    std::fs::copy(project, &db_path)?;
+    let opened = (|| {
+        make_writable(&db_path)?;
+        let conn = Connection::open(&db_path)?;
+        configure(&conn)?;
+        // Tables a newer build added are created here; nothing existing
+        // is touched.
+        conn.execute_batch(TABLES)?;
+        Ok(conn)
+    })();
+    match opened {
+        Ok(conn) => Ok((conn, db_path)),
+        Err(e) => {
+            cleanup_db(&db_path);
+            Err(e)
+        }
+    }
+}
+
+/// A copy keeps its original's permissions, and a project opened from a
+/// read-only share must still be workable: only saving back there fails.
+fn make_writable(path: &std::path::Path) -> Result<(), CoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows this clears the read-only attribute and nothing else.
+        let mut permissions = std::fs::metadata(path)?.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
 }
 
 pub fn cleanup_db(path: &std::path::Path) {

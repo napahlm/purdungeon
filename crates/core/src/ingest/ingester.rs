@@ -28,13 +28,15 @@ use crate::types::{ImportResult, LinkLayerCounts, SkippedPackets};
 use crate::CoreError;
 
 /// Link-layer protocols a host has been seen in, kept as bit flags on the
-/// host cache and stored comma-joined in `hosts.link_protocols`.
+/// host cache and stored comma-joined in `hosts.link_protocols`. The flags
+/// are also stored per source (`host_sources.links`), so their values are
+/// part of the project file format: add to them, never renumber.
 pub const LINK_ARP: u8 = 1;
 pub const LINK_LLDP: u8 = 2;
 pub const LINK_CDP: u8 = 4;
 const LINK_NAMES: [(u8, &str); 3] = [(LINK_ARP, "arp"), (LINK_LLDP, "lldp"), (LINK_CDP, "cdp")];
 
-fn link_names(flags: u8) -> String {
+pub(crate) fn link_names(flags: u8) -> String {
     LINK_NAMES
         .iter()
         .filter(|(bit, _)| flags & bit != 0)
@@ -110,6 +112,8 @@ struct HostAgg {
     link_seen: u8,
     /// What the stored row already lists, so the flush only writes changes.
     link_stored: u8,
+    /// What this source's own sighting already lists.
+    link_sighted: u8,
     /// The last MAC a frame carried for this host, so the hot path only
     /// records evidence when it changes.
     last_frame_mac: Option<[u8; 6]>,
@@ -123,6 +127,7 @@ impl HostAgg {
             last_seen: timestamp,
             link_seen: link,
             link_stored: 0,
+            link_sighted: 0,
             last_frame_mac: None,
         }
     }
@@ -465,8 +470,10 @@ fn preload_caches(conn: &rusqlite::Connection, state: &mut IngestState) -> Resul
         stored_links.insert(id, agg.link_stored);
         if let Some(ip) = ip {
             let ip = parse_stored_ip(&ip)?;
+            // `last_frame_mac` stays unset: the first frame this source
+            // carries for the host records the MAC as its own evidence, so
+            // the MAC survives if the source that first said it is removed.
             if let Some(mac) = parse_mac(&mac).filter(|_| !is_pseudo_host(ip)) {
-                agg.last_frame_mac = Some(mac);
                 state.frame_mac_index.entry(mac).or_default().push(id);
             }
             state.hosts.insert(ip, agg);
@@ -552,6 +559,12 @@ fn flush_aggregates(conn: &rusqlite::Connection, state: &mut IngestState) -> Res
         let links = agg.link_seen | agg.link_stored;
         if links != agg.link_stored {
             link_stmt.execute(params![link_names(links), agg.id])?;
+        }
+        // What this source saw, apart from what the others did, so the
+        // host's list can be worked out again if a source is removed.
+        if agg.link_seen != agg.link_sighted {
+            sources::sight_links(conn, agg.id, source_id, agg.link_seen)?;
+            agg.link_sighted = agg.link_seen;
         }
         agg.mark_flushed();
     }
@@ -897,6 +910,7 @@ fn ingest_ip(
 
     insert_modbus_events(
         conn,
+        state.source_id,
         conn_id,
         src_host_id,
         dst_host_id,
@@ -975,9 +989,15 @@ fn insert_packet(
     orig_len: u32,
 ) -> Result<(), CoreError> {
     conn.prepare_cached(
-        "INSERT INTO packets (connection_id, timestamp, length) VALUES (?1, ?2, ?3)",
+        "INSERT INTO packets (connection_id, timestamp, length, source_id)
+         VALUES (?1, ?2, ?3, ?4)",
     )?
-    .execute(params![connection_id, timestamp, i64::from(orig_len)])?;
+    .execute(params![
+        connection_id,
+        timestamp,
+        i64::from(orig_len),
+        state.source_id
+    ])?;
     state.packet_count += 1;
     state.new_packets += 1;
     if timestamp < state.min_ts {
@@ -1079,8 +1099,10 @@ fn upsert_connection(
     Ok(id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_modbus_events(
     conn: &rusqlite::Connection,
+    source_id: i64,
     conn_id: i64,
     src_host_id: i64,
     dst_host_id: i64,
@@ -1093,8 +1115,8 @@ fn insert_modbus_events(
             "INSERT INTO modbus_events
                 (connection_id, src_host_id, dst_host_id, timestamp, is_request,
                  transaction_id, unit_id, function_code, is_exception, exception_code,
-                 start_address, quantity, is_write)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 start_address, quantity, is_write, source_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?
         .execute(params![
             conn_id,
@@ -1110,6 +1132,7 @@ fn insert_modbus_events(
             frame.start_address.map(i64::from),
             frame.quantity.map(i64::from),
             i64::from(frame.is_write),
+            source_id,
         ])?;
     }
     Ok(())

@@ -6,9 +6,18 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::schema;
+
 use crate::formats::{Format, SourceKind};
-use crate::types::SourceInfo;
+use crate::ingest::ingester::link_names;
+use crate::types::{FrameCounts, SourceInfo};
 use crate::CoreError;
+
+fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
 
 /// What is known about a source when it is registered.
 pub struct NewSource<'a> {
@@ -29,12 +38,18 @@ pub struct NewSource<'a> {
     pub time_known: bool,
 }
 
+/// Register a source at the end of the project's list.
 pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreError> {
+    let size = source
+        .path
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|meta| i64::try_from(meta.len()).unwrap_or(i64::MAX));
     conn.prepare_cached(
         "INSERT INTO sources
             (kind, format, tool, tool_version, label, path, args, run_key, started, finished,
-             time_known)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             time_known, added, size, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                 (SELECT COALESCE(MAX(position), 0) + 1 FROM sources))",
     )?
     .execute(params![
         source.kind.id(),
@@ -48,6 +63,8 @@ pub fn insert(conn: &Connection, source: &NewSource<'_>) -> Result<i64, CoreErro
         source.started,
         source.finished,
         i64::from(source.time_known),
+        now(),
+        size,
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -121,6 +138,31 @@ pub fn set_counts(
     Ok(())
 }
 
+/// Keep a capture's frame accounting with its source.
+pub fn set_frames(conn: &Connection, id: i64, frames: &FrameCounts) -> Result<(), CoreError> {
+    let json = serde_json::to_string(frames).map_err(|e| CoreError::Internal(e.to_string()))?;
+    conn.execute(
+        "UPDATE sources SET frames = ?1 WHERE id = ?2",
+        params![json, id],
+    )?;
+    Ok(())
+}
+
+/// Note which link-layer protocols `source_id` saw `host_id` in, as the
+/// ingester's bit flags.
+pub fn sight_links(
+    conn: &Connection,
+    host_id: i64,
+    source_id: i64,
+    links: u8,
+) -> Result<(), CoreError> {
+    conn.prepare_cached(
+        "UPDATE host_sources SET links = ?1 WHERE host_id = ?2 AND source_id = ?3",
+    )?
+    .execute(params![links, host_id, source_id])?;
+    Ok(())
+}
+
 /// Note that `source_id` saw `host_id` between `first` and `last`.
 pub fn sight(
     conn: &Connection,
@@ -173,21 +215,78 @@ fn kind_of(conn: &Connection, id: i64) -> Result<Option<String>, CoreError> {
     .map_err(CoreError::from)
 }
 
-/// Take a source out of the session: every fact and sighting it contributed
-/// goes, and so does any device nothing else has seen. Devices other
-/// sources also saw stay, with only what those sources said.
-///
-/// Captures cannot be removed: packets and conversations are aggregated
-/// across files and do not record which one they came from.
-pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
-    match kind_of(conn, id)?.as_deref() {
-        None => return Err(CoreError::Internal(format!("no source {id}"))),
-        Some("capture" | "live") => {
-            return Err(CoreError::Internal(
-                "a capture cannot be taken out of a session".into(),
-            ))
+/// Take what a capture or a live run added to the traffic back out: its
+/// packets and Modbus events go, and every conversation it took part in is
+/// counted again from the packets the other captures saw. One nothing else
+/// saw goes entirely.
+fn remove_traffic(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    // The recount below looks packets up by conversation.
+    schema::create_packet_indexes(conn)?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS touched_connections (id INTEGER PRIMARY KEY);
+         DELETE FROM touched_connections;",
+    )?;
+    conn.execute(
+        "INSERT INTO touched_connections
+         SELECT DISTINCT connection_id FROM packets
+         WHERE source_id = ?1 AND connection_id IS NOT NULL",
+        params![id],
+    )?;
+    conn.execute("DELETE FROM packets WHERE source_id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM modbus_events WHERE source_id = ?1",
+        params![id],
+    )?;
+    conn.execute_batch(
+        "DELETE FROM connections
+           WHERE id IN (SELECT id FROM touched_connections)
+             AND NOT EXISTS (SELECT 1 FROM packets p WHERE p.connection_id = connections.id);
+         UPDATE connections SET
+            packet_count = (SELECT COUNT(*) FROM packets p WHERE p.connection_id = connections.id),
+            byte_count = (SELECT SUM(p.length) FROM packets p
+                          WHERE p.connection_id = connections.id),
+            first_seen = (SELECT MIN(p.timestamp) FROM packets p
+                          WHERE p.connection_id = connections.id),
+            last_seen = (SELECT MAX(p.timestamp) FROM packets p
+                         WHERE p.connection_id = connections.id)
+           WHERE id IN (SELECT id FROM touched_connections);
+         DELETE FROM touched_connections;",
+    )?;
+    Ok(())
+}
+
+/// The link-layer protocols the remaining sources saw each of `hosts` in.
+fn recount_link_protocols(conn: &Connection, hosts: &[i64]) -> Result<(), CoreError> {
+    let mut read = conn.prepare_cached("SELECT links FROM host_sources WHERE host_id = ?1")?;
+    let mut write = conn.prepare_cached("UPDATE hosts SET link_protocols = ?1 WHERE id = ?2")?;
+    for host_id in hosts {
+        let mut flags = 0;
+        for links in read.query_map(params![host_id], |row| row.get::<_, u8>(0))? {
+            flags |= links?;
         }
-        Some(_) => {}
+        write.execute(params![link_names(flags), host_id])?;
+    }
+    Ok(())
+}
+
+/// Take a source out of the project: every fact, sighting, packet and
+/// conversation it contributed goes, and so does any device nothing else
+/// has seen. Devices other sources also saw stay, with only what those
+/// sources said. Callers re-run the analysis afterwards.
+///
+/// What is not undone: two records a file caused to be joined into one
+/// device (it named the MAC behind an address, say) stay joined, because a
+/// capture's conversations do not record which of the two they were with.
+pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
+    let Some(kind) = kind_of(conn, id)? else {
+        return Err(CoreError::Internal(format!("no source {id}")));
+    };
+    let sighted: Vec<i64> = conn
+        .prepare("SELECT host_id FROM host_sources WHERE source_id = ?1")?
+        .query_map(params![id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    if matches!(kind.as_str(), "capture" | "live") {
+        remove_traffic(conn, id)?;
     }
     for table in ["evidence", "services", "route_hops", "host_sources"] {
         conn.execute(
@@ -196,6 +295,11 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
         )?;
     }
     conn.execute("DELETE FROM sources WHERE id = ?1", params![id])?;
+    // Answers about the file itself have nothing left to be about.
+    conn.execute(
+        "DELETE FROM decisions WHERE key IN (?1, ?2)",
+        params![format!("source-fit:{id}"), format!("scan-vantage:{id}")],
+    )?;
     conn.execute_batch(
         "DELETE FROM hosts
            WHERE id NOT IN (SELECT host_id FROM host_sources)
@@ -211,17 +315,43 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
          UPDATE hosts SET
             first_seen = (SELECT MIN(first_seen) FROM host_sources WHERE host_id = hosts.id),
             last_seen = (SELECT MAX(last_seen) FROM host_sources WHERE host_id = hosts.id)
-           WHERE id IN (SELECT host_id FROM host_sources);",
+           WHERE id IN (SELECT host_id FROM host_sources);
+         -- A MAC only the removed source vouched for goes with it. A device
+         -- known only by its MAC is its MAC, and keeps it.
+         UPDATE hosts SET mac_address = '', vendor = NULL
+           WHERE ip_address IS NOT NULL AND mac_address != ''
+             AND id NOT IN (SELECT host_id FROM evidence WHERE kind = 'mac');",
     )?;
+    recount_link_protocols(conn, &sighted)
+}
+
+/// Put the project's files in the order given. Ids the list leaves out
+/// keep their order after the ones it names, so a list made a moment
+/// before another file landed still applies.
+pub fn reorder(conn: &Connection, ids: &[i64]) -> Result<(), CoreError> {
+    let known: Vec<i64> = conn
+        .prepare("SELECT id FROM sources ORDER BY position, id")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut order: Vec<i64> = Vec::with_capacity(known.len());
+    for id in ids.iter().chain(&known) {
+        if known.contains(id) && !order.contains(id) {
+            order.push(*id);
+        }
+    }
+    let mut update = conn.prepare_cached("UPDATE sources SET position = ?1 WHERE id = ?2")?;
+    for (index, id) in order.iter().enumerate() {
+        update.execute(params![index as i64 + 1, id])?;
+    }
     Ok(())
 }
 
-/// Every source in the session, in the order it was added.
+/// Every source in the project, in the user's order.
 pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, format, tool, tool_version, label, args, started, finished,
-                vantage_address, vantage_host_id, devices, services
-         FROM sources ORDER BY id",
+                vantage_address, vantage_host_id, devices, services, path, added, size, frames
+         FROM sources ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
         let format: String = row.get(2)?;
@@ -241,6 +371,13 @@ pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
             vantage_host_id: row.get(10)?,
             devices: row.get(11)?,
             services: row.get(12)?,
+            path: row.get(13)?,
+            added: row.get(14)?,
+            size: row.get(15)?,
+            // Accounting this build cannot read is left out, not an error.
+            frames: row
+                .get::<_, Option<String>>(16)?
+                .and_then(|json| serde_json::from_str(&json).ok()),
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)

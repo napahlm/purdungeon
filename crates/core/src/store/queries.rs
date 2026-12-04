@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 
 use crate::types::{
     Connection as NetConnection, Evidence, Host, HostConnection, HostDetail, HostSighting,
-    Question, QuestionOption, RouteHop, RouteLink, ServiceInfo,
+    ProjectSummary, Question, QuestionOption, RouteHop, RouteLink, ServiceInfo, ViewMode,
 };
 use crate::CoreError;
 
@@ -35,7 +35,8 @@ const HOST_COLUMNS: &str = "id, mac_address, ip_address, hostname, vendor, role,
     role_confidence, role_evidence, purdue_level, role_override, level_override,
     protocols, is_external, first_seen, last_seen, link_protocols, services,
     EXISTS(SELECT 1 FROM host_sources hs JOIN sources s ON s.id = hs.source_id
-           WHERE hs.host_id = hosts.id AND s.kind IN ('capture', 'live'))";
+           WHERE hs.host_id = hosts.id AND s.kind IN ('capture', 'live')),
+    network";
 
 fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
     Ok(Host {
@@ -57,6 +58,7 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
         link_protocols: row.get(15)?,
         services: row.get(16)?,
         observed: row.get::<_, i64>(17)? != 0,
+        network: row.get(18)?,
         addresses: Vec::new(),
     })
 }
@@ -226,23 +228,30 @@ pub fn get_traffic_histogram(
     Ok(out)
 }
 
+/// Remember where the user put a device in one view of the canvas.
 pub fn save_node_position(
     conn: &Connection,
     host_id: i64,
+    layout: ViewMode,
     x: f64,
     y: f64,
 ) -> Result<(), CoreError> {
     conn.execute(
-        "INSERT INTO node_positions (host_id, x, y) VALUES (?1, ?2, ?3)
-         ON CONFLICT(host_id) DO UPDATE SET x = ?2, y = ?3",
-        params![host_id, x, y],
+        "INSERT INTO node_positions (host_id, layout, x, y) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(host_id, layout) DO UPDATE SET x = ?3, y = ?4",
+        params![host_id, layout.id(), x, y],
     )?;
     Ok(())
 }
 
-pub fn get_node_positions(conn: &Connection) -> Result<Vec<(i64, f64, f64)>, CoreError> {
-    let mut stmt = conn.prepare("SELECT host_id, x, y FROM node_positions")?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+pub fn get_node_positions(
+    conn: &Connection,
+    layout: ViewMode,
+) -> Result<Vec<(i64, f64, f64)>, CoreError> {
+    let mut stmt = conn.prepare("SELECT host_id, x, y FROM node_positions WHERE layout = ?1")?;
+    let rows = stmt.query_map(params![layout.id()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
     let mut positions = Vec::new();
     for row in rows {
         positions.push(row?);
@@ -643,4 +652,16 @@ pub fn get_questions(conn: &Connection) -> Result<Vec<Question>, CoreError> {
         questions.push(question);
     }
     Ok(questions)
+}
+
+/// How much is in the project, for a list of recent ones. Devices are the
+/// ones the canvas draws: broadcast and multicast pseudo-hosts are left out.
+pub fn get_summary(conn: &Connection) -> Result<ProjectSummary, CoreError> {
+    let files = conn.query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))?;
+    let devices = conn.query_row(
+        "SELECT COUNT(*) FROM hosts WHERE COALESCE(role_override, role) != 'broadcast'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(ProjectSummary { files, devices })
 }

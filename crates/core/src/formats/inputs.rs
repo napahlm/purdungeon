@@ -6,16 +6,18 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{detect, Format, SourceKind};
-use crate::CoreError;
+use crate::{project, CoreError};
 
 /// One file the user handed over, and what it is.
 #[derive(Debug, Clone, Serialize)]
 pub struct InputFile {
     pub path: String,
-    /// `Format::id()`, or `None` when the file is not one purdungeon reads.
+    /// `Format::id()`, `project` for a purdungeon project, or `None` when
+    /// the file is not one purdungeon reads.
     pub format: Option<&'static str>,
     pub format_label: Option<&'static str>,
-    /// `capture`, `scan`, `table` or `inventory`.
+    /// `capture`, `scan`, `table`, `inventory` or `project`. A project is
+    /// opened, not added: it is a whole session of its own.
     pub kind: Option<&'static str>,
     /// Why it cannot be read, as a sentence for the user.
     pub problem: Option<String>,
@@ -95,10 +97,29 @@ fn describe(path: &Path, format: Result<Format, CoreError>) -> InputFile {
 /// run's XML is read before its text outputs are recognised as the same
 /// run. The sort is stable: otherwise files keep the order they came in.
 fn load_rank(file: &InputFile) -> (u8, u8) {
+    if file.kind == Some(PROJECT) {
+        // A project is opened before anything is added to it.
+        return (0, 0);
+    }
     match file.format.and_then(Format::from_id) {
-        Some(format) if format.kind() == SourceKind::Capture => (0, 0),
-        Some(format) => (1, u8::MAX - format.info().richness),
-        None => (2, 0),
+        Some(format) if format.kind() == SourceKind::Capture => (1, 0),
+        Some(format) => (2, u8::MAX - format.info().richness),
+        None => (3, 0),
+    }
+}
+
+/// The `format` and `kind` of a project file in an [`InputFile`].
+pub const PROJECT: &str = "project";
+
+/// A project file named outright. One this build cannot open still gets
+/// its row, saying why.
+fn describe_project(path: &Path) -> InputFile {
+    InputFile {
+        path: path.to_string_lossy().into_owned(),
+        format: Some(PROJECT),
+        format_label: Some(project::LABEL),
+        kind: Some(PROJECT),
+        problem: project::check(path).err().map(|e| e.to_string()),
     }
 }
 
@@ -119,6 +140,10 @@ pub fn inspect(paths: &[PathBuf]) -> Inputs {
                     Err(_) => ignored += 1,
                 }
             }
+        } else if project::is_project_file(path) {
+            // Only a project named outright is opened; one that happens to
+            // sit in a dropped folder is counted with the rest.
+            files.push(describe_project(path));
         } else {
             files.push(describe(path, detect(path)));
         }
