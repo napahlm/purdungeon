@@ -655,6 +655,8 @@ pub fn get_route_to(conn: &Connection, host_id: i64) -> Result<Vec<RouteHop>, Co
 /// One traced route as stored: `(source, target, vantage)` and its answered
 /// hops in order.
 struct TracedRoute {
+    source: i64,
+    display: Display,
     label: String,
     target: i64,
     vantage: Option<i64>,
@@ -664,7 +666,7 @@ struct TracedRoute {
 fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT r.source_id, r.target_host_id, r.ttl, r.hop_host_id, COALESCE(s.name, s.label),
-                s.vantage_host_id
+                s.vantage_host_id, s.display
          FROM route_hops r JOIN sources s ON s.id = r.source_id
          WHERE r.hop_host_id IS NOT NULL
          ORDER BY r.source_id, r.target_host_id, r.ttl",
@@ -677,15 +679,18 @@ fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
             row.get::<_, i64>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, Option<i64>>(5)?,
+            row.get::<_, String>(6)?,
         ))
     })?;
     let mut routes: Vec<TracedRoute> = Vec::new();
     let mut current: Option<(i64, i64)> = None;
     for row in rows {
-        let (source, target, ttl, hop, label, vantage) = row?;
+        let (source, target, ttl, hop, label, vantage, display) = row?;
         if current != Some((source, target)) {
             current = Some((source, target));
             routes.push(TracedRoute {
+                source,
+                display: Display::from_id(&display),
                 label,
                 target,
                 vantage,
@@ -706,6 +711,8 @@ fn traced_routes(conn: &Connection) -> Result<Vec<TracedRoute>, CoreError> {
 /// nothing about how the network is laid out.
 pub fn get_route_links(conn: &Connection) -> Result<Vec<RouteLink>, CoreError> {
     let mut links: BTreeMap<(i64, i64), RouteLink> = BTreeMap::new();
+    // Per link, how each file that traced it is drawn.
+    let mut drawn: HashMap<(i64, i64), BTreeMap<i64, Display>> = HashMap::new();
     for route in traced_routes(conn)? {
         let routers = route
             .hops
@@ -738,11 +745,26 @@ pub fn get_route_links(conn: &Connection) -> Result<Vec<RouteLink>, CoreError> {
                 routes: 0,
                 silent_hops: 0,
                 sources: Vec::new(),
+                display: Display::Shown,
             });
             link.routes += 1;
             link.silent_hops = link.silent_hops.max(ttl_b - ttl_a - 1);
             push_distinct(&mut link.sources, route.label.clone());
+            drawn
+                .entry((from, to))
+                .or_default()
+                .insert(route.source, route.display);
         }
+    }
+    for (pair, link) in &mut links {
+        let by_file = &drawn[pair];
+        let count = |how: Display| by_file.values().filter(|d| **d == how).count() as i64;
+        link.display = Display::resolve(
+            None,
+            by_file.len() as i64,
+            count(Display::Hidden),
+            count(Display::Dimmed),
+        );
     }
     Ok(links.into_values().collect())
 }

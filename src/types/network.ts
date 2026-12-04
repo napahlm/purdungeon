@@ -391,6 +391,8 @@ export interface RouteLink {
   /** The end nearer the scanner. */
   from_host_id: number
   to_host_id: number
+  /** How it is drawn, from the files that traced it. */
+  display: Display
   /** How many traced routes run over this link. */
   routes: number
   /** Hops between the two that did not answer. */

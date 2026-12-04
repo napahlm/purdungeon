@@ -554,6 +554,9 @@ pub struct RouteLink {
     pub silent_hops: i64,
     /// The files whose traces contain it.
     pub sources: Vec<String>,
+    /// How it is drawn, from those files: hidden when every one of them is
+    /// hidden, greyed when every one left is greyed.
+    pub display: Display,
 }
 
 /// A choice the import could not make from the files alone. The default is
