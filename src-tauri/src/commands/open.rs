@@ -67,7 +67,9 @@ pub async fn initial_captures(state: State<'_, AppState>) -> Result<Vec<String>,
 }
 
 /// Route an OS open request (`RunEvent::Opened`): to the window if it is
-/// listening, otherwise into the queue `initial_captures` drains.
+/// listening, otherwise into the queue `initial_captures` drains. Only
+/// macOS delivers these; elsewhere files arrive on the command line.
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 pub fn opened(app: &AppHandle, urls: &[tauri::Url]) {
     let paths: Vec<PathBuf> = urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
     if paths.is_empty() {

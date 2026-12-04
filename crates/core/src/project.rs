@@ -198,8 +198,12 @@ pub(crate) fn save(conn: &Connection, target: &Path) -> Result<(), CoreError> {
         // A compact, consistent copy of everything, made by the database
         // itself. It refuses to overwrite, which the fresh name avoids.
         conn.execute("VACUUM INTO ?1", [staged_text])?;
-        // On disk before it takes the old file's place.
-        File::open(&staged)?.sync_all()?;
+        // On disk before it takes the old file's place. Opened for
+        // writing: Windows refuses to flush a handle that is read-only.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)?
+            .sync_all()?;
         replace(&staged, target)?;
         Ok(())
     })();
