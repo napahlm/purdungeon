@@ -13,14 +13,18 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 ## What it does
 
 1. **Reads captures.** pcap and pcapng (microsecond and nanosecond timestamps, snaplen-truncated, multi-section and cut-off files included) from Ethernet, VLAN-tagged, Linux cooked (`tcpdump -i any`), raw-IP and loopback captures.
-   IPv4, IPv6 and ARP are decoded; LLDP and CDP are recognised; Modbus TCP is parsed down to function codes, unit IDs and coil/register accesses; other protocols are named by port.
+   IPv4, IPv6, ARP and IPv6 neighbour discovery are decoded; LLDP and CDP are recognised; Modbus TCP is parsed down to function codes, unit IDs and coil/register accesses; other protocols are named by port.
    Every frame it cannot decode is counted by reason and shown in the header rather than silently dropped.
 2. **Collects evidence.** What devices say about themselves over DHCP, NetBIOS, mDNS, LLMNR, SNMP, LLDP and CDP is kept as rows of device, kind, value, source protocol, confidence and count.
    Names, MAC addresses and switches that only ever announce themselves come from here.
 3. **Infers roles.** Every host gets a role (PLC, SCADA/master, HMI, engineering workstation, historian, network gear, server, workstation) and a Purdue level, from its traffic first and its evidence second, each as a best guess with a confidence and a quoted reason.
    Where traffic says nothing, an inventory's stated role and level come first, then what the device says about itself, then what a scan found: a device type, a place on traced routes, a control protocol it listens on.
    Both are overridable in the UI.
-4. **Draws the network first, the Purdue view when you ask.** By default every network is a bubble holding its devices: what a file states, else the /24 or /64 the address falls in, else a range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included).
+4. **Draws the network first, the Purdue view when you ask.** By default every network is a bubble holding its devices.
+   A network is a link, not an address range: a dual-stack network is one bubble, named by its IPv4 range with its IPv6 prefix beside it, and link-local addresses belong to their devices instead of forming a network of their own.
+   Its size is the range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included), else what a file, a router advertisement or the netmask of the interface a live capture runs on states, else the /24 or /64 the address falls in.
+   Everything outside the site is one Outside symbol, with one line to it from the device that leads there: the router, once the capture shows whose MAC the outside arrives with, and until then each device that talks out.
+   Click it to see every address behind it and who talks to them, or open it up into a bubble of every address; the choice is kept with the project.
    Drag the bubbles and the devices in them wherever they make sense to you; a calm, damped physics keeps them from overlapping, makes room when a bubble grows, and comes to rest.
    A device that belongs to more than one network, or that was seen forwarding for another (a router, a firewall, the way out), floats between the bubbles it joins, with a leg to each: solid where it has an address, dashed where it only leads.
    Nothing is coloured by level there, and nothing about levels is flagged.
@@ -37,6 +41,8 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 8. **Knows listening from talking.** A scan proves a port is open, not that anyone uses it, so a scan never draws a conversation.
    Open ports are listed on the device; a device only scans have seen is drawn as an outline that fills in the moment a capture sees it talk; and routes from `nmap --traceroute` or Nessus appear as their own dotted links, with a toggle, never mixed with traffic.
 9. **Makes one device of one device.** The same device seen by several sources is matched MAC first, then by address, then by name: a switch heard only in CDP gains its address when a scan finds its MAC, and an interface that moved to a new lease is still one device, with both addresses.
+   A device's IPv4 address, its link-local address and its global IPv6 addresses are one device as well, joined by what the device itself said on the link: ARP, neighbour discovery, DHCP, and the range its router announced.
+   Two IPv4 addresses behind one MAC stay two devices, because that is also what a router answering for others looks like.
    Every fact keeps the tool and file that stated it, visible in the device panel.
 10. **Asks only what it cannot work out.** When the files disagree in a way that changes the map (one address with two different interfaces, a file that looks like another site or another year, a scan that traced routes without saying where it ran from), it applies a sensible default, says so, and offers the alternative.
     Nothing waits on an answer, and an answer holds for whatever is added later.
@@ -54,6 +60,7 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
     Take any file out again, captures included: its packets, and the devices and conversations nothing else saw, go with it.
 14. **Marks and highlights.** Grey out or hide a single device from its panel; the sidebar lists what is greyed and hidden, one click from coming back.
     A highlight is a named set of devices and connections with a note ("who can write to the PLCs"): make one, click what belongs in it, and showing it later dims everything else and brings it into view.
+    Cmd-click, Ctrl-click or Shift-click selects several devices and connections at once, and a bar offers to add them all to a highlight, grey them out or hide them.
     Highlights are kept with the project, in an order of your own, so a handful of them is a walk-through of the evidence.
 
 ## What it reads
@@ -126,7 +133,7 @@ crates/core  (Rust, purdungeon-core)
   ingest/     pcap-parser + etherparse: link-type normalisation, frame classification, VLAN, cooked captures;
               the Ingester folds frames into the session from any source and checkpoints what changed;
               survey folds a scan or table in: identity (MAC, address, name), provenance, never a conversation
-  protocols/  pure decoders, bytes in and facts out: Modbus, ARP, LLDP, CDP, DHCP, DNS/mDNS/LLMNR, NetBIOS, SNMP
+  protocols/  pure decoders, bytes in and facts out: Modbus, ARP, NDP, LLDP, CDP, DHCP, DNS/mDNS/LLMNR, NetBIOS, SNMP
   store/      one SQLite file per session: hosts, connections, packets, evidence, modbus_events, findings,
               node_positions; sources (every file and live run), host_sources (who saw what), services (open
               ports), route_hops, host_addresses; identity (merging and splitting devices)
@@ -168,6 +175,13 @@ A few decisions worth knowing:
   The core works out how each device, conversation and traced route is drawn (its own mark, and the files it is known from: something only hidden files know is hidden) and the canvas draws what it is told.
 - **A router is known by what it forwards.** Everything from beyond a router arrives in frames carrying the router's MAC, so a device that owns a MAC first hand, while others are known by that MAC only from the frames they came in, leads to those devices' networks; a hop on a traced route leads to where the next hop sits.
   That is what places a router between its networks even when only one of its interfaces was ever seen.
+  A device's own IPv6 addresses arrive with its MAC too, so forwarding is only claimed for a device that fronts an IPv4 address, or IPv6 addresses from more than one prefix: short of that the picture stays incomplete rather than inventing a router.
+  The rule does not depend on where the capture was taken: each address is placed behind whichever device's MAC it arrived with.
+  The tests pin a capture taken at a workstation, one that sees a whole network the way a span port does, and one on a tap between two routers.
+  A router can stay silent for a long while and still forward everything, so a live capture also reads the capturing machine's own neighbour table for the interface when it starts (the system's ARP table; nothing is sent for it) and uses it only to name a MAC the capture itself sees: the way out is one device from the first packet it forwards.
+  A device nothing else gave a role, that other addresses are reached through, is network gear.
+- **A network is a link, not a range.** The ranges one interface has addresses in are one broadcast domain, so a dual-stack network is one network that goes by its IPv4 range with its IPv6 prefix beside it, and a router advertisement's on-link prefix is as good a statement of a range as a scan's netmask.
+  The link-local range is nobody's network: a device known only by a link-local address sits on the link its capture was taken on.
 - **The layout is a small simulation, separate from the drawing.** Bubbles, the devices in them and the devices between them are laid out by a pure module (`src/canvas/bubbles/`) that knows nothing of Konva or Vue and is tested on its own: nothing overlaps at rest, the same input gives the same layout, and a saved arrangement loads at rest.
 - **Every packet names its capture.** Packets and Modbus events carry the source they came from, and a conversation's counts are the sum of its packets, so taking a capture out recounts exactly what the others saw.
   The tests pin that removing the capture added last leaves the session identical, row ids included, to one that never had it.
@@ -177,7 +191,9 @@ A few decisions worth knowing:
   That is what lets the device panel say which tool and file a name came from, and what lets a file be taken out of the session again with everything only it contributed.
 - **Listening is not talking.** Scans write to `services` and `route_hops`, never to `connections`.
   The golden tests pin that importing a scan leaves the conversation count where it was.
-- **A device is an interface, found MAC first.** A source that asked the device or its segment (a scan, an ARP table) can tie a MAC to an address first hand, so it can merge two rows a capture kept apart; a capture alone never does, because beyond a router every frame carries the router's MAC.
+- **A device is an interface, found MAC first.** A MAC ties addresses together only when it was stated first hand: by a scan or an ARP table that asked the segment, or in a capture by ARP, neighbour discovery, DHCP, a link-local source address or an address in a range known to be on the captured link (announced by its router, or the capturing interface's own network).
+  The MAC a frame merely arrived with never does, because beyond a router every frame carries the router's MAC.
+  A live capture also knows the addresses of the interface it listens on, so the capturing machine is one device from the first packet, and the interface's netmask, so the captured network has its real size instead of an assumed /24.
   A MAC that answers for several addresses in one file (proxy ARP, a NAT gateway) and the virtual MACs of VRRP, HSRP and GLBP are never an identity.
 - **Questions are derived, answers are kept.** Like findings, the list of open questions is rebuilt by every analysis run; what the user answered is stored on its own and re-applied to whatever arrives later.
 - **Frame accounting reconciles.** `frames_read == packet_count + skipped` always holds, and the header shows what was skipped and why.
