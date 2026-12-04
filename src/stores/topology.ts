@@ -365,16 +365,21 @@ export const useTopologyStore = defineStore('topology', () => {
     const visible = new Set(filteredNodes.value.map((n) => n.host.id))
     const byPair = new Map<string, CanvasRoute>()
     for (const link of routeLinks.value) {
+      // A route only hidden files traced is not drawn, like their devices.
+      if (link.display === 'hidden') continue
       const source = nodesByHostId.value.get(link.from_host_id)
       const target = nodesByHostId.value.get(link.to_host_id)
       if (!source || !target || source === target) continue
       if (!visible.has(source.host.id) || !visible.has(target.host.id)) continue
       const key = pairKey(source.host.id, target.host.id)
+      const greyed = link.display === 'dimmed'
       const known = byPair.get(key)
       if (known) {
-        // The same pair traversed both ways (two vantage points) is one line.
+        // The same pair traversed both ways (two vantage points) is one line,
+        // greyed only if both traces are.
         known.routes += link.routes
         known.silentHops = Math.max(known.silentHops, link.silent_hops)
+        known.dimmed = known.dimmed && (greyed || source.dimmed || target.dimmed)
       } else {
         byPair.set(key, {
           key,
@@ -382,6 +387,7 @@ export const useTopologyStore = defineStore('topology', () => {
           target,
           routes: link.routes,
           silentHops: link.silent_hops,
+          dimmed: greyed || source.dimmed || target.dimmed,
         })
       }
     }

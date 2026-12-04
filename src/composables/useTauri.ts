@@ -295,6 +295,8 @@ export function useTauri() {
   }
 
   async function openProject(path: string) {
+    // Where things were last dragged belongs to the project being left.
+    await useTopologyStore().flushLayout()
     await showProject(await invoke<ProjectInfo>('open_project', { path }))
   }
 
@@ -312,7 +314,10 @@ export function useTauri() {
   async function pickAndCreateProject(): Promise<string | null> {
     const path = await save({ title: 'New project', filters: [projectFilter] })
     if (!path) return null
-    return tryProject(async () => showProject(await invoke<ProjectInfo>('new_project', { path })))
+    return tryProject(async () => {
+      await useTopologyStore().flushLayout()
+      await showProject(await invoke<ProjectInfo>('new_project', { path }))
+    })
   }
 
   /** Give the open session a place. One that already has a place is copied
@@ -437,6 +442,8 @@ export function useTauri() {
    */
   async function closeProject(discard = false): Promise<string | null> {
     try {
+      // The last drag is written before the project is, not lost with it.
+      await useTopologyStore().flushLayout()
       await invoke<void>('close_session', { discard })
     } catch (e) {
       return humanizeError(e instanceof Error ? e.message : String(e))
@@ -459,20 +466,26 @@ export function useTauri() {
     const appStore = useAppStore()
     const topologyStore = useTopologyStore()
     const timelineStore = useTimelineStore()
-    const [hosts, connections, networks, timeRange, findings, histogram] = await Promise.all([
-      getHosts(),
-      getConnections(),
-      getNetworks(),
-      getTimeRange(),
-      getFindings(),
-      withHistogram ? getTrafficHistogram(HISTOGRAM_BUCKETS) : Promise.resolve(null),
-    ])
+    const [hosts, connections, networks, routes, timeRange, findings, questions, histogram] =
+      await Promise.all([
+        getHosts(),
+        getConnections(),
+        getNetworks(),
+        getRouteLinks(),
+        getTimeRange(),
+        getFindings(),
+        getQuestions(),
+        withHistogram ? getTrafficHistogram(HISTOGRAM_BUCKETS) : Promise.resolve(null),
+      ])
     timelineStore.extendFullRange(timeRange[0], timeRange[1])
     if (histogram) timelineStore.histogram = histogram
     // The store folds it in where it changed anything, and lays the first
-    // devices of an empty canvas out and fits the view once.
-    topologyStore.mergeGraph(hosts, connections, networks)
+    // devices of an empty canvas out and fits the view once. Routes come
+    // along because hiding a file hides the routes only it traced.
+    topologyStore.mergeGraph(hosts, connections, networks, routes)
     topologyStore.findings = findings
+    // Live traffic can raise a question or settle one.
+    topologyStore.questions = questions
     appStore.liveTick += 1
   }
 

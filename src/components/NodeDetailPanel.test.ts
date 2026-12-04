@@ -50,6 +50,8 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_connections':
       case 'get_networks':
       case 'get_findings':
+      case 'get_route_links':
+      case 'get_questions':
         return []
       default:
         throw new Error(`unexpected command ${command}`)

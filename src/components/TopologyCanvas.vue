@@ -653,7 +653,7 @@ function updateStyles() {
     if (!line) continue
     const dimmed = nodesFocused
       ? !(isLit(route.source.host.id) && isLit(route.target.host.id))
-      : route.source.dimmed || route.target.dimmed
+      : route.dimmed
     line.setAttr('dimmed', dimmed)
     updateRouteLine(line, route, curveOf(route), dimmed)
   }

@@ -68,6 +68,8 @@ export interface CanvasRoute {
   routes: number
   /** Hops between the two that did not answer. */
   silentHops: number
+  /** Greyed out: every file that traced it is, or a device at either end. */
+  dimmed: boolean
 }
 
 /**
