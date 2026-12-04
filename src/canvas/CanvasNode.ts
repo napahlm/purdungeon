@@ -165,6 +165,126 @@ function makeLabel(node: CanvasNode): Konva.Group {
   return group
 }
 
+/** Where the two scan marks sit: on the shoulder and the hip of the shape,
+ *  clear of the ring, the glyph and the label below. */
+const MARK_OFFSET = NODE_RADIUS * 0.74
+const FINDING_RADIUS = 4.5
+const PORTS_HEIGHT = 10
+
+/** How many of each a device has, as a sentence for its tooltip. */
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/**
+ * What scans found on a device, in a line: what its marks stand for, said on
+ * hover. The lists themselves are in the device's panel.
+ */
+export function scanSummary(node: CanvasNode): string {
+  const host = node.host
+  const parts: string[] = []
+  if (host.findings_critical > 0) {
+    parts.push(counted(host.findings_critical, 'critical finding', 'critical findings'))
+  }
+  if (host.findings_high > 0) {
+    parts.push(counted(host.findings_high, 'high finding', 'high findings'))
+  }
+  if (host.open_ports > 0) {
+    const named = host.services ? ` (${host.services.split(',').join(', ')})` : ''
+    parts.push(`${counted(host.open_ports, 'open port', 'open ports')}${named}`)
+  }
+  return parts.join(' · ')
+}
+
+/**
+ * The marks a scan leaves on a device.
+ *
+ * A dot on its shoulder says a vulnerability scan has critical findings on
+ * it (the alert colour) or, failing that, high ones (the warning colour):
+ * the two colours kept for findings, which is what it is. It is a dot and
+ * not a number so that it reads at any zoom.
+ *
+ * A small plate on its hip counts the ports scans found open. It is drawn
+ * in the neutral colours of a label and carries a number, so it cannot be
+ * taken for a finding, and it is part of the label group: it comes and goes
+ * with the label when the view zooms out to where neither could be read.
+ * It sits above the label's plate and moves nothing in it.
+ *
+ * Both are rebuilt only when what they say changes.
+ */
+function syncMarks(group: Konva.Group, node: CanvasNode, greyed: boolean) {
+  const host = node.host
+  const severe = host.findings_critical > 0 ? 'critical' : host.findings_high > 0 ? 'high' : ''
+  const key = [
+    severe,
+    host.findings_display,
+    host.open_ports,
+    host.open_ports_display,
+    greyed,
+    host.findings_critical,
+    host.findings_high,
+    host.services,
+  ].join('|')
+  if (group.getAttr('marksKey') === key) return
+  group.setAttr('marksKey', key)
+  group.setAttr('scanSummary', scanSummary(node))
+
+  group.findOne('.node-finding')?.destroy()
+  if (severe) {
+    const quiet = greyed || host.findings_display === 'dimmed'
+    group.add(
+      new Konva.Circle({
+        x: MARK_OFFSET,
+        y: -MARK_OFFSET,
+        radius: FINDING_RADIUS,
+        fill: quiet ? UI.textMuted : severe === 'critical' ? UI.alert : UI.warn,
+        // The halo that lifts it off the shape it sits on.
+        stroke: UI.bgPrimary,
+        strokeWidth: 1.5,
+        name: 'node-finding',
+        listening: false,
+        perfectDrawEnabled: false,
+      }),
+    )
+  }
+
+  const label = group.findOne('.node-label') as Konva.Group | undefined
+  label?.findOne('.node-ports')?.destroy()
+  if (label && host.open_ports > 0) {
+    const text = new Konva.Text({
+      text: host.open_ports > 99 ? '99+' : String(host.open_ports),
+      fontSize: 7.5,
+      fontFamily: FONTS.mono,
+      fill: UI.textSecondary,
+      perfectDrawEnabled: false,
+    })
+    const width = Math.max(PORTS_HEIGHT, text.width() + 6)
+    text.x((width - text.width()) / 2)
+    text.y((PORTS_HEIGHT - text.height()) / 2 + 0.5)
+    const plate = new Konva.Group({
+      // The label group hangs below the shape; this sits back up beside it.
+      x: MARK_OFFSET - width / 2,
+      y: MARK_OFFSET - PORTS_HEIGHT / 2 - label.y(),
+      opacity: host.open_ports_display === 'dimmed' && !greyed ? GREYED_OPACITY : 1,
+      name: 'node-ports',
+      listening: false,
+    })
+    plate.add(
+      new Konva.Rect({
+        width,
+        height: PORTS_HEIGHT,
+        cornerRadius: PORTS_HEIGHT / 2,
+        fill: UI.bgPrimary,
+        stroke: UI.textMuted,
+        strokeWidth: 1,
+        perfectDrawEnabled: false,
+      }),
+      text,
+    )
+    label.add(plate)
+  }
+}
+
 export function createNodeGroup(
   node: CanvasNode,
   callbacks: {
@@ -209,6 +329,7 @@ export function createNodeGroup(
   if (glyph) group.add(glyph)
   group.add(makeLabel(node))
   paint(group, node, node.color)
+  syncMarks(group, node, false)
 
   // Only the id is captured: the store's node object for this host can be
   // replaced by a later import, and reading a stale one here would snap the
@@ -229,11 +350,17 @@ export function createNodeGroup(
 
   group.on('mouseenter', () => {
     const stage = group.getStage()
-    if (stage) stage.container().style.cursor = 'pointer'
+    if (!stage) return
+    stage.container().style.cursor = 'pointer'
+    // What the marks stand for, as the tooltip of whatever is under the
+    // pointer: read off the group, which is kept current.
+    stage.container().title = (group.getAttr('scanSummary') as string | undefined) ?? ''
   })
   group.on('mouseleave', () => {
     const stage = group.getStage()
-    if (stage) stage.container().style.cursor = 'default'
+    if (!stage) return
+    stage.container().style.cursor = 'default'
+    stage.container().title = ''
   })
 
   return group
@@ -287,5 +414,6 @@ export function updateNodeGroup(
     group.setAttr('greyed', greyed)
     paint(group, node, greyed ? UI.textMuted : node.color)
   }
+  syncMarks(group, node, greyed)
   group.opacity(emphasis === 'dim' ? DIM_OPACITY : greyed ? GREYED_OPACITY : 1)
 }
