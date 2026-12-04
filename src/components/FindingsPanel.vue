@@ -21,7 +21,7 @@ const SEVERITY_COLOR: Record<string, string> = {
 
 const counts = computed(() => {
   const c = { high: 0, medium: 0, info: 0 }
-  for (const f of topology.findings) c[f.severity]++
+  for (const f of topology.shownFindings) c[f.severity]++
   return c
 })
 
@@ -51,10 +51,10 @@ const topSeverity = computed(() => SEVERITY_ORDER.find((s) => counts.value[s] > 
         <path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
       <span
-        v-if="topology.findings.length"
+        v-if="topology.shownFindings.length"
         class="inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs font-medium text-bg-primary"
         :class="SEVERITY_COLOR[topSeverity]"
-        >{{ topology.findings.length }}</span
+        >{{ topology.shownFindings.length }}</span
       >
     </button>
     <span
@@ -73,7 +73,7 @@ const topSeverity = computed(() => SEVERITY_ORDER.find((s) => counts.value[s] > 
       <div>
         <h2 class="text-sm font-semibold text-text-primary">What to look at</h2>
         <p class="mt-0.5 text-xs text-text-muted">
-          {{ topology.findings.length ? summary : 'Nothing flagged in this network' }}
+          {{ topology.shownFindings.length ? summary : 'Nothing flagged in this network' }}
         </p>
       </div>
       <button
@@ -95,7 +95,7 @@ const topSeverity = computed(() => SEVERITY_ORDER.find((s) => counts.value[s] > 
 
     <div class="flex-1 overflow-y-auto">
       <button
-        v-for="finding in topology.findings"
+        v-for="finding in topology.shownFindings"
         :key="findingKey(finding)"
         class="block w-full border-b border-border/50 px-4 py-3 text-left transition-colors"
         :class="
@@ -119,6 +119,18 @@ const topSeverity = computed(() => SEVERITY_ORDER.find((s) => counts.value[s] > 
             </div>
           </div>
         </div>
+      </button>
+      <!-- What the Purdue mapping adds is kept for the view that shows it. -->
+      <button
+        v-if="topology.levelFindingCount > 0"
+        class="block w-full px-4 py-3 text-left text-xs leading-relaxed text-text-muted transition-colors hover:text-text-primary"
+        @click="topology.setViewMode('purdue')"
+      >
+        {{ topology.levelFindingCount }}
+        {{ topology.levelFindingCount === 1 ? 'more is' : 'more are' }} about Purdue levels.
+        <span class="text-accent underline decoration-accent/40 underline-offset-2">
+          Show the Purdue levels view
+        </span>
       </button>
     </div>
   </aside>

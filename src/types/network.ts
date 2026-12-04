@@ -349,7 +349,8 @@ export interface InputFile {
   /** null when the file is not one purdungeon reads. */
   format: string | null
   format_label: string | null
-  kind: SourceKind | null
+  /** `project` for a purdungeon project: it is opened, not added. */
+  kind: SourceKind | 'project' | null
   /** Why it cannot be read, as a sentence. */
   problem: string | null
 }

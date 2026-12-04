@@ -19,7 +19,7 @@ const HISTOGRAM_EVERY = 5
 export function useLiveCapture() {
   const captureStore = useCaptureStore()
   const appStore = useAppStore()
-  const { refreshLive, captureStatus } = useTauri()
+  const { refreshLive, refreshProject, captureStatus } = useTauri()
 
   let unlisten: (() => void) | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -80,9 +80,13 @@ export function useLiveCapture() {
       schedule(false)
       return
     }
-    // The run is over: fold its counts into the session totals as a source
-    // of its own, then refresh everything one last time.
-    appStore.finishLiveSource(status.interface, status.counts)
+    // The run is over: it is a file of the project like any other now, and
+    // its row carries its counts. Then refresh everything one last time.
+    void refreshProject()
+      .catch((e) => console.warn('project refresh failed', e))
+      .finally(() => {
+        appStore.liveCounts = null
+      })
     schedule(true)
   }
 

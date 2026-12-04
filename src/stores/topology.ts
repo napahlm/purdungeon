@@ -275,6 +275,9 @@ function respace(band: CanvasNode[], layout: BandLayout): void {
   }
 }
 
+/** Kinds of finding that are about the Purdue mapping rather than the network. */
+const LEVEL_FINDING_KINDS = new Set(['cross-zone'])
+
 export const useTopologyStore = defineStore('topology', () => {
   const { getNodePositions } = useTauri()
 
@@ -318,6 +321,15 @@ export const useTopologyStore = defineStore('topology', () => {
 
   // Findings and the highlight they drive on the canvas
   const findings = ref<Finding[]>([])
+  // Findings that only mean something once devices are mapped to Purdue
+  // levels. The network view shows what is there and leaves the mapping out,
+  // so these wait for the Purdue view.
+  const shownFindings = computed(() =>
+    viewMode.value === 'purdue'
+      ? findings.value
+      : findings.value.filter((finding) => !LEVEL_FINDING_KINDS.has(finding.kind)),
+  )
+  const levelFindingCount = computed(() => findings.value.length - shownFindings.value.length)
   const activeFindingKey = ref<string | null>(null)
 
   const activeFinding = computed(
@@ -923,7 +935,6 @@ export const useTopologyStore = defineStore('topology', () => {
     findings.value = []
     activeFindingKey.value = null
     routeLinks.value = []
-    showRoutes.value = true
     questions.value = []
   }
 
@@ -947,6 +958,8 @@ export const useTopologyStore = defineStore('topology', () => {
     hiddenBands,
     crossZoneOnly,
     findings,
+    shownFindings,
+    levelFindingCount,
     activeFindingKey,
     activeFinding,
     toggleFinding,

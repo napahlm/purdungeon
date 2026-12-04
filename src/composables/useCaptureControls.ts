@@ -70,7 +70,8 @@ function asFailure(e: unknown): CaptureFailure {
 export function useCaptureControls() {
   const appStore = useAppStore()
   const captureStore = useCaptureStore()
-  const { listInterfaces, startCapture, stopCapture, saveCapture } = useTauri()
+  const { listInterfaces, startCapture, stopCapture, saveCapture, refreshProject, adoptSettings } =
+    useTauri()
 
   async function loadInterfaces() {
     try {
@@ -114,7 +115,13 @@ export function useCaptureControls() {
         filter: captureStore.filter.trim() || null,
         promiscuous: captureStore.promiscuous,
       })
-      appStore.startLiveSession(status.interface)
+      // On an empty window the capture opened a session of its own; over a
+      // project it stitches in. Either way the backend says what is open.
+      const fresh = !appStore.hasProject
+      await refreshProject()
+      if (fresh && appStore.project) adoptSettings(appStore.project.settings)
+      appStore.liveCounts = null
+      appStore.clearError()
       captureStore.selectedNo = null
       captureStore.follow = true
       captureStore.invalidatePages()

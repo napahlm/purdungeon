@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import type {
   Host,
   Connection,
@@ -25,9 +25,12 @@ import type {
   PacketDetail,
   PacketPage,
 } from '@/types/capture'
+import type { ProjectInfo, RecentProject, Settings, SourceInfo } from '@/types/project'
+import { PROJECT_EXTENSION } from '@/types/project'
 import { useAppStore, type ImportStage } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useTimelineStore } from '@/stores/timeline'
+import { useCaptureStore } from '@/stores/capture'
 import { describeSkipped } from '@/utils/skipped'
 
 /** Resolution of the timeline's traffic sparkline. */
@@ -53,6 +56,8 @@ export function humanizeError(raw: string): string {
   if (msg.includes('stop the live capture before answering')) {
     return 'Stop the live capture before answering.'
   }
+  // Sentences the backend wrote for the user already.
+  if (msg.startsWith('stop the live capture before ') && raw.endsWith('.')) return raw
   if (msg.includes('stop the live capture')) {
     return 'Stop the live capture before adding files to this network.'
   }
@@ -221,9 +226,149 @@ export function useTauri() {
     return invoke<number>('save_capture', { path })
   }
 
-  /** Stop any capture, remove its spool, and drop the session. */
-  async function closeSession(): Promise<void> {
-    return invoke<void>('close_session')
+  // ── Projects ──────────────────────────────────────────────────────────
+  //
+  // Every session is a project: one file that holds the network, the list
+  // of files it came from, and what the user decided. The backend writes it
+  // a moment after every change, so nothing here saves.
+
+  async function getSources(): Promise<SourceInfo[]> {
+    return invoke<SourceInfo[]>('get_sources')
+  }
+
+  /** Ask the backend what is open and what is in it. */
+  async function refreshProject() {
+    const appStore = useAppStore()
+    const info = await invoke<ProjectInfo | null>('get_project')
+    appStore.setProject(info, info ? await getSources() : [])
+  }
+
+  /** A project just became the open one: the canvas takes the view and the
+   *  toggles it was left with. Set before the graph is built. */
+  function adoptSettings(settings: Settings) {
+    const topologyStore = useTopologyStore()
+    topologyStore.viewMode = settings.view
+    topologyStore.showRoutes = settings.show_routes
+  }
+
+  /** Show a project the backend has just opened, in place of whatever the
+   *  window showed before. */
+  async function showProject(info: ProjectInfo) {
+    const appStore = useAppStore()
+    useTopologyStore().reset()
+    useTimelineStore().reset()
+    useCaptureStore().reset()
+    appStore.reset()
+    adoptSettings(info.settings)
+    appStore.setProject(info, await getSources())
+    await refreshView(true)
+  }
+
+  async function openProject(path: string) {
+    await showProject(await invoke<ProjectInfo>('open_project', { path }))
+  }
+
+  const projectFilter = { name: 'purdungeon project', extensions: [PROJECT_EXTENSION] }
+
+  /** Pick a project file and open it. Resolves to an error message when
+   *  the file could not be opened, for the caller to show. */
+  async function pickAndOpenProject(): Promise<string | null> {
+    const selected = await open({ multiple: false, filters: [projectFilter] })
+    if (!selected || Array.isArray(selected)) return null
+    return tryProject(() => openProject(selected))
+  }
+
+  /** Pick a place and start an empty project there. */
+  async function pickAndCreateProject(): Promise<string | null> {
+    const path = await save({ title: 'New project', filters: [projectFilter] })
+    if (!path) return null
+    return tryProject(async () => showProject(await invoke<ProjectInfo>('new_project', { path })))
+  }
+
+  /** Give the open session a place. One that already has a place is copied
+   *  there, and the copy is the one that stays open. */
+  async function pickAndSaveProjectAs(): Promise<string | null> {
+    const appStore = useAppStore()
+    const current = appStore.project
+    if (!current) return null
+    const path = await save({
+      title: current.unsaved ? 'Save as project' : 'Save a copy',
+      defaultPath: current.unsaved ? undefined : `${current.name} copy.${PROJECT_EXTENSION}`,
+      filters: [projectFilter],
+    })
+    if (!path) return null
+    return tryProject(async () => {
+      appStore.project = await invoke<ProjectInfo>('save_project_as', { path })
+      appStore.noteSaved(true, null)
+    })
+  }
+
+  /** Run a project action; resolve to what went wrong, in words, or null. */
+  async function tryProject(action: () => Promise<void>): Promise<string | null> {
+    try {
+      await action()
+      return null
+    } catch (e) {
+      return humanizeError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  /** Store the project's settings. Declared networks regroup the devices,
+   *  so the view is rebuilt when they changed. */
+  async function updateSettings(settings: Settings) {
+    const appStore = useAppStore()
+    const before = JSON.stringify(appStore.project?.settings.networks ?? [])
+    const info = await invoke<ProjectInfo>('update_settings', { settings })
+    appStore.project = info
+    if (JSON.stringify(info.settings.networks) !== before) await refreshView(false)
+  }
+
+  async function recentProjects(): Promise<RecentProject[]> {
+    return invoke<RecentProject[]>('recent_projects')
+  }
+
+  /** Take a project off the start screen's list. A session that was never
+   *  saved is deleted with it; a saved project's file is left alone. */
+  async function forgetProject(path: string): Promise<void> {
+    return invoke<void>('forget_project', { path })
+  }
+
+  /** Take a file out of the project with everything only it contributed. */
+  async function removeSource(id: number) {
+    await invoke<void>('remove_source', { id })
+    // A device only that file knew may be the one selected.
+    useTopologyStore().clearSelection()
+    await Promise.all([refreshView(false), refreshProject()])
+  }
+
+  /** Put the project's files in the order given. */
+  async function reorderSources(ids: number[]) {
+    const appStore = useAppStore()
+    // The list follows the hand at once; the backend's answer confirms it.
+    const byId = new Map(appStore.files.map((file) => [file.id, file]))
+    const ordered = ids.flatMap((id) => byId.get(id) ?? [])
+    appStore.files = [...ordered, ...appStore.files.filter((file) => !ids.includes(file.id))]
+    await invoke<void>('reorder_sources', { ids })
+    appStore.files = await getSources()
+  }
+
+  /**
+   * Close the project: the backend stops any capture, writes what changed
+   * and drops the session; the stores forget the view. Resolves to an error
+   * message when the last changes could not be written, in which case the
+   * project stays open unless `discard` lets them go.
+   */
+  async function closeProject(discard = false): Promise<string | null> {
+    try {
+      await invoke<void>('close_session', { discard })
+    } catch (e) {
+      return humanizeError(e instanceof Error ? e.message : String(e))
+    }
+    useTopologyStore().reset()
+    useTimelineStore().reset()
+    useCaptureStore().reset()
+    useAppStore().reset()
+    return null
   }
 
   /**
@@ -299,7 +444,8 @@ export function useTauri() {
     const topologyStore = useTopologyStore()
     // A device the answer merged away or split off may be the one selected.
     topologyStore.clearSelection()
-    await refreshView(false)
+    // "Leave it out" takes a file out of the project, so the list follows.
+    await Promise.all([refreshView(false), refreshProject()])
   }
 
   /** One worker drains the import queue; a drop during a batch only adds to it. */
@@ -309,7 +455,9 @@ export function useTauri() {
     const appStore = useAppStore()
     if (workerRunning) return
     workerRunning = true
-    const startedFresh = appStore.sessionName === null
+    // An empty window and an empty project both get the full-screen
+    // sequence: there is no view yet for a card to sit over.
+    const startedFresh = !appStore.hasProject || appStore.files.length === 0
     appStore.freshBatch = startedFresh
 
     // The backend's events name no file; the worker never overlaps imports,
@@ -343,12 +491,14 @@ export function useTauri() {
         appStore.startJob(job.id)
         // The first file into an empty session opens it; everything after
         // stitches in. Decided per job, so a failed first file is not fatal.
-        const mode = appStore.sessionName === null ? 'replace' : 'append'
+        const mode = appStore.hasProject ? 'append' : 'replace'
         try {
           const result = mode === 'append' ? await addFile(job.path) : await importFile(job.path)
           const source = result.source
           const outcome = describeOutcome(result)
           if (source.kind === 'capture' && result.packet_count === 0 && mode === 'replace') {
+            // The backend opened a session for it, with nothing in it.
+            await invoke<void>('close_session', { discard: true })
             appStore.failJob(job.id, noTrafficMessage(result))
           } else if (source.kind !== 'capture' && source.id === null) {
             // Nothing was added: a duplicate of a file already loaded is
@@ -356,11 +506,10 @@ export function useTauri() {
             if (source.duplicate_of !== null) appStore.finishJob(job.id, outcome, source.notes)
             else appStore.failJob(job.id, noDevicesMessage(result))
           } else {
-            if (mode === 'replace') {
-              appStore.setLoadedFile(job.path, source.format_label, outcome, result)
-            } else {
-              appStore.addSource(job.path, source.format_label, outcome, result)
-            }
+            // The file is in the project now: the list shows it at once,
+            // and the next file in the batch is added rather than opened.
+            await refreshProject()
+            if (mode === 'replace' && appStore.project) adoptSettings(appStore.project.settings)
             pending = { id: job.id, outcome, notes: source.notes }
             loadedAny = true
           }
@@ -411,7 +560,28 @@ export function useTauri() {
       )
       return
     }
-    appStore.enqueue(inputs.files)
+    // A project among them is opened, and the rest is added to it: "this
+    // project, plus these new scans" is one drop.
+    const projects = inputs.files.filter((file) => file.kind === 'project')
+    const rest = inputs.files.filter((file) => file.kind !== 'project')
+    if (projects.length > 0) {
+      const [project, ...others] = projects
+      const problem =
+        project.problem ??
+        (workerRunning
+          ? 'Wait for the files being added before opening another project.'
+          : await tryProject(() => openProject(project.path)))
+      if (problem !== null) {
+        // Nothing was opened, so the other files have nowhere to go.
+        appStore.enqueue([{ ...project, problem }])
+        return
+      }
+      appStore.enqueue(
+        others.map((file) => ({ ...file, problem: 'Only one project can be open at a time.' })),
+      )
+    }
+    if (rest.length === 0) return
+    appStore.enqueue(rest)
     await runQueue()
   }
 
@@ -425,7 +595,10 @@ export function useTauri() {
     const selected = await open({
       multiple: true,
       filters: [
-        { name: 'Captures, scan results and device tables', extensions: knownExtensions },
+        {
+          name: 'Captures, scan results, device tables and projects',
+          extensions: [...knownExtensions, PROJECT_EXTENSION],
+        },
         { name: 'All files', extensions: ['*'] },
       ],
     })
@@ -475,7 +648,19 @@ export function useTauri() {
     getPackets,
     getPacketDetail,
     saveCapture,
-    closeSession,
     refreshLive,
+    refreshView,
+    refreshProject,
+    adoptSettings,
+    openProject,
+    pickAndOpenProject,
+    pickAndCreateProject,
+    pickAndSaveProjectAs,
+    updateSettings,
+    recentProjects,
+    forgetProject,
+    removeSource,
+    reorderSources,
+    closeProject,
   }
 }
