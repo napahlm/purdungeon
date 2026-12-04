@@ -62,7 +62,7 @@ function linkWidth(totalBytes: number): number {
   return Math.max(1.5, Math.min(base, 8))
 }
 
-function pairKey(a: number, b: number): string {
+export function pairKey(a: number, b: number): string {
   return a < b ? `${a}-${b}` : `${b}-${a}`
 }
 
@@ -915,6 +915,16 @@ export const useTopologyStore = defineStore('topology', () => {
     activeFindingKey.value = null
   }
 
+  // Devices some panel asked to have brought into view (a saved highlight
+  // being shown, say). The canvas watches this and frames them; a new array
+  // each time, so asking twice for the same devices frames them twice.
+  const focusTarget = shallowRef<number[] | null>(null)
+
+  /** Bring these devices into view on the canvas. */
+  function focus(hostIds: number[]) {
+    focusTarget.value = [...hostIds]
+  }
+
   /** Forget the session. The view mode is a choice about the project, not
    *  about what is loaded, so it stays. */
   function reset() {
@@ -989,5 +999,7 @@ export const useTopologyStore = defineStore('topology', () => {
     selectLink,
     clearSelection,
     reset,
+    focusTarget,
+    focus,
   }
 })

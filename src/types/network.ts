@@ -44,7 +44,27 @@ export interface Host {
   /** The network the device sits in, as a CIDR (`10.0.1.0/24`, `fd00:1::/64`).
    *  null for an external host and for a device with no address. */
   network: string | null
+  /** Every network the device has an address in, its own first. More than
+   *  one means it sits between networks: a router, a firewall, a gateway. */
+  networks: string[]
+  /** Networks reached through this device that it has no address in: it
+   *  was seen forwarding for them, or it is the last hop on a traced route
+   *  into them. `external` stands for everything outside the site. */
+  gateway_to: string[]
+  /** What the user set on this device itself: greyed out, hidden, or
+   *  nothing. */
+  mark: Mark | null
+  /** How the device is to be drawn, all told: its own mark, and the files
+   *  it is known from (a device only hidden files know is hidden). */
+  display: Display
 }
+
+/** How something is drawn: as usual, greyed out, or not at all. Hiding and
+ *  greying change the picture, never the project's data. */
+export type Display = 'shown' | 'dimmed' | 'hidden'
+
+/** What a user can set on a device. */
+export type Mark = 'dimmed' | 'hidden'
 
 /** The two ways the canvas groups the same devices: by the network they sit
  *  in, or by the Purdue level they are mapped to. */
@@ -122,6 +142,10 @@ export interface Connection {
   byte_count: number
   first_seen: number
   last_seen: number
+  /** How to draw it, from the files it was seen in: hidden when every one
+   *  of them is hidden, greyed when every one left is greyed. A conversation
+   *  is also not drawn when either of its devices is hidden. */
+  display: Display
 }
 
 export interface HostConnection {

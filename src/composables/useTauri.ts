@@ -13,6 +13,8 @@ import type {
   ModbusConversation,
   Finding,
   NetworkInfo,
+  Display,
+  Mark,
   Question,
   Role,
   RouteLink,
@@ -25,12 +27,20 @@ import type {
   PacketDetail,
   PacketPage,
 } from '@/types/capture'
-import type { ProjectInfo, RecentProject, Settings, SourceInfo } from '@/types/project'
+import type {
+  Highlight,
+  HighlightDraft,
+  ProjectInfo,
+  RecentProject,
+  Settings,
+  SourceInfo,
+} from '@/types/project'
 import { PROJECT_EXTENSION } from '@/types/project'
 import { useAppStore, type ImportStage } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useTimelineStore } from '@/stores/timeline'
 import { useCaptureStore } from '@/stores/capture'
+import { useHighlightsStore } from '@/stores/highlights'
 import { describeSkipped } from '@/utils/skipped'
 
 /** Resolution of the timeline's traffic sparkline. */
@@ -163,6 +173,25 @@ export function useTauri() {
     return invoke<void>('save_node_position', { hostId, layout, x, y })
   }
 
+  /** Where several devices sit in one view, stored in one go: what the
+   *  network view writes once its layout has come to rest. */
+  async function saveNodePositions(
+    layout: ViewMode,
+    positions: [number, number, number][],
+  ): Promise<void> {
+    return invoke<void>('save_node_positions', { layout, positions })
+  }
+
+  /** Where the user put each bubble of the network view, by its key
+   *  (`net:10.0.1.0/24`, `external`, `no-address`). */
+  async function getBubblePositions(): Promise<[string, number, number][]> {
+    return invoke<[string, number, number][]>('get_bubble_positions')
+  }
+
+  async function saveBubblePositions(positions: [string, number, number][]): Promise<void> {
+    return invoke<void>('save_bubble_positions', { positions })
+  }
+
   async function getNodePositions(layout: ViewMode): Promise<[number, number, number][]> {
     return invoke<[number, number, number][]>('get_node_positions', { layout })
   }
@@ -258,6 +287,7 @@ export function useTauri() {
     useTopologyStore().reset()
     useTimelineStore().reset()
     useCaptureStore().reset()
+    useHighlightsStore().reset()
     appStore.reset()
     adoptSettings(info.settings)
     appStore.setProject(info, await getSources())
@@ -341,6 +371,53 @@ export function useTauri() {
     await Promise.all([refreshView(false), refreshProject()])
   }
 
+  /**
+   * Fetch devices, conversations and networks again and fold them into the
+   * view in place: nothing is laid out anew or re-fitted. For changes to how
+   * things are drawn (a device greyed, a file hidden), not to what exists.
+   */
+  async function refreshGraph() {
+    await refreshLive(false)
+  }
+
+  /** Grey out or hide devices, or with `null` show them as usual again. */
+  async function setHostMark(hostIds: number[], mark: Mark | null) {
+    await invoke<void>('set_host_mark', { hostIds, mark })
+    await refreshGraph()
+  }
+
+  /** Show, grey out or hide a file on the canvas, with what only it knows.
+   *  The file stays in the project either way. */
+  async function setSourceDisplay(id: number, display: Display) {
+    await invoke<void>('set_source_display', { id, display })
+    await Promise.all([refreshGraph(), refreshProject()])
+  }
+
+  /** Give a file a name of the user's own; `null` goes back to its own. */
+  async function renameSource(id: number, name: string | null) {
+    await invoke<void>('rename_source', { id, name })
+    await refreshProject()
+  }
+
+  // Saved highlights. The highlights store is the one caller: it keeps the
+  // list and which one is showing.
+  async function getHighlights(): Promise<Highlight[]> {
+    return invoke<Highlight[]>('get_highlights')
+  }
+
+  /** Create a highlight (no id) or replace one whole (with its id). */
+  async function saveHighlight(highlight: HighlightDraft): Promise<Highlight> {
+    return invoke<Highlight>('save_highlight', { highlight })
+  }
+
+  async function deleteHighlight(id: number): Promise<void> {
+    return invoke<void>('delete_highlight', { id })
+  }
+
+  async function reorderHighlights(ids: number[]): Promise<void> {
+    return invoke<void>('reorder_highlights', { ids })
+  }
+
   /** Put the project's files in the order given. */
   async function reorderSources(ids: number[]) {
     const appStore = useAppStore()
@@ -367,6 +444,7 @@ export function useTauri() {
     useTopologyStore().reset()
     useTimelineStore().reset()
     useCaptureStore().reset()
+    useHighlightsStore().reset()
     useAppStore().reset()
     return null
   }
@@ -432,6 +510,8 @@ export function useTauri() {
     topologyStore.buildGraph(hosts, connections, networks, positions, routes)
     topologyStore.findings = findings
     topologyStore.questions = questions
+    // A file added or taken out can change which devices a highlight still has.
+    await useHighlightsStore().load()
   }
 
   /**
@@ -649,6 +729,17 @@ export function useTauri() {
     getPacketDetail,
     saveCapture,
     refreshLive,
+    refreshGraph,
+    saveNodePositions,
+    getBubblePositions,
+    saveBubblePositions,
+    setHostMark,
+    setSourceDisplay,
+    renameSource,
+    getHighlights,
+    saveHighlight,
+    deleteHighlight,
+    reorderHighlights,
     refreshView,
     refreshProject,
     adoptSettings,

@@ -1,5 +1,5 @@
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -13,6 +13,11 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  test: {
+    // Components and stores are tested against a DOM that needs no browser.
+    environment: 'happy-dom',
+    include: ['src/**/*.test.ts'],
+  },
   server: {
     port: 1420,
     strictPort: true,

@@ -10,6 +10,7 @@
     "build:vite": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "lint": "eslint src/",
+    "test": "vitest run",
     "format": "prettier --write src/"
   },
   "license": "MIT",
@@ -26,15 +27,18 @@
     "@tailwindcss/vite": "^4.2.2",
     "@tauri-apps/cli": "^2.10.1",
     "@vitejs/plugin-vue": "^6.0.5",
+    "@vue/test-utils": "^2.6.0",
     "eslint": "^10.1.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-vue": "^10.8.0",
     "globals": "^17.6.0",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.8.1",
     "tailwindcss": "^4.2.2",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.57.2",
     "vite": "^8.0.3",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.2.6"
   }
 }

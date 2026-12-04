@@ -1,4 +1,4 @@
-import type { LinkLayerCounts, SkippedPackets, SourceKind, ViewMode } from './network'
+import type { Display, LinkLayerCounts, SkippedPackets, SourceKind, ViewMode } from './network'
 
 /** A capture's frame accounting, kept with its file. */
 export interface FrameCounts {
@@ -19,6 +19,10 @@ export interface SourceInfo {
   tool_version: string | null
   /** File name, or the interface of a live run. */
   label: string
+  /** The name the user gave it; null while it goes by its file name. */
+  name: string | null
+  /** Shown, greyed out or hidden on the canvas, with what only it knows. */
+  display: Display
   /** Where the file was when it was added. It is not read again. */
   path: string | null
   args: string | null
@@ -80,6 +84,30 @@ export interface RecentProject {
   /** Moved, deleted, or on a drive that is not connected. */
   missing: boolean
 }
+
+/** What a file is called in lists: the user's name for it, else its own. */
+export function sourceName(source: Pick<SourceInfo, 'name' | 'label'>): string {
+  return source.name ?? source.label
+}
+
+/**
+ * A saved highlight: a named set of devices and connections picked out for
+ * a purpose ("the engineering laptop's path to the PLCs"). Showing one dims
+ * everything else, so it works as a slide in an evidence walk-through.
+ */
+export interface Highlight {
+  id: number
+  name: string
+  /** What it shows and why, in the user's words. */
+  note: string
+  host_ids: number[]
+  /** Connections as pairs of device ids, lower id first: everything the
+   *  two devices said to each other, which is what a link on the canvas is. */
+  links: [number, number][]
+}
+
+/** What `save_highlight` takes: no id creates one, an id replaces it whole. */
+export type HighlightDraft = Omit<Highlight, 'id'> & { id?: number }
 
 /** The extension of a project file, without the dot. */
 export const PROJECT_EXTENSION = 'purdungeon'
