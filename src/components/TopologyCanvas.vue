@@ -16,7 +16,6 @@ import {
 } from '@/canvas/CanvasLink'
 import { createRouteLine, updateRouteLine } from '@/canvas/CanvasRoute'
 import { UI, FONTS } from '@/ui/tokens'
-import { BANDS, levelColorFor } from '@/canvas/palette'
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const { stage, bandLayer, mainLayer, scale, fitToContent, zoomBy } = useCanvas(containerRef)
@@ -99,12 +98,8 @@ function renderBands() {
     counts.set(node.bandKey, (counts.get(node.bandKey) ?? 0) + 1)
   }
 
-  let boundaryDrawn = false
   for (const band of topology.bands) {
-    const level = BANDS.find((b) => b.key === band.key)?.level ?? null
-    const color = levelColorFor(level)
-
-    // A faint wash of the level colour, so the zones read as zones even where
+    // A faint wash of the band's colour, so the bands read as zones even where
     // no device sits, alternating so neighbouring bands stay distinct.
     layer.add(
       new Konva.Rect({
@@ -112,24 +107,14 @@ function renderBands() {
         y: band.y,
         width,
         height: band.height,
-        fill: color,
+        fill: band.color,
         opacity: band.index % 2 === 1 ? 0.06 : 0.035,
       }),
     )
 
-    // The control/IT boundary (levels 2 and 3) is the line a consultant
-    // draws first; mark it instead of a plain band edge.
-    const above =
-      band.index > 0 ? BANDS.find((b) => b.key === topology.bands[band.index - 1].key)?.level : null
-    const isBoundary =
-      !boundaryDrawn &&
-      level !== null &&
-      level <= 2 &&
-      above !== null &&
-      above !== undefined &&
-      above >= 3
-    if (isBoundary) {
-      boundaryDrawn = true
+    // The control/IT boundary is the line a consultant draws first; mark it
+    // instead of a plain band edge.
+    if (band.boundaryAbove) {
       layer.add(
         new Konva.Line({
           points: [x, band.y, x + width, band.y],
@@ -161,7 +146,9 @@ function renderBands() {
       )
     }
 
-    // Level accent bar, name and device count at the label edge.
+    // Accent bar, name and device count at the label edge. A zone heading is
+    // set in spaced capitals; a label that holds an address or a name someone
+    // typed is set as written, a touch larger, so it reads exactly.
     layer.add(
       new Konva.Rect({
         x: labelX - 12,
@@ -169,7 +156,7 @@ function renderBands() {
         width: 3,
         height: band.height - 32,
         cornerRadius: 1.5,
-        fill: color,
+        fill: band.color,
         opacity: 0.85,
       }),
     )
@@ -177,11 +164,11 @@ function renderBands() {
       new Konva.Text({
         x: labelX,
         y: band.y + 16,
-        text: band.label.toUpperCase(),
-        fontSize: 10,
-        letterSpacing: 1.2,
+        text: band.uppercase ? band.label.toUpperCase() : band.label,
+        fontSize: band.uppercase ? 10 : 11,
+        letterSpacing: band.uppercase ? 1.2 : 0.3,
         fontFamily: FONTS.sans,
-        fill: color,
+        fill: band.color,
       }),
     )
     const n = counts.get(band.key) ?? 0
@@ -208,8 +195,11 @@ const nodeCallbacks = {
   },
   onDragEnd(hostId: number, x: number, y: number) {
     // Position saving is a convenience, not critical state - don't interrupt
-    // the user over it, but leave a trace for debugging.
-    saveNodePosition(hostId, x, y).catch((e) => console.warn('failed to save node position', e))
+    // the user over it, but leave a trace for debugging. A spot belongs to
+    // the view it was arranged in.
+    saveNodePosition(hostId, topology.viewMode, x, y).catch((e) =>
+      console.warn('failed to save node position', e),
+    )
   },
   onClick(hostId: number) {
     topology.selectNode(hostId === topology.selectedNodeId ? null : hostId)
@@ -281,9 +271,9 @@ function syncGraph() {
   for (const node of topology.filteredNodes) {
     liveNodes.add(node.host.id)
     // A changed shape kind, outline style (external, or scanned-only until a
-    // capture sees it), color (role/level override) or label (a name learnt
-    // from a stitched file) rebuilds the group; position and highlight
-    // changes update in place.
+    // capture sees it), color (a role/level override, or a switch of view) or
+    // label (a name learnt from a stitched file) rebuilds the group; position
+    // and highlight changes update in place.
     const visual = `${node.shape}|${node.dashed}|${node.hollow}|${node.color}|${node.label}|${node.sublabel ?? ''}`
     const existing = nodeGroups.get(node.host.id)
     if (existing && existing.getAttr('visualKey') !== visual) {

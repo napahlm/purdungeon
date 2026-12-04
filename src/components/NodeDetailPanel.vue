@@ -11,8 +11,8 @@ import type {
   ServiceInfo,
   SourceKind,
 } from '@/types/network'
-import { ROLE_LABELS, ASSIGNABLE_ROLES, effectiveLevel, hostLabel } from '@/types/network'
-import { levelColorFor } from '@/canvas/palette'
+import { ROLE_LABELS, ASSIGNABLE_ROLES, hostLabel } from '@/types/network'
+import { UI } from '@/ui/tokens'
 import { formatBytes, formatTime } from '@/utils/format'
 import DetailPanel from './ui/DetailPanel.vue'
 import PanelSection from './ui/PanelSection.vue'
@@ -66,9 +66,16 @@ function openHost(hostId: number | null) {
   if (hostId !== null && topology.nodesByHostId.has(hostId)) topology.selectNode(hostId)
 }
 
-const levelBadgeColor = computed(() =>
-  host.value ? levelColorFor(effectiveLevel(host.value)) : levelColorFor(null),
-)
+// The dot beside the name is the device as the canvas draws it, so it takes
+// the colour the active view gives it.
+const nodeColor = computed(() => (host.value ? topology.hostColor(host.value) : UI.textMuted))
+
+/** The network the device sits in, with the name it goes by if it has one. */
+const network = computed(() => {
+  const cidr = host.value?.network
+  if (!cidr) return null
+  return { cidr, name: topology.networks.find((n) => n.cidr === cidr)?.name ?? null }
+})
 
 const roleOptions = computed(() => {
   if (!host.value) return []
@@ -182,7 +189,7 @@ function close() {
       <div class="flex items-center gap-2.5">
         <span
           class="inline-block h-2.5 w-2.5 rounded-full"
-          :style="{ backgroundColor: levelBadgeColor }"
+          :style="{ backgroundColor: nodeColor }"
         />
         <h2 class="truncate font-mono text-sm font-semibold text-text-primary">
           {{ host ? hostLabel(host) : 'Device' }}
@@ -230,7 +237,7 @@ function close() {
           >
             <span
               class="mt-1 inline-block h-2 w-2 shrink-0 rounded-full border"
-              :style="{ borderColor: levelBadgeColor }"
+              :style="{ borderColor: nodeColor }"
             />
             <span>
               Known from {{ describedBy.join(' and ') || 'a scan' }} only. No capture has seen this
@@ -245,6 +252,13 @@ function close() {
           <DetailRow v-if="host.hostname" label="Name" mono>
             {{ host.hostname }}
           </DetailRow>
+          <div v-if="network" class="flex items-start justify-between gap-3">
+            <span class="shrink-0 text-text-secondary">Network</span>
+            <span class="min-w-0 text-right text-text-primary">
+              <template v-if="network.name">{{ network.name }} · </template>
+              <span class="font-mono">{{ network.cidr }}</span>
+            </span>
+          </div>
           <div
             v-if="host.ip_address && host.addresses.length"
             class="flex items-start justify-between gap-3"

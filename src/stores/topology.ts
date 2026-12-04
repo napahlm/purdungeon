@@ -1,25 +1,32 @@
 import { ref, computed, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
-import type { Host, Connection, Finding, Question, RouteLink } from '@/types/network'
-import { effectiveLevel, effectiveRole, hostLabel, ROLE_LABELS } from '@/types/network'
+import type {
+  Host,
+  Connection,
+  Finding,
+  NetworkInfo,
+  Question,
+  RouteLink,
+  ViewMode,
+} from '@/types/network'
+import { effectiveRole, hostLabel, ROLE_LABELS } from '@/types/network'
 import type { CanvasNode, CanvasEdge, CanvasLink, CanvasRoute, BandLayout } from '@/types/canvas'
-import {
-  BANDS,
-  bandKeyForHost,
-  isCrossZone,
-  levelColor,
-  protoFamily,
-  PROTO_COLORS,
-  type ProtoFamily,
-} from '@/canvas/palette'
+import { protoFamily, PROTO_COLORS, type ProtoFamily } from '@/canvas/palette'
+import { groupingFor, type Grouping } from '@/canvas/views'
 import { UI } from '@/ui/tokens'
 import { parseCidr, ipInCidr, compareAddresses, TRANSPORT_TOKENS } from '@/utils/search'
 import { shortAddress } from '@/utils/format'
+import { useTauri } from '@/composables/useTauri'
 import { useTimelineStore } from './timeline'
 
 const BAND_HEIGHT = 200
+/** How close to its band's edge a node may sit. */
+const BAND_PAD = 28
 const NODE_SPACING = 120
 const BARYCENTER_SWEEPS = 4
+
+/** A node's saved spot: host id, x, y. */
+type SavedPosition = [number, number, number]
 
 function nodeShape(host: Host): CanvasNode['shape'] {
   const role = effectiveRole(host)
@@ -110,13 +117,29 @@ function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
   return links
 }
 
+/** The bands the nodes occupy, as the view orders them, stacked top to bottom. */
+function stackBands(nodes: CanvasNode[], view: Grouping): BandLayout[] {
+  const occupied = new Set(nodes.map((n) => n.bandKey))
+  return view.bands(occupied).map((band, index) => ({
+    ...band,
+    y: index * BAND_HEIGHT,
+    height: BAND_HEIGHT,
+    index,
+  }))
+}
+
 /**
- * Static Purdue-banded layout. Hosts sit in horizontal bands by level
- * (process at the bottom, enterprise at the top). Within a band, a few
- * barycenter sweeps pull connected nodes toward their peers in other
- * bands, then nodes are spaced evenly - deterministic and overlap-free.
+ * Static banded layout. Hosts sit in the horizontal bands the view groups
+ * them into: networks in address order, or Purdue levels with the process at
+ * the bottom and enterprise at the top. Within a band, a few barycenter
+ * sweeps pull connected nodes toward their peers in other bands, then nodes
+ * are spaced evenly - deterministic and overlap-free.
  */
-function layoutBands(nodes: CanvasNode[], adjacency: Map<number, number[]>): BandLayout[] {
+function layoutBands(
+  nodes: CanvasNode[],
+  adjacency: Map<number, number[]>,
+  view: Grouping,
+): BandLayout[] {
   const byBand = new Map<string, CanvasNode[]>()
   for (const node of nodes) {
     let arr = byBand.get(node.bandKey)
@@ -127,15 +150,7 @@ function layoutBands(nodes: CanvasNode[], adjacency: Map<number, number[]>): Ban
     arr.push(node)
   }
 
-  // Only bands that have hosts, in Purdue order (top → bottom)
-  const populated = BANDS.filter((b) => byBand.has(b.key))
-  const layouts: BandLayout[] = populated.map((b, i) => ({
-    key: b.key,
-    label: b.label,
-    y: i * BAND_HEIGHT,
-    height: BAND_HEIGHT,
-    index: i,
-  }))
+  const layouts = stackBands(nodes, view)
 
   const nodeById = new Map<number, CanvasNode>()
   for (const node of nodes) nodeById.set(node.host.id, node)
@@ -171,28 +186,37 @@ function layoutBands(nodes: CanvasNode[], adjacency: Map<number, number[]>): Ban
   return layouts
 }
 
-/**
- * Recompute band y-offsets for the currently-occupied levels and drop each
- * node onto its band's centre line, keeping its x. Used after an override
- * changes which levels exist, so the arrangement reflows vertically without
- * losing the user's horizontal layout.
- */
-function reflowBands(nodes: CanvasNode[]): BandLayout[] {
-  const occupied = new Set(nodes.map((n) => n.bandKey))
-  const populated = BANDS.filter((b) => occupied.has(b.key))
-  const layouts: BandLayout[] = populated.map((b, i) => ({
-    key: b.key,
-    label: b.label,
-    y: i * BAND_HEIGHT,
-    height: BAND_HEIGHT,
-    index: i,
-  }))
+/** Drop each node onto its band's centre line, keeping its x. */
+function centreInBands(nodes: CanvasNode[], layouts: BandLayout[]): void {
   const byKey = new Map(layouts.map((l) => [l.key, l]))
   for (const node of nodes) {
     const layout = byKey.get(node.bandKey)
     if (layout) node.y = layout.y + layout.height / 2
   }
-  return layouts
+}
+
+/**
+ * Move laid-out nodes to the spots the user arranged in this view; a node
+ * without one keeps its computed spot. A saved height only counts inside the
+ * node's band: bands restack when a network or level appears, and a height
+ * saved before that would strand the node in a neighbouring band.
+ */
+function applySavedPositions(
+  nodes: CanvasNode[],
+  positions: SavedPosition[],
+  layouts: BandLayout[],
+): void {
+  const saved = new Map(positions.map(([id, x, y]) => [id, { x, y }]))
+  const byKey = new Map(layouts.map((l) => [l.key, l]))
+  for (const node of nodes) {
+    const spot = saved.get(node.host.id)
+    if (!spot) continue
+    node.x = spot.x
+    const band = byKey.get(node.bandKey)
+    if (band && spot.y >= band.y + BAND_PAD && spot.y <= band.y + band.height - BAND_PAD) {
+      node.y = spot.y
+    }
+  }
 }
 
 /**
@@ -252,6 +276,15 @@ function respace(band: CanvasNode[], layout: BandLayout): void {
 }
 
 export const useTopologyStore = defineStore('topology', () => {
+  const { getNodePositions } = useTauri()
+
+  // Which grouping the canvas shows the session through. The network view
+  // comes first: what is there, before how it maps onto the Purdue model.
+  const viewMode = ref<ViewMode>('network')
+  // The session's networks, for the names the network view puts on its bands.
+  const networks = shallowRef<NetworkInfo[]>([])
+  const grouping = computed(() => groupingFor(viewMode.value, networks.value))
+
   const nodes = shallowRef<CanvasNode[]>([])
   const edges = shallowRef<CanvasEdge[]>([])
   const bands = shallowRef<BandLayout[]>([])
@@ -525,28 +558,41 @@ export const useTopologyStore = defineStore('topology', () => {
   const matchedNodeIds = computed(() => searchMatch.value.nodeIds)
   const matchedLinkKeys = computed(() => searchMatch.value.linkKeys)
 
+  /** Take a snapshot of the session and lay it out from scratch. `positions`
+   *  are the ones saved for the active view. */
   function buildGraph(
     hosts: Host[],
     connections: Connection[],
-    positions: [number, number, number][] = [],
+    known: NetworkInfo[],
+    positions: SavedPosition[] = [],
     traced: RouteLink[] = [],
   ) {
     routeLinks.value = traced
+    networks.value = known
     hostsById.value = new Map(hosts.map((h) => [h.id, h]))
     connectionsById.value = new Map(connections.map((c) => [c.id, c]))
+    layoutGraph(positions)
+  }
 
+  /**
+   * Group, colour and lay out the session the store holds for the active
+   * view, then re-fit the canvas. Everything it needs is already here, so a
+   * view switch rebuilds the graph without importing anything again.
+   */
+  function layoutGraph(positions: SavedPosition[]) {
+    const view = grouping.value
     const nodeMap = new Map<number, CanvasNode>()
     const built: CanvasNode[] = []
 
-    for (const host of hosts) {
-      const bandKey = bandKeyForHost(host)
+    for (const host of hostsById.value.values()) {
+      const bandKey = view.bandKey(host)
       if (!bandKey) continue // broadcast/multicast pseudo-hosts stay out of the view
       const node: CanvasNode = {
         host,
         x: 0,
         y: 0,
         bandKey,
-        color: levelColor(host),
+        color: view.nodeColor(host),
         label: host.ip_address ? shortAddress(host.ip_address) : hostLabel(host),
         sublabel: nodeSublabel(host),
         shape: nodeShape(host),
@@ -559,13 +605,13 @@ export const useTopologyStore = defineStore('topology', () => {
 
     const adjacency = new Map<number, number[]>()
     const builtEdges: CanvasEdge[] = []
-    for (const conn of connections) {
+    for (const conn of connectionsById.value.values()) {
       const source = nodeMap.get(conn.src_host_id)
       const target = nodeMap.get(conn.dst_host_id)
       if (!source || !target || source === target) continue
 
       const family = protoFamily(conn.app_protocol)
-      const crossZone = isCrossZone(effectiveLevel(source.host), effectiveLevel(target.host))
+      const crossZone = view.crossZone(source.host, target.host)
       builtEdges.push({
         connection: conn,
         source,
@@ -580,30 +626,34 @@ export const useTopologyStore = defineStore('topology', () => {
 
     // Routes pull devices together the way conversations do: a router sits
     // above what is reached through it even when nothing was seen talking.
-    for (const link of traced) {
+    for (const link of routeLinks.value) {
       if (nodeMap.has(link.from_host_id) && nodeMap.has(link.to_host_id)) {
         addAdjacency(adjacency, link.from_host_id, link.to_host_id)
         addAdjacency(adjacency, link.to_host_id, link.from_host_id)
       }
     }
 
-    bands.value = layoutBands(built, adjacency)
-    // Honour positions the user has already arranged this session; nodes added
-    // since (e.g. by a stitched capture) keep their computed spot.
-    if (positions.length > 0) {
-      const saved = new Map(positions.map(([id, x, y]) => [id, { x, y }]))
-      for (const node of built) {
-        const p = saved.get(node.host.id)
-        if (p) {
-          node.x = p.x
-          node.y = p.y
-        }
-      }
-    }
+    const layouts = layoutBands(built, adjacency, view)
+    applySavedPositions(built, positions, layouts)
+    bands.value = layouts
     nodes.value = built
     nodesByHostId.value = nodeMap
     edges.value = builtEdges
     layoutVersion.value++
+  }
+
+  /**
+   * Restack the bands for where the nodes now sit. When a band appeared or
+   * emptied, every node drops onto its band's new centre line, keeping its
+   * x; otherwise only `moved`, the nodes that changed band, do. Labels are
+   * refreshed either way: a network can be given a name at any time.
+   */
+  function restack(all: CanvasNode[], moved: CanvasNode[]) {
+    const next = stackBands(all, grouping.value)
+    const sameStack =
+      next.length === bands.value.length && next.every((b, i) => b.key === bands.value[i].key)
+    bands.value = next
+    centreInBands(sameStack ? moved : all, next)
   }
 
   /**
@@ -612,25 +662,27 @@ export const useTopologyStore = defineStore('topology', () => {
    * about the existing ones. Nodes keep their objects (so the canvas keeps
    * their groups and the user keeps pan, zoom and positions), edges keep
    * theirs (so link widths follow the byte counts), new nodes are placed
-   * beside what is already there, and bands only restack when a level
-   * appears or empties. `layoutVersion` is untouched: nothing re-fits.
+   * beside what is already there, and bands only restack when one appears
+   * or empties. `layoutVersion` is untouched: nothing re-fits.
    */
-  function mergeGraph(hosts: Host[], connections: Connection[]) {
+  function mergeGraph(hosts: Host[], connections: Connection[], known: NetworkInfo[]) {
+    networks.value = known
     hostsById.value = new Map(hosts.map((h) => [h.id, h]))
     connectionsById.value = new Map(connections.map((c) => [c.id, c]))
 
+    const view = grouping.value
     const previous = nodesByHostId.value
     const nodeMap = new Map<number, CanvasNode>()
     const kept: CanvasNode[] = []
     const added: CanvasNode[] = []
     const moved: CanvasNode[] = []
     for (const host of hosts) {
-      const bandKey = bandKeyForHost(host)
+      const bandKey = view.bandKey(host)
       if (!bandKey) continue
       const node = previous.get(host.id)
       if (node) {
         node.host = host
-        node.color = levelColor(host)
+        node.color = view.nodeColor(host)
         node.label = host.ip_address ? shortAddress(host.ip_address) : hostLabel(host)
         node.sublabel = nodeSublabel(host)
         node.shape = nodeShape(host)
@@ -648,7 +700,7 @@ export const useTopologyStore = defineStore('topology', () => {
           x: 0,
           y: 0,
           bandKey,
-          color: levelColor(host),
+          color: view.nodeColor(host),
           label: host.ip_address ? shortAddress(host.ip_address) : hostLabel(host),
           sublabel: nodeSublabel(host),
           shape: nodeShape(host),
@@ -668,7 +720,7 @@ export const useTopologyStore = defineStore('topology', () => {
       const target = nodeMap.get(conn.dst_host_id)
       if (!source || !target || source === target) continue
       const family = protoFamily(conn.app_protocol)
-      const crossZone = isCrossZone(effectiveLevel(source.host), effectiveLevel(target.host))
+      const crossZone = view.crossZone(source.host, target.host)
       const color = crossZone ? UI.alert : PROTO_COLORS[family]
       const edge = previousEdges.get(conn.id)
       if (edge) {
@@ -687,25 +739,12 @@ export const useTopologyStore = defineStore('topology', () => {
     }
 
     const all = [...kept, ...added]
-    const occupiedBefore = new Set(bands.value.map((b) => b.key))
-    const occupiedAfter = new Set(all.map((n) => n.bandKey))
-    const bandsChanged =
-      occupiedBefore.size !== occupiedAfter.size ||
-      [...occupiedAfter].some((k) => !occupiedBefore.has(k))
-    if (bandsChanged) {
-      // A level appeared or emptied: restack bands but keep each node's x.
-      bands.value = reflowBands(all)
-    } else {
-      const byKey = new Map(bands.value.map((b) => [b.key, b]))
-      for (const node of moved) {
-        const band = byKey.get(node.bandKey)
-        if (band) node.y = band.y + band.height / 2
-      }
-    }
+    restack(all, moved)
 
-    // A reclassified node keeps its x in its new band, nudged clear of the
-    // nodes already there (a new PLC must not land on an existing one), in
-    // address order so the same traffic lands the same way.
+    // A node that changed band (reclassified, or found to sit in another
+    // network) keeps its x in its new band, nudged clear of the nodes already
+    // there (a new PLC must not land on an existing one), in address order so
+    // the same traffic lands the same way.
     const byAddress = (a: CanvasNode, b: CanvasNode) =>
       compareAddresses(a.host.ip_address ?? '', b.host.ip_address ?? '')
     moved.sort(byAddress)
@@ -739,9 +778,11 @@ export const useTopologyStore = defineStore('topology', () => {
    * disturbing the layout the user has arranged. Only the changed node moves
    * (to its new band); everyone keeps their horizontal position, and the view
    * is not re-fit. Bands are restacked vertically only when the override adds
-   * or empties a level.
+   * or empties one. In the network view an override moves nothing: a device's
+   * band is its network.
    */
   function refreshHost(updated: Host) {
+    const view = grouping.value
     // Replace the map so computeds reading hostsById (the detail panels)
     // notice the change - an in-place .set on a shallowRef is invisible.
     const nextHosts = new Map(hostsById.value)
@@ -750,32 +791,21 @@ export const useTopologyStore = defineStore('topology', () => {
     const node = nodesByHostId.value.get(updated.id)
     if (!node) return
     node.host = updated
-    node.color = levelColor(updated)
+    node.color = view.nodeColor(updated)
     node.shape = nodeShape(updated)
     node.hollow = nodeHollow(updated)
     node.sublabel = nodeSublabel(updated)
 
-    const newBand = bandKeyForHost(updated)
+    const newBand = view.bandKey(updated)
     if (newBand && newBand !== node.bandKey) {
-      const occupiedBefore = new Set(nodes.value.map((n) => n.bandKey))
       node.bandKey = newBand
-      const occupiedAfter = new Set(nodes.value.map((n) => n.bandKey))
-      const bandsChanged =
-        occupiedBefore.size !== occupiedAfter.size ||
-        [...occupiedAfter].some((k) => !occupiedBefore.has(k))
-      if (bandsChanged) {
-        // A level appeared or emptied: restack bands but keep each node's x.
-        bands.value = reflowBands(nodes.value)
-      } else {
-        const band = bands.value.find((b) => b.key === newBand)
-        if (band) node.y = band.y + band.height / 2
-      }
+      restack(nodes.value, [node])
       clearInBand(node, nodes.value)
     }
 
     for (const e of edges.value) {
       if (e.source.host.id === updated.id || e.target.host.id === updated.id) {
-        e.crossZone = isCrossZone(effectiveLevel(e.source.host), effectiveLevel(e.target.host))
+        e.crossZone = view.crossZone(e.source.host, e.target.host)
         e.color = e.crossZone ? UI.alert : PROTO_COLORS[e.family]
       }
     }
@@ -792,11 +822,41 @@ export const useTopologyStore = defineStore('topology', () => {
     const band = bands.value.find((b) => b.key === node.bandKey)
     node.x = x
     if (band) {
-      const pad = 28
-      node.y = Math.max(band.y + pad, Math.min(band.y + band.height - pad, y))
+      node.y = Math.max(band.y + BAND_PAD, Math.min(band.y + band.height - BAND_PAD, y))
     } else {
       node.y = y
     }
+  }
+
+  /** The colour a device is drawn in under the active view. */
+  function hostColor(host: Host): string {
+    return grouping.value.nodeColor(host)
+  }
+
+  // Counts the view switches asked for, so a slow answer to an earlier one
+  // cannot land on top of a later one.
+  let viewRequest = 0
+
+  /**
+   * Show the session through another view: the same devices, regrouped and
+   * laid out again, at the spots the user arranged in that view. Hidden bands
+   * and the cross-zone filter name things of the view being left, so they
+   * are cleared. Asking for the active view only cancels a pending switch.
+   */
+  async function setViewMode(mode: ViewMode) {
+    const request = ++viewRequest
+    if (mode === viewMode.value) return
+    // Saved positions are a convenience: without them the view still opens,
+    // in its computed arrangement.
+    const positions = await getNodePositions(mode).catch((e: unknown): SavedPosition[] => {
+      console.warn('failed to load node positions', e)
+      return []
+    })
+    if (request !== viewRequest) return
+    viewMode.value = mode
+    hiddenBands.value = new Set()
+    crossZoneOnly.value = false
+    layoutGraph(positions)
   }
 
   function toggleFamily(family: ProtoFamily) {
@@ -843,7 +903,10 @@ export const useTopologyStore = defineStore('topology', () => {
     activeFindingKey.value = null
   }
 
+  /** Forget the session. The view mode is a choice about the project, not
+   *  about what is loaded, so it stays. */
   function reset() {
+    networks.value = []
     nodes.value = []
     edges.value = []
     bands.value = []
@@ -865,6 +928,10 @@ export const useTopologyStore = defineStore('topology', () => {
   }
 
   return {
+    viewMode,
+    setViewMode,
+    networks,
+    hostColor,
     nodes,
     edges,
     bands,

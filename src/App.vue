@@ -18,7 +18,7 @@ import LinkDetailPanel from '@/components/LinkDetailPanel.vue'
 import SearchBar from '@/components/SearchBar.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import FindingsPanel from '@/components/FindingsPanel.vue'
-import LevelLegend from '@/components/LevelLegend.vue'
+import ViewLegend from '@/components/ViewLegend.vue'
 import LoadingOverlay from '@/components/LoadingOverlay.vue'
 import ImportCard from '@/components/ImportCard.vue'
 import CaptureView from '@/components/capture/CaptureView.vue'
@@ -132,7 +132,7 @@ onUnmounted(() => {
             <FilterBar />
           </div>
           <div class="absolute top-3 z-10" :style="{ right: legendRight }">
-            <LevelLegend />
+            <ViewLegend />
           </div>
         </div>
         <TimelineBar v-if="hasTraffic" />

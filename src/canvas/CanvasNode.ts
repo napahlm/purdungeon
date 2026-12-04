@@ -82,7 +82,7 @@ function makeGlyph(node: CanvasNode): Konva.Text | null {
     fontStyle: 'bold',
     fontFamily: FONTS.sans,
     letterSpacing: 0.2,
-    // Dark on a filled shape; the level colour on an outlined one.
+    // Dark on a filled shape; the node's own colour on an outlined one.
     fill: node.dashed || node.hollow ? node.color : UI.bgPrimary,
     align: 'center',
     verticalAlign: 'middle',

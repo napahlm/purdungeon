@@ -41,6 +41,24 @@ export interface Host {
   observed: boolean
   /** Further addresses the device is known at, beyond `ip_address`. */
   addresses: string[]
+  /** The network the device sits in, as a CIDR (`10.0.1.0/24`, `fd00:1::/64`).
+   *  null for an external host and for a device with no address. */
+  network: string | null
+}
+
+/** The two ways the canvas groups the same devices: by the network they sit
+ *  in, or by the Purdue level they are mapped to. */
+export type ViewMode = 'network' | 'purdue'
+
+/** A network the session knows about. */
+export interface NetworkInfo {
+  cidr: string
+  /** The user's or a file's name for it, e.g. "Control network". */
+  name: string | null
+  /** Whether the user declared it, a file stated it, or it was inferred from
+   *  the addresses seen. */
+  origin: 'declared' | 'stated' | 'inferred'
+  devices: number
 }
 
 export const ROLE_LABELS: Record<Role, string> = {

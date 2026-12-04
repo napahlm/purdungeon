@@ -12,9 +12,11 @@ import type {
   ModbusHostActivity,
   ModbusConversation,
   Finding,
+  NetworkInfo,
   Question,
   Role,
   RouteLink,
+  ViewMode,
 } from '@/types/network'
 import type {
   CaptureOptions,
@@ -133,6 +135,10 @@ export function useTauri() {
     return invoke<Connection[]>('get_connections')
   }
 
+  async function getNetworks(): Promise<NetworkInfo[]> {
+    return invoke<NetworkInfo[]>('get_networks')
+  }
+
   async function getTimeRange(): Promise<[number, number]> {
     return invoke<[number, number]>('get_time_range')
   }
@@ -141,12 +147,19 @@ export function useTauri() {
     return invoke<HistogramBucket[]>('get_traffic_histogram', { buckets })
   }
 
-  async function saveNodePosition(hostId: number, x: number, y: number): Promise<void> {
-    return invoke<void>('save_node_position', { hostId, x, y })
+  // Positions are kept per view: a spot arranged among the networks means
+  // nothing among the Purdue levels.
+  async function saveNodePosition(
+    hostId: number,
+    layout: ViewMode,
+    x: number,
+    y: number,
+  ): Promise<void> {
+    return invoke<void>('save_node_position', { hostId, layout, x, y })
   }
 
-  async function getNodePositions(): Promise<[number, number, number][]> {
-    return invoke<[number, number, number][]>('get_node_positions')
+  async function getNodePositions(layout: ViewMode): Promise<[number, number, number][]> {
+    return invoke<[number, number, number][]>('get_node_positions', { layout })
   }
 
   async function getHostDetail(hostId: number): Promise<HostDetail> {
@@ -223,9 +236,10 @@ export function useTauri() {
     const appStore = useAppStore()
     const topologyStore = useTopologyStore()
     const timelineStore = useTimelineStore()
-    const [hosts, connections, timeRange, findings, histogram] = await Promise.all([
+    const [hosts, connections, networks, timeRange, findings, histogram] = await Promise.all([
       getHosts(),
       getConnections(),
+      getNetworks(),
       getTimeRange(),
       getFindings(),
       withHistogram ? getTrafficHistogram(HISTOGRAM_BUCKETS) : Promise.resolve(null),
@@ -235,9 +249,9 @@ export function useTauri() {
     if (topologyStore.nodes.length === 0) {
       // The first devices of a fresh live session: lay them out and fit
       // the view once, as a file import would.
-      topologyStore.buildGraph(hosts, connections)
+      topologyStore.buildGraph(hosts, connections, networks)
     } else {
-      topologyStore.mergeGraph(hosts, connections)
+      topologyStore.mergeGraph(hosts, connections, networks)
     }
     topologyStore.findings = findings
     appStore.liveTick += 1
@@ -247,24 +261,30 @@ export function useTauri() {
   async function refreshView(reset: boolean) {
     const topologyStore = useTopologyStore()
     const timelineStore = useTimelineStore()
-    const [hosts, connections, timeRange, findings, positions, histogram, routes, questions] =
+    const layout = topologyStore.viewMode
+    const [hosts, connections, networks, timeRange, findings, saved, histogram, routes, questions] =
       await Promise.all([
         getHosts(),
         getConnections(),
+        getNetworks(),
         getTimeRange(),
         getFindings(),
-        getNodePositions(),
+        getNodePositions(layout),
         getTrafficHistogram(HISTOGRAM_BUCKETS),
         getRouteLinks(),
         getQuestions(),
       ])
+    // The user may have switched views while the session loaded, and the
+    // positions fetched belong to the view that was showing when it began.
+    const positions =
+      topologyStore.viewMode === layout ? saved : await getNodePositions(topologyStore.viewMode)
     if (reset) {
       // Clear selection, filters, and findings left over from a previous session
       topologyStore.reset()
     }
     timelineStore.setFullRange(timeRange[0], timeRange[1])
     timelineStore.histogram = histogram
-    topologyStore.buildGraph(hosts, connections, positions, routes)
+    topologyStore.buildGraph(hosts, connections, networks, positions, routes)
     topologyStore.findings = findings
     topologyStore.questions = questions
   }
@@ -433,6 +453,7 @@ export function useTauri() {
     answerQuestion,
     getHosts,
     getConnections,
+    getNetworks,
     getTimeRange,
     getTrafficHistogram,
     saveNodePosition,

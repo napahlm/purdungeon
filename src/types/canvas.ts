@@ -59,10 +59,20 @@ export interface CanvasRoute {
   silentHops: number
 }
 
-/** A populated horizontal band in the laid-out view. */
+/**
+ * A populated horizontal band in the laid-out view. It carries everything the
+ * canvas needs to draw it, so the canvas never asks which view is active.
+ */
 export interface BandLayout {
   key: string
   label: string
+  /** Set the label in capitals, as a zone heading. Off for a label holding an
+   *  address or a name someone typed, which must read exactly as written. */
+  uppercase: boolean
+  /** Colour of the band's wash, accent bar and label. */
+  color: string
+  /** The IT/OT boundary runs along this band's top edge. */
+  boundaryAbove: boolean
   y: number
   height: number
   index: number
