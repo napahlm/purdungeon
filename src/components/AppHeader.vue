@@ -8,7 +8,6 @@ import { modKeyLabel } from '@/ui/platform'
 import { formatRate } from '@/utils/format'
 import { describeLinkLayer, describeSkipped, linkLayerTotal, totalSkipped } from '@/utils/skipped'
 import QuestionsPanel from './QuestionsPanel.vue'
-import FilesPanel from './FilesPanel.vue'
 
 const appStore = useAppStore()
 const topologyStore = useTopologyStore()
@@ -60,6 +59,12 @@ const kept = computed(() => {
   if (appStore.saveState.error) return `Could not be saved: ${appStore.saveState.error}`
   return 'Every change is saved as you make it.'
 })
+
+/** The files are a tab of the sidebar, which sits beside the topology. */
+function showFiles() {
+  appStore.activeView = 'topology'
+  appStore.openSidebar('files')
+}
 
 function toggleMenu() {
   showMenu.value = !showMenu.value
@@ -140,10 +145,10 @@ async function close(discard = false) {
         <span class="mx-1.5 text-border-strong">·</span>
         <button
           class="shrink-0 text-text-secondary transition-colors hover:text-text-primary"
-          title="The files this network was put together from"
-          @click="appStore.showFiles = !appStore.showFiles"
+          title="Show the files this network was put together from"
+          @click="showFiles"
         >
-          {{ fileCount }} ▾
+          {{ fileCount }}
         </button>
         <template v-if="captureStore.running">
           <span class="mx-1.5 text-border-strong">·</span>
@@ -241,7 +246,5 @@ async function close(discard = false) {
         </div>
       </div>
     </template>
-
-    <FilesPanel v-if="appStore.showFiles && project" />
   </header>
 </template>

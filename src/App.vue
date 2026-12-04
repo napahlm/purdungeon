@@ -17,13 +17,20 @@ import EdgeDetailPanel from '@/components/EdgeDetailPanel.vue'
 import LinkDetailPanel from '@/components/LinkDetailPanel.vue'
 import SearchBar from '@/components/SearchBar.vue'
 import FilterBar from '@/components/FilterBar.vue'
-import FindingsPanel from '@/components/FindingsPanel.vue'
+import Sidebar from '@/components/sidebar/Sidebar.vue'
+import HighlightBanner from '@/components/HighlightBanner.vue'
 import ViewLegend from '@/components/ViewLegend.vue'
 import LoadingOverlay from '@/components/LoadingOverlay.vue'
 import ImportCard from '@/components/ImportCard.vue'
 import CaptureView from '@/components/capture/CaptureView.vue'
 import ProjectSettings from '@/components/ProjectSettings.vue'
-import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, DETAIL_PANEL_WIDTH } from '@/ui/layout'
+import {
+  FINDINGS_PANEL_WIDTH,
+  FINDINGS_RAIL_WIDTH,
+  DETAIL_PANEL_WIDTH,
+  LEGEND_WIDTH,
+} from '@/ui/layout'
+import { pressEscape } from '@/ui/escape'
 
 const appStore = useAppStore()
 const topology = useTopologyStore()
@@ -62,6 +69,11 @@ const filterBarLeft = computed(
   () => (appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH) + 12 + 'px',
 )
 const legendRight = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + 'px')
+// The bar that says a highlight is being added to sits at the top of the
+// canvas, centred in the strip the sidebar and the legend leave free.
+const bannerRight = computed(
+  () => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + LEGEND_WIDTH + 12 + 'px',
+)
 
 // The full-screen overlay belongs to a window with nothing loaded yet: it
 // stays up for the whole first batch, and afterwards only to show a batch
@@ -78,9 +90,7 @@ const showImportCard = computed(
 )
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key !== 'Escape') return
-  if (onTopology.value) topology.clearSelection()
-  else captureStore.selectedNo = null
+  if (e.key === 'Escape') pressEscape()
 }
 
 // Dropping files or folders works anywhere, anytime: on an empty window the
@@ -158,7 +168,7 @@ onUnmounted(() => {
       <FileDropZone v-if="emptyProject" in-project />
       <template v-else-if="hasSession">
         <div class="relative flex flex-1 overflow-hidden">
-          <FindingsPanel />
+          <Sidebar />
           <TopologyCanvas />
           <Transition name="panel">
             <NodeDetailPanel v-if="topology.selectedNodeId !== null" />
@@ -176,6 +186,12 @@ onUnmounted(() => {
           </div>
           <div class="absolute top-3 z-10" :style="{ right: legendRight }">
             <ViewLegend />
+          </div>
+          <div
+            class="pointer-events-none absolute top-3 z-10 flex justify-center"
+            :style="{ left: filterBarLeft, right: bannerRight }"
+          >
+            <HighlightBanner />
           </div>
         </div>
         <TimelineBar v-if="hasTraffic" />

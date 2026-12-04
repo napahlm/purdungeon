@@ -96,6 +96,9 @@ export function jobStatusText(job: ImportJob): string {
 
 export type AppView = 'topology' | 'capture'
 
+/** The tabs of the sidebar beside the canvas. */
+export type SidebarTab = 'files' | 'findings' | 'highlights'
+
 /** How the last save of the project went. Saving is the app's job, not the
  *  user's: this only exists so a save that fails is not silent. */
 export interface SaveState {
@@ -123,11 +126,14 @@ export const useAppStore = defineStore('app', () => {
   // A batch-level problem that produced no jobs (nothing droppable, say).
   const error = ref<string | null>(null)
   const dragHovering = ref(false)
-  // The findings panel's collapsed state lives here (not in the panel) so the
-  // canvas can frame content into the actually-visible area.
+  // Whether the sidebar is folded down to its rail. It lives here (not in the
+  // sidebar) so the canvas can frame content into the actually-visible area,
+  // and keeps the name it had when the sidebar held the findings alone.
   const findingsCollapsed = ref(false)
+  // The sidebar's tab. Null until the project's view has loaded: the sidebar
+  // then opens on what there is to read, and after that only the user moves it.
+  const sidebarTab = ref<SidebarTab | null>(null)
   // Dialogs opened from more than one place.
-  const showFiles = ref(false)
   const showSettings = ref(false)
 
   // The import queue. Each dropped file is a job with its own bar; one worker
@@ -238,6 +244,12 @@ export const useAppStore = defineStore('app', () => {
     saveState.value = ok ? { at: Date.now(), error: null } : { ...saveState.value, error: message }
   }
 
+  /** Bring a tab of the sidebar up, unfolding the sidebar if it is a rail. */
+  function openSidebar(tab: SidebarTab) {
+    sidebarTab.value = tab
+    findingsCollapsed.value = false
+  }
+
   function setError(message: string) {
     error.value = message
   }
@@ -253,7 +265,7 @@ export const useAppStore = defineStore('app', () => {
     liveCounts.value = null
     liveTick.value = 0
     findingsCollapsed.value = false
-    showFiles.value = false
+    sidebarTab.value = null
     showSettings.value = false
     error.value = null
     jobs.value = []
@@ -275,7 +287,7 @@ export const useAppStore = defineStore('app', () => {
     error,
     dragHovering,
     findingsCollapsed,
-    showFiles,
+    sidebarTab,
     showSettings,
     jobs,
     freshBatch,
@@ -288,6 +300,7 @@ export const useAppStore = defineStore('app', () => {
     clearFinishedJobs,
     setProject,
     noteSaved,
+    openSidebar,
     setError,
     clearError,
     reset,

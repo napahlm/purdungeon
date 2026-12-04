@@ -1,12 +1,18 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends string">
 import { ref, computed } from 'vue'
 
-const props = defineProps<{
-  modelValue: string
-  options: { value: string; label: string }[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    modelValue: T
+    options: { value: T; label: string }[]
+    /** The edge of the button the list lines up with. A menu near the left
+     *  edge of the window opens to the right, or it would run off it. */
+    align?: 'left' | 'right'
+  }>(),
+  { align: 'right' },
+)
 
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
 
 const open = ref(false)
 const activeIndex = ref(0)
@@ -30,7 +36,7 @@ function toggle() {
   else openMenu()
 }
 
-function select(value: string) {
+function select(value: T) {
   closeMenu()
   if (value !== props.modelValue) emit('update:modelValue', value)
 }
@@ -47,6 +53,9 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Escape') {
     e.preventDefault()
+    // This Escape closes the list and nothing else: the window's own Escape
+    // would go on to clear the selection the menu sits in.
+    e.stopPropagation()
     closeMenu()
   } else if (e.key === 'ArrowDown') {
     e.preventDefault()
@@ -86,7 +95,8 @@ function onKeydown(e: KeyboardEvent) {
     <template v-if="open">
       <div class="fixed inset-0 z-30" @click="closeMenu" />
       <div
-        class="absolute right-0 top-full z-40 mt-1 min-w-full rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
+        class="absolute top-full z-40 mt-1 min-w-full rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
+        :class="align === 'left' ? 'left-0' : 'right-0'"
         role="listbox"
       >
         <button

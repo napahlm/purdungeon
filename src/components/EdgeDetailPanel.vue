@@ -10,6 +10,7 @@ import PanelSection from './ui/PanelSection.vue'
 import DetailRow from './ui/DetailRow.vue'
 import CrossZoneBadge from './ui/CrossZoneBadge.vue'
 import WriteBadge from './ui/WriteBadge.vue'
+import HighlightMenu from './HighlightMenu.vue'
 
 const topology = useTopologyStore()
 const appStore = useAppStore()
@@ -40,6 +41,20 @@ const dstHost = computed(
     edge.value?.target.host ??
     (connection.value ? (topology.hostsById.get(connection.value.dst_host_id) ?? null) : null),
 )
+
+/**
+ * The two devices, when what they said to each other is a link on the
+ * canvas: that link is what a highlight holds, every conversation on it and
+ * not this one alone. A conversation with a broadcast address or of a device
+ * with itself draws no link, so there is nothing to add.
+ */
+const linkEnds = computed<[number, number] | null>(() => {
+  const c = connection.value
+  if (!c || c.src_host_id === c.dst_host_id) return null
+  const onCanvas = topology.nodesByHostId
+  if (!onCanvas.has(c.src_host_id) || !onCanvas.has(c.dst_host_id)) return null
+  return [c.src_host_id, c.dst_host_id]
+})
 
 let requestSeq = 0
 
@@ -100,6 +115,12 @@ function openHost(hostId: number) {
         <CrossZoneBadge v-if="edge?.crossZone" />
       </div>
     </template>
+
+    <!-- What can be done with the conversation. It stays put while the rest
+         scrolls, and its menu opens over the rest. -->
+    <div v-if="connection && linkEnds" class="border-b border-border px-4 py-2.5">
+      <HighlightMenu align="left" :target="{ link: linkEnds }" />
+    </div>
 
     <div v-if="connection" class="flex-1 overflow-y-auto">
       <PanelSection>

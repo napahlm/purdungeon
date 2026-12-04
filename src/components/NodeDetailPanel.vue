@@ -2,10 +2,11 @@
 import { ref, computed, watch } from 'vue'
 import { useTopologyStore } from '@/stores/topology'
 import { useAppStore } from '@/stores/app'
-import { useTauri } from '@/composables/useTauri'
+import { humanizeError, useTauri } from '@/composables/useTauri'
 import type {
   Evidence,
   HostDetail,
+  Mark,
   ModbusHostActivity,
   Role,
   ServiceInfo,
@@ -19,10 +20,14 @@ import PanelSection from './ui/PanelSection.vue'
 import DetailRow from './ui/DetailRow.vue'
 import SelectMenu from './ui/SelectMenu.vue'
 import WriteBadge from './ui/WriteBadge.vue'
+import ChipButton from './ui/ChipButton.vue'
+import Icon from './ui/Icon.vue'
+import HighlightMenu from './HighlightMenu.vue'
 
 const topology = useTopologyStore()
 const appStore = useAppStore()
-const { getHostDetail, getModbusHostActivity, setRoleOverride, setLevelOverride } = useTauri()
+const { getHostDetail, getModbusHostActivity, setRoleOverride, setLevelOverride, setHostMark } =
+  useTauri()
 
 const detail = ref<HostDetail | null>(null)
 const modbus = ref<ModbusHostActivity | null>(null)
@@ -170,6 +175,42 @@ async function onLevelChange(value: string) {
   topology.refreshHost({ ...host.value })
 }
 
+// ── Greying out and hiding ──────────────────────────────────────────────
+
+// The device as the canvas has it. After a change the canvas is told first,
+// and the panel's own copy is a moment older until it has been fetched again.
+const drawn = computed(() =>
+  host.value ? (topology.hostsById.get(host.value.id) ?? host.value) : null,
+)
+/** What the user set on this device itself. */
+const mark = computed(() => drawn.value?.mark ?? null)
+/** How the device is drawn when that is not its own mark's doing: the files
+ *  it is known from are greyed out or hidden, and it goes with them. */
+const displayFromFiles = computed(() => {
+  const display = drawn.value?.display ?? 'shown'
+  return display !== 'shown' && display !== mark.value ? display : null
+})
+
+const marking = ref(false)
+const markProblem = ref<string | null>(null)
+
+async function setMark(next: Mark | null) {
+  if (!host.value || marking.value) return
+  const id = host.value.id
+  marking.value = true
+  markProblem.value = null
+  try {
+    await setHostMark([id], next)
+    // A hidden device is off the canvas, so there is nothing left to have a
+    // panel open on. The Highlights tab lists it, to bring back.
+    if (next === 'hidden' && topology.selectedNodeId === id) close()
+  } catch (e) {
+    markProblem.value = humanizeError(e instanceof Error ? e.message : String(e))
+  } finally {
+    marking.value = false
+  }
+}
+
 function registerRange(start: number, quantity: number): string {
   return quantity > 1 ? `${start}-${start + quantity - 1}` : String(start)
 }
@@ -196,6 +237,53 @@ function close() {
         </h2>
       </div>
     </template>
+
+    <!-- What can be done with the device. It stays put while the rest
+         scrolls, and its menu opens over the rest. -->
+    <div v-if="detail && host && !loading && !error" class="border-b border-border px-4 py-2.5">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <ChipButton
+          :pressed="mark === 'dimmed'"
+          :disabled="marking"
+          :title="
+            mark === 'dimmed'
+              ? 'Greyed out. Click to show it as usual again.'
+              : 'Grey this device out on the canvas'
+          "
+          @click="setMark(mark === 'dimmed' ? null : 'dimmed')"
+        >
+          <Icon name="dim" />
+          Grey out
+        </ChipButton>
+        <ChipButton
+          :pressed="mark === 'hidden'"
+          :disabled="marking"
+          :title="
+            mark === 'hidden'
+              ? 'Hidden. Click to show it on the canvas again.'
+              : 'Take this device off the canvas. It is listed under Highlights, in the sidebar, to bring back.'
+          "
+          @click="setMark(mark === 'hidden' ? null : 'hidden')"
+        >
+          <Icon :name="mark === 'hidden' ? 'eyeOff' : 'eye'" />
+          Hide
+        </ChipButton>
+        <HighlightMenu class="ml-auto" :target="{ hostId: host.id }" />
+      </div>
+      <p v-if="displayFromFiles" class="mt-2 text-xs leading-relaxed text-text-muted">
+        {{ displayFromFiles === 'hidden' ? 'Hidden' : 'Greyed out' }} because the files it comes
+        from are.
+        <button
+          class="text-accent underline decoration-accent/40 underline-offset-2 transition-colors hover:text-text-primary"
+          @click="appStore.openSidebar('files')"
+        >
+          Show the files
+        </button>
+      </p>
+      <p v-if="markProblem" role="alert" class="mt-2 text-xs leading-relaxed text-alert">
+        {{ markProblem }}
+      </p>
+    </div>
 
     <div v-if="loading" class="flex flex-1 items-center justify-center text-sm text-text-muted">
       Loading…

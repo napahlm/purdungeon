@@ -8,6 +8,7 @@ import DetailPanel from './ui/DetailPanel.vue'
 import PanelSection from './ui/PanelSection.vue'
 import DetailRow from './ui/DetailRow.vue'
 import CrossZoneBadge from './ui/CrossZoneBadge.vue'
+import HighlightMenu from './HighlightMenu.vue'
 
 const topology = useTopologyStore()
 
@@ -90,6 +91,12 @@ function close() {
         <CrossZoneBadge v-if="link?.crossZone" />
       </div>
     </template>
+
+    <!-- What can be done with the link. It stays put while the rest
+         scrolls, and its menu opens over the rest. -->
+    <div v-if="link" class="border-b border-border px-4 py-2.5">
+      <HighlightMenu align="left" :target="{ link: [link.source.host.id, link.target.host.id] }" />
+    </div>
 
     <div v-if="link" class="flex-1 overflow-y-auto">
       <PanelSection>
