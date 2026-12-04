@@ -3,8 +3,8 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-use std::net::Ipv6Addr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use common::{
@@ -195,23 +195,29 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-/// The capture is also kept as a file, for the `dump` example and for the
-/// project fixture below. It must stay what its builder writes.
+/// The captures are also kept as files, for the `dump` example and for the
+/// project fixture below. They must stay what their builders write.
 #[test]
-fn the_dual_stack_capture_is_what_its_builder_writes() {
-    let path = fixture("links/dual-stack.pcap");
-    let bytes = write_pcap(&dual_stack_capture());
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &bytes).unwrap();
-        return;
+fn the_captures_are_what_their_builders_write() {
+    let kept = [
+        ("links/dual-stack.pcap", dual_stack_capture()),
+        ("links/busy-network.pcap", busy_network_capture().0),
+    ];
+    for (name, frames) in kept {
+        let path = fixture(name);
+        let bytes = write_pcap(&frames);
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &bytes).unwrap();
+            continue;
+        }
+        let committed = std::fs::read(&path)
+            .unwrap_or_else(|_| panic!("missing {}; run `just golden-update`", path.display()));
+        assert!(
+            committed == bytes,
+            "{} no longer matches its builder; run `just golden-update`",
+            path.display()
+        );
     }
-    let committed = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("missing {}; run `just golden-update`", path.display()));
-    assert!(
-        committed == bytes,
-        "{} no longer matches dual_stack_capture(); run `just golden-update`",
-        path.display()
-    );
 }
 
 /// A project saved before devices were joined across IPv4 and IPv6 (schema
@@ -306,6 +312,159 @@ fn a_dual_stack_network_captured_live_comes_out_the_same() {
         )
     };
     assert_eq!(totals(&session), totals(&from_file));
+}
+
+/// The same kind of network at the size a real capture has: a router and
+/// twenty devices, most of them speaking both IPv4 and IPv6, each reaching
+/// three addresses out on the Internet through the router and a few talking
+/// to the file server next to them. Returned with the outside addresses the
+/// devices reached.
+fn busy_network_capture() -> (Vec<(f64, Vec<u8>)>, BTreeSet<String>) {
+    let mac = |n: u8| [0x02, 0x00, 0x5e, 0x10, 0x00, n];
+    let v4 = |n: u8| [10, 10, 10, n];
+    let global = |n: u8| v6(&format!("2001:db8:10::{n:x}"));
+    let server = 20u8;
+
+    let mut reached = BTreeSet::new();
+    let mut frames = vec![
+        router_advertisement(ROUTER_MAC, v6("fe80::1"), v6("2001:db8:10::"), 64),
+        arp_frame(true, (ROUTER, ROUTER_MAC), (v4(server), mac(server)), None),
+    ];
+    for n in 20..40u8 {
+        // The last two are gadgets that only speak IPv6.
+        let has_v4 = n < 38;
+        let has_global = !has_v4 || n % 2 == 0;
+        if has_v4 {
+            frames.push(arp_frame(false, (v4(n), mac(n)), (ROUTER, [0; 6]), None));
+        }
+        if !has_v4 || n % 3 != 0 {
+            frames.push(udp6_packet(
+                mac(n),
+                [0x33, 0x33, 0, 0, 0, 0xfb],
+                v6(&format!("fe80::{n:x}")),
+                v6("ff02::fb"),
+                5353,
+                5353,
+                &[0; 12],
+            ));
+        }
+        if has_global {
+            frames.push(neighbor_advertisement(mac(n), global(n)));
+        }
+        for k in 0..3u8 {
+            // Thirty addresses out there: twenty IPv4, ten IPv6.
+            let pick = (usize::from(n) * 7 + usize::from(k) * 11) % 30;
+            let port = 50_000 + u16::from(n) * 10 + u16::from(k);
+            let over_v6 = has_global && (pick >= 20 || !has_v4);
+            if over_v6 {
+                let there = v6(&format!("2001:db8:ffff::{:x}", 0x100 + pick % 10));
+                reached.insert(Ipv6Addr::from(there).to_string());
+                frames.push(tcp6_packet(
+                    mac(n),
+                    ROUTER_MAC,
+                    global(n),
+                    there,
+                    port,
+                    443,
+                    &[1],
+                ));
+                frames.push(tcp6_packet(
+                    ROUTER_MAC,
+                    mac(n),
+                    there,
+                    global(n),
+                    443,
+                    port,
+                    &[2],
+                ));
+            } else {
+                let there = [203, 0, 113, 10 + (pick % 20) as u8];
+                reached.insert(Ipv4Addr::from(there).to_string());
+                frames.push(tcp_packet(
+                    mac(n),
+                    ROUTER_MAC,
+                    v4(n),
+                    there,
+                    port,
+                    443,
+                    &[1],
+                ));
+                frames.push(tcp_packet(
+                    ROUTER_MAC,
+                    mac(n),
+                    there,
+                    v4(n),
+                    443,
+                    port,
+                    &[2],
+                ));
+            }
+        }
+        // Every fourth device keeps its files on the server.
+        if has_v4 && n != server && n % 4 == 0 {
+            frames.push(tcp_packet(
+                mac(n),
+                mac(server),
+                v4(n),
+                v4(server),
+                51_000 + u16::from(n),
+                445,
+                &[3],
+            ));
+        }
+    }
+    let frames = frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, frame)| (BASE_TS + i as f64 * 0.25, frame))
+        .collect();
+    (frames, reached)
+}
+
+/// A capture of one busy network is one network: every device whole and in
+/// it, the router the only device that leads anywhere, and every address
+/// outside reached through that router. This is the picture that came out as
+/// three bubbles and a line per address.
+#[test]
+fn a_busy_network_is_one_link_with_one_way_out() {
+    let (frames, reached) = busy_network_capture();
+    let (session, _) = import_bytes("busy-network", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+
+    let inside: Vec<&Host> = devices.values().filter(|d| !d.is_external).collect();
+    assert_eq!(inside.len(), 21, "the router and twenty devices");
+    for device in &inside {
+        let address = device.ip_address.as_deref().unwrap();
+        assert_eq!(device.networks, ["10.10.10.0/24"], "{address}");
+        assert_eq!(device.via, None, "{address}");
+        // Nobody is left as a bare link-local address beside its device.
+        assert!(!address.starts_with("fe80"), "{address}");
+    }
+
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "10.10.10.0/24");
+    assert_eq!(networks[0].also, ["2001:db8:10::/64"]);
+    assert_eq!(networks[0].devices, 21);
+
+    let leading: Vec<(&str, &[String])> = inside
+        .iter()
+        .filter(|d| !d.gateway_to.is_empty())
+        .map(|d| (d.ip_address.as_deref().unwrap(), d.gateway_to.as_slice()))
+        .collect();
+    assert_eq!(leading, [("10.10.10.1", &["external".to_string()][..])]);
+
+    let router = devices["10.10.10.1"].id;
+    let outside: BTreeSet<String> = devices
+        .values()
+        .filter(|d| d.is_external)
+        .map(|d| {
+            assert_eq!(d.via, Some(router), "{:?}", d.ip_address);
+            d.ip_address.clone().unwrap()
+        })
+        .collect();
+    assert_eq!(outside, reached);
+    assert!(outside.len() > 20, "{}", outside.len());
 }
 
 /// The same network before anything says which IPv6 range is on the link:
