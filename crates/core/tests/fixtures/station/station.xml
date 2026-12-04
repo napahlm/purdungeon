@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.94 scan initiated Mon Nov  2 09:14:07 2026 as: nmap -sS -sV -O -&#45;script default,s7-info,modbus-discover -oA station 192.168.20.0/24 -->
+<nmaprun scanner="nmap" args="nmap -sS -sV -O -&#45;script default,s7-info,modbus-discover -oA station 192.168.20.0/24" start="1793610847" startstr="Mon Nov  2 09:14:07 2026" version="7.94" xmloutputversion="1.05">
+<scaninfo type="syn" protocol="tcp" numservices="1000" services="1,3-4,6-7,9,13,17,19-26,30,32-33,37,42-43,49,53,70,79-85,88-90,99-100,102,106,109-111,113,119,125,135,139,143-144,146,161,163,179,199,211-212,222,254-256,259,264,280,301,306,311,340,366,389,406-407,416-417,425,427,443-445,458,464-465,481,497,500,502,512-515,524,541,543-545,548,554-555,563,587,593,616-617,625,631,636,646,648,666-668,683,687,691,700,705,711,714,720,722,726,749,765,777,783,787,800-801,808,843,873,880,888,898,900-903,911-912,981,987,990,992-993,995,999-1002,1007,1009-1011,1021-1100,5432,5900,8086,44818"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<hosthint><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.1" addrtype="ipv4"/>
+<address addr="00:0D:B9:4A:10:01" addrtype="mac" vendor="PC Engines GmbH"/>
+<hostnames>
+</hostnames>
+</hosthint>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.1" addrtype="ipv4"/>
+<address addr="00:0D:B9:4A:10:01" addrtype="mac" vendor="PC Engines GmbH"/>
+<hostnames>
+<hostname name="fw-ps4.station.example" type="PTR"/>
+</hostnames>
+<ports><extraports state="filtered" count="998">
+<extrareasons reason="no-response" count="998" proto="tcp" ports="1,3-4,6-7,9,13,17,19-21,23-26"/>
+</extraports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ssh" product="OpenSSH" version="9.3" extrainfo="protocol 2.0" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:9.3</cpe></service><script id="ssh-hostkey" output="&#xa;  256 3b:5e:0c:91:aa:17:42:d0:6e:55:f1:08:9b:73:2a:c2 (ECDSA)&#xa;  256 7a:10:c4:6d:02:be:93:5f:e1:44:38:d7:0a:6c:59:11 (ED25519)"><table>
+<elem key="type">ecdsa-sha2-nistp256</elem>
+<elem key="bits">256</elem>
+<elem key="fingerprint">3b5e0c91aa1742d06e55f1089b732ac2</elem>
+</table>
+<table>
+<elem key="type">ssh-ed25519</elem>
+<elem key="bits">256</elem>
+<elem key="fingerprint">7a10c46d02be935fe14438d70a6c5911</elem>
+</table>
+</script></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" product="nginx" tunnel="ssl" method="probed" conf="10"><cpe>cpe:/a:igor_sysoev:nginx</cpe></service><script id="http-title" output="Login"><elem key="title">Login</elem>
+</script><script id="ssl-cert" output="Subject: commonName=fw-ps4.station.example/organizationName=Example Waterworks&#xa;Subject Alternative Name: DNS:fw-ps4.station.example&#xa;Not valid before: 2025-01-01T00:00:00&#xa;Not valid after:  2027-01-01T00:00:00"><table key="subject">
+<elem key="commonName">fw-ps4.station.example</elem>
+<elem key="organizationName">Example Waterworks</elem>
+</table>
+<table key="validity">
+<elem key="notBefore">2025-01-01T00:00:00</elem>
+<elem key="notAfter">2027-01-01T00:00:00</elem>
+</table>
+<elem key="state">valid</elem>
+</script><script id="http-server-header" output="nginx"><elem>nginx</elem>
+</script></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="22"/>
+<osmatch name="FreeBSD 13.0-RELEASE" accuracy="93" line="27421"><osclass type="general purpose" vendor="FreeBSD" osfamily="FreeBSD" osgen="13.X" accuracy="93"><cpe>cpe:/o:freebsd:freebsd:13</cpe></osclass></osmatch>
+<osmatch name="FreeBSD 12.2-RELEASE" accuracy="90" line="26936"><osclass type="general purpose" vendor="FreeBSD" osfamily="FreeBSD" osgen="12.X" accuracy="90"><cpe>cpe:/o:freebsd:freebsd:12</cpe></osclass></osmatch>
+<osmatch name="OpenBSD 6.8" accuracy="87" line="88012"><osclass type="firewall" vendor="OpenBSD" osfamily="OpenBSD" osgen="6.X" accuracy="87"><cpe>cpe:/o:openbsd:openbsd:6</cpe></osclass></osmatch>
+</os>
+<uptime seconds="3628800" lastboot="Mon Sep 21 09:21:29 2026"/>
+<distance value="1"/>
+<tcpsequence index="261" difficulty="Good luck!" values="A1B2C3D4,B2C3D4E5,C3D4E5F6,D4E5F6A7,E5F6A7B8,F6A7B8C9"/>
+<ipidsequence class="Randomized" values="1A2B,3C4D,5E6F,7081,92A3,B4C5"/>
+<tcptssequence class="1000HZ" values="D8A1B2C3,D8A1B427,D8A1B48B,D8A1B4EF,D8A1B553,D8A1B5B7"/>
+<times srtt="310" rttvar="120" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.10" addrtype="ipv4"/>
+<address addr="28:63:36:8A:20:10" addrtype="mac" vendor="Siemens AG"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="closed" count="997">
+<extrareasons reason="reset" count="997" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="30"/><service name="http" product="Siemens SIMATIC S7-1200 PLC httpd" devicetype="specialized" method="probed" conf="10"><cpe>cpe:/h:siemens:simatic_s7-1200</cpe></service><script id="http-title" output="Site doesn&apos;t have a title (text/html)."></script></port>
+<port protocol="tcp" portid="102"><state state="open" reason="syn-ack" reason_ttl="30"/><service name="iso-tsap" product="Siemens S7 PLC" devicetype="specialized" method="probed" conf="10"><cpe>cpe:/h:siemens:simatic_s7-1200</cpe></service><script id="s7-info" output="&#xa;  Module: 6ES7 214-1AG40-0XB0 &#xa;  Basic Hardware: 6ES7 214-1AG40-0XB0 &#xa;  Version: 4.2.3&#xa;  System Name: S71200-PUMP1&#xa;  Module Type: CPU 1214C DC/DC/DC&#xa;  Serial Number: S V-J5K812342020&#xa;  Plant Identification: PS4&#xa;  Copyright: Original Siemens Equipment"><elem key="Module">6ES7 214-1AG40-0XB0 </elem>
+<elem key="Basic Hardware">6ES7 214-1AG40-0XB0 </elem>
+<elem key="Version">4.2.3</elem>
+<elem key="System Name">S71200-PUMP1</elem>
+<elem key="Module Type">CPU 1214C DC/DC/DC</elem>
+<elem key="Serial Number">S V-J5K812342020</elem>
+<elem key="Plant Identification">PS4</elem>
+<elem key="Copyright">Original Siemens Equipment</elem>
+</script></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="30"/><service name="https" method="table" conf="3"/></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="80"/>
+<portused state="closed" proto="tcp" portid="1"/>
+<portused state="closed" proto="udp" portid="33712"/>
+<osmatch name="Siemens SIMATIC S7-1200 PLC" accuracy="100" line="96210"><osclass type="specialized" vendor="Siemens" osfamily="embedded" accuracy="100"><cpe>cpe:/h:siemens:simatic_s7-1200</cpe></osclass></osmatch>
+</os>
+<distance value="1"/>
+<tcpsequence index="25" difficulty="Good luck!" values="1C2D3E4F,1C2D3E50,1C2D3E51,1C2D3E52,1C2D3E53,1C2D3E54"/>
+<ipidsequence class="Incremental" values="1,2,3,4,5,6"/>
+<tcptssequence class="none returned (unsupported)"/>
+<times srtt="420" rttvar="150" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.11" addrtype="ipv4"/>
+<address addr="00:80:F4:1B:20:11" addrtype="mac" vendor="Telemecanique Electrique"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="closed" count="997">
+<extrareasons reason="reset" count="997" proto="tcp" ports="1,3-4,6-7,9,13,17,19-20,22-26"/>
+</extraports>
+<port protocol="tcp" portid="21"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ftp" product="VxWorks ftpd" version="6.4" ostype="VxWorks" method="probed" conf="10"><cpe>cpe:/o:windriver:vxworks</cpe></service><script id="ftp-anon" output="got code 500 &quot;Unknown command&quot;."/></port>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" product="Schneider Electric Modicon M340 httpd" extrainfo="BMX P34 2020" devicetype="specialized" method="probed" conf="10"/><script id="http-title" output="Schneider Electric Web Server&#xa;Requested resource was /html/english/home/index.htm"><elem key="title">Schneider Electric Web Server</elem>
+<elem key="redirect_url">/html/english/home/index.htm</elem>
+</script></port>
+<port protocol="tcp" portid="502"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="modbus" product="Modbus TCP" method="probed" conf="10"/><script id="modbus-discover" output="&#xa;  sid 0x1: &#xa;    Slave ID data: \x00\x00\xFFBMX P34 2020\x00&#xa;    Device identification: Schneider Electric BMX P34 2020 v2.70&#xa;  sid 0xff: &#xa;    error: GATEWAY TARGET DEVICE FAILED TO RESPONSE"><table key="sid 0x1">
+<elem key="Slave ID data">\x00\x00\xFFBMX P34 2020\x00</elem>
+<elem key="Device identification">Schneider Electric BMX P34 2020 v2.70</elem>
+</table>
+<table key="sid 0xff">
+<elem key="error">GATEWAY TARGET DEVICE FAILED TO RESPONSE</elem>
+</table>
+</script></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="21"/>
+<portused state="closed" proto="tcp" portid="1"/>
+<osmatch name="Wind River VxWorks 6.4" accuracy="96" line="111020"><osclass type="specialized" vendor="Wind River" osfamily="VxWorks" accuracy="96"><cpe>cpe:/o:windriver:vxworks:6.4</cpe></osclass></osmatch>
+<osmatch name="Schneider Electric Modicon M340 PLC" accuracy="94" line="92110"><osclass type="specialized" vendor="Schneider Electric" osfamily="embedded" accuracy="94"><cpe>cpe:/h:schneider-electric:modicon_m340</cpe></osclass></osmatch>
+</os>
+<distance value="1"/>
+<times srtt="390" rttvar="140" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.20" addrtype="ipv4"/>
+<address addr="00:0C:29:5E:20:14" addrtype="mac" vendor="VMware"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="closed" count="995">
+<extrareasons reason="reset" count="995" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+<port protocol="tcp" portid="135"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="msrpc" product="Microsoft Windows RPC" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service></port>
+<port protocol="tcp" portid="139"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="netbios-ssn" product="Microsoft Windows netbios-ssn" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service></port>
+<port protocol="tcp" portid="445"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="microsoft-ds" product="Windows 10 Enterprise 19045 microsoft-ds" extrainfo="workgroup: WORKGROUP" hostname="HMI-PS4" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service></port>
+<port protocol="tcp" portid="3389"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="ms-wbt-server" product="Microsoft Terminal Services" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service><script id="rdp-ntlm-info" output="&#xa;  Target_Name: HMI-PS4&#xa;  NetBIOS_Domain_Name: HMI-PS4&#xa;  NetBIOS_Computer_Name: HMI-PS4&#xa;  DNS_Domain_Name: HMI-PS4&#xa;  DNS_Computer_Name: HMI-PS4&#xa;  Product_Version: 10.0.19041&#xa;  System_Time: 2026-11-02T09:16:40+00:00"><elem key="Target_Name">HMI-PS4</elem>
+<elem key="NetBIOS_Domain_Name">HMI-PS4</elem>
+<elem key="NetBIOS_Computer_Name">HMI-PS4</elem>
+<elem key="DNS_Domain_Name">HMI-PS4</elem>
+<elem key="DNS_Computer_Name">HMI-PS4</elem>
+<elem key="Product_Version">10.0.19041</elem>
+<elem key="System_Time">2026-11-02T09:16:40+00:00</elem>
+</script></port>
+<port protocol="tcp" portid="5900"><state state="open" reason="syn-ack" reason_ttl="128"/><service name="vnc" product="VNC" extrainfo="protocol 3.8" method="probed" conf="10"/><script id="vnc-info" output="&#xa;  Protocol version: 3.8&#xa;  Security types: &#xa;    VNC Authentication (2)&#xa;    Tight (16)"><elem key="Protocol version">3.8</elem>
+<table key="Security types">
+<table>
+<elem key="name">VNC Authentication</elem>
+<elem key="type">2</elem>
+</table>
+</table>
+</script></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="135"/>
+<portused state="closed" proto="tcp" portid="1"/>
+<portused state="closed" proto="udp" portid="40911"/>
+<osmatch name="Microsoft Windows 10 1809 - 21H2" accuracy="100" line="76823"><osclass type="general purpose" vendor="Microsoft" osfamily="Windows" osgen="10" accuracy="100"><cpe>cpe:/o:microsoft:windows_10</cpe></osclass></osmatch>
+</os>
+<uptime seconds="431982" lastboot="Wed Oct 28 09:21:49 2026"/>
+<distance value="1"/>
+<tcpsequence index="258" difficulty="Good luck!" values="5F6A7B8C,6A7B8C9D,7B8C9DAE,8C9DAEBF,9DAEBFC0,AEBFC0D1"/>
+<ipidsequence class="Incremental" values="6A01,6A02,6A03,6A04,6A05,6A06"/>
+<tcptssequence class="1000HZ" values="19BF8A2,19BF906,19BF96A,19BF9CE,19BFA32,19BFA96"/>
+<hostscript><script id="smb-os-discovery" output="&#xa;  OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)&#xa;  OS CPE: cpe:/o:microsoft:windows_10::-&#xa;  Computer name: HMI-PS4&#xa;  NetBIOS computer name: HMI-PS4\x00&#xa;  Workgroup: WORKGROUP\x00&#xa;  System time: 2026-11-02T10:16:44+01:00&#xa;"><elem key="os">Windows 10 Enterprise 19045</elem>
+<elem key="lanmanager">Windows 10 Enterprise 6.3</elem>
+<elem key="server">HMI-PS4\x00</elem>
+<elem key="date">2026-11-02T10:16:44+01:00</elem>
+<elem key="fqdn">HMI-PS4</elem>
+<elem key="domain_dns">HMI-PS4</elem>
+<elem key="workgroup">WORKGROUP\x00</elem>
+<elem key="cpe">cpe:/o:microsoft:windows_10::-</elem>
+</script><script id="nbstat" output="NetBIOS name: HMI-PS4, NetBIOS user: &lt;unknown&gt;, NetBIOS MAC: 00:0c:29:5e:20:14 (VMware)"/><script id="smb2-security-mode" output="&#xa;  3:1:1: &#xa;    Message signing enabled but not required"><table key="3:1:1">
+<elem>Message signing enabled but not required</elem>
+</table>
+</script><script id="clock-skew" output="mean: -19m59s, deviation: 34m37s, median: 0s"><elem key="mean">-1199</elem>
+<elem key="stddev">2077</elem>
+<elem key="median">0</elem>
+</script></hostscript><times srtt="280" rttvar="90" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.30" addrtype="ipv4"/>
+<address addr="00:50:56:9C:20:30" addrtype="mac" vendor="VMware"/>
+<hostnames>
+<hostname name="hist-ps4.station.example" type="PTR"/>
+</hostnames>
+<ports><extraports state="closed" count="997">
+<extrareasons reason="reset" count="997" proto="tcp" ports="1,3-4,6-7,9,13,17,19-21,23-26"/>
+</extraports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="ssh" product="OpenSSH" version="8.9p1 Ubuntu 3ubuntu0.6" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:8.9p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service><script id="ssh-hostkey" output="&#xa;  256 c1:0d:77:5a:e4:9f:20:b3:16:8c:fd:42:6b:90:3e:a5 (ECDSA)&#xa;  256 0f:92:ab:3c:d1:65:e8:47:7b:2a:c9:10:54:de:86:f3 (ED25519)"/></port>
+<port protocol="tcp" portid="5432"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="postgresql" product="PostgreSQL DB" version="14.2 - 14.9" method="probed" conf="10"><cpe>cpe:/a:postgresql:postgresql:14</cpe></service></port>
+<port protocol="tcp" portid="8086"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" product="InfluxDB http admin" version="1.8.10" method="probed" conf="10"><cpe>cpe:/a:influxdata:influxdb:1.8.10</cpe></service><script id="http-title" output="Site doesn&apos;t have a title (text/plain; charset=utf-8)."></script></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="22"/>
+<portused state="closed" proto="tcp" portid="1"/>
+<portused state="closed" proto="udp" portid="35521"/>
+<osmatch name="Linux 4.15 - 5.8" accuracy="100" line="67250"><osclass type="general purpose" vendor="Linux" osfamily="Linux" osgen="4.X" accuracy="100"><cpe>cpe:/o:linux:linux_kernel:4</cpe></osclass><osclass type="general purpose" vendor="Linux" osfamily="Linux" osgen="5.X" accuracy="100"><cpe>cpe:/o:linux:linux_kernel:5</cpe></osclass></osmatch>
+</os>
+<uptime seconds="1066543" lastboot="Wed Oct 21 01:05:48 2026"/>
+<distance value="1"/>
+<tcpsequence index="260" difficulty="Good luck!" values="2B3C4D5E,3C4D5E6F,4D5E6F70,5E6F7081,6F708192,708192A3"/>
+<ipidsequence class="All zeros" values="0,0,0,0,0,0"/>
+<tcptssequence class="1000HZ" values="3F91A2B3,3F91A317,3F91A37B,3F91A3DF,3F91A443,3F91A4A7"/>
+<times srtt="300" rttvar="100" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793611290"><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.168.20.40" addrtype="ipv4"/>
+<address addr="00:A0:45:7B:20:40" addrtype="mac" vendor="Phoenix Contact Electronics GmbH"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="closed" count="997">
+<extrareasons reason="reset" count="997" proto="tcp" ports="1,3-4,6-7,9,13,17,19-22,24-26"/>
+</extraports>
+<port protocol="tcp" portid="23"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="telnet" method="table" conf="3"/></port>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" product="GoAhead WebServer" method="probed" conf="10"><cpe>cpe:/a:goahead:goahead_webserver</cpe></service><script id="http-title" output="FL SWITCH 2208 - Login"><elem key="title">FL SWITCH 2208 - Login</elem>
+</script><script id="http-server-header" output="GoAhead-Webs"><elem>GoAhead-Webs</elem>
+</script></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="64"/><service name="http" product="GoAhead WebServer" tunnel="ssl" method="probed" conf="10"><cpe>cpe:/a:goahead:goahead_webserver</cpe></service></port>
+</ports>
+<os><portused state="open" proto="tcp" portid="23"/>
+<portused state="closed" proto="tcp" portid="1"/>
+</os>
+<distance value="1"/>
+<times srtt="510" rttvar="200" to="100000"/>
+</host>
+<host starttime="1793610848" endtime="1793610849"><status state="up" reason="localhost-response" reason_ttl="0"/>
+<address addr="192.168.20.200" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="closed" count="1000">
+<extrareasons reason="reset" count="1000" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+</ports>
+<os><portused state="closed" proto="tcp" portid="1"/>
+<portused state="closed" proto="udp" portid="31337"/>
+</os>
+<distance value="0"/>
+<times srtt="12" rttvar="4" to="100000"/>
+</host>
+<runstats><finished time="1793611291" timestr="Mon Nov  2 09:21:31 2026" summary="Nmap done at Mon Nov  2 09:21:31 2026; 256 IP addresses (7 hosts up) scanned in 444.12 seconds" elapsed="444.12" exit="success"/><hosts up="7" down="249" total="256"/>
+</runstats>
+</nmaprun>

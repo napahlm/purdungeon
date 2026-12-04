@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.94 scan initiated Tue Nov  3 14:02:10 2026 as: nmap -sT -sV -Pn -&#45;traceroute -oX office.xml 192.168.20.10 192.168.20.11 192.168.20.20 192.168.20.30 -->
+<nmaprun scanner="nmap" args="nmap -sT -sV -Pn -&#45;traceroute -oX office.xml 192.168.20.10 192.168.20.11 192.168.20.20 192.168.20.30" start="1793714530" startstr="Tue Nov  3 14:02:10 2026" version="7.94" xmloutputversion="1.05">
+<scaninfo type="connect" protocol="tcp" numservices="1000" services="1,3-4,6-7,9,13,17,19-26,30,32-33,37,42-43,49,53,70,79-85,88-90,99-100,102,106,109-111,113,119,125,135,139,143-144,146,161,163,179,199,211-212,222,254-256,259,264,280,301,306,311,340,366,389,406-407,416-417,425,427,443-445,458,464-465,481,497,500,502,512-515,524,541,543-545,548,554-555,563,587,593,616-617,625,631,636,646,648,666-668,683,687,691,700,705,711,714,720,722,726,749,765,777,783,787,800-801,808,843,873,880,888,898,900-903,911-912,981,987,990,992-993,995,999-1002,1007,1009-1011,1021-1100,5432,5900,8086,44818"/>
+<verbose level="0"/>
+<debugging level="0"/>
+<host starttime="1793714530" endtime="1793714624"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="192.168.20.10" addrtype="ipv4"/>
+<hostnames>
+<hostname name="plc-pump1.station.example" type="PTR"/>
+</hostnames>
+<ports><extraports state="filtered" count="999">
+<extrareasons reason="no-response" count="999" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+<port protocol="tcp" portid="102"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="iso-tsap" product="Siemens S7 PLC" devicetype="specialized" method="probed" conf="10"><cpe>cpe:/h:siemens:simatic_s7-1200</cpe></service></port>
+</ports>
+<trace port="102" proto="tcp">
+<hop ttl="1" ipaddr="10.10.0.1" rtt="0.61" host="gw-office.station.example"/>
+<hop ttl="2" ipaddr="192.168.20.1" rtt="1.12" host="fw-ps4.station.example"/>
+<hop ttl="3" ipaddr="192.168.20.10" rtt="1.58" host="plc-pump1.station.example"/>
+</trace>
+<times srtt="1580" rttvar="420" to="100000"/>
+</host>
+<host starttime="1793714530" endtime="1793714624"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="192.168.20.11" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="filtered" count="999">
+<extrareasons reason="no-response" count="999" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+<port protocol="tcp" portid="502"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="mbap" method="table" conf="3"/></port>
+</ports>
+<trace port="502" proto="tcp">
+<hop ttl="1" ipaddr="10.10.0.1" rtt="0.58" host="gw-office.station.example"/>
+<hop ttl="2" ipaddr="192.168.20.1" rtt="1.09" host="fw-ps4.station.example"/>
+<hop ttl="3" ipaddr="192.168.20.11" rtt="1.49"/>
+</trace>
+<times srtt="1490" rttvar="390" to="100000"/>
+</host>
+<host starttime="1793714530" endtime="1793714624"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="192.168.20.20" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+<ports><extraports state="filtered" count="999">
+<extrareasons reason="no-response" count="999" proto="tcp" ports="1,3-4,6-7,9,13,17,19-26"/>
+</extraports>
+<port protocol="tcp" portid="3389"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ms-wbt-server" product="Microsoft Terminal Services" ostype="Windows" method="probed" conf="10"><cpe>cpe:/o:microsoft:windows</cpe></service></port>
+</ports>
+<trace port="3389" proto="tcp">
+<hop ttl="1" ipaddr="10.10.0.1" rtt="0.60" host="gw-office.station.example"/>
+<hop ttl="2" ipaddr="192.168.20.1" rtt="1.10" host="fw-ps4.station.example"/>
+<hop ttl="3" ipaddr="192.168.20.20" rtt="1.41"/>
+</trace>
+<times srtt="1410" rttvar="350" to="100000"/>
+</host>
+<host starttime="1793714530" endtime="1793714624"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="192.168.20.30" addrtype="ipv4"/>
+<hostnames>
+<hostname name="hist-ps4.station.example" type="PTR"/>
+</hostnames>
+<ports><extraports state="filtered" count="997">
+<extrareasons reason="no-response" count="997" proto="tcp" ports="1,3-4,6-7,9,13,17,19-21,23-26"/>
+</extraports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ssh" product="OpenSSH" version="8.9p1 Ubuntu 3ubuntu0.6" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" method="probed" conf="10"><cpe>cpe:/a:openbsd:openssh:8.9p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service></port>
+<port protocol="tcp" portid="443"><state state="closed" reason="conn-refused" reason_ttl="0"/><service name="https" method="table" conf="3"/></port>
+<port protocol="tcp" portid="8086"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="http" product="InfluxDB http admin" version="1.8.10" method="probed" conf="10"><cpe>cpe:/a:influxdata:influxdb:1.8.10</cpe></service></port>
+<port protocol="tcp" portid="9090"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="zeus-admin" servicefp="SF-Port9090-TCP:V=7.94%I=7%D=11/3%Time=6729762A%P=x86_64-pc-linux-gnu%r(GetRequest,5E,&quot;HTTP/1\.0\x20302\x20Found\r\nLocation:\x20/graph\r\n\r\n&quot;);" method="table" conf="3"/></port>
+</ports>
+<trace port="22" proto="tcp">
+<hop ttl="1" ipaddr="10.10.0.1" rtt="0.57" host="gw-office.station.example"/>
+<hop ttl="2" ipaddr="192.168.20.1" rtt="1.07" host="fw-ps4.station.example"/>
+<hop ttl="3" ipaddr="192.168.20.30" rtt="1.33" host="hist-ps4.station.example"/>
+</trace>
+<times srtt="1330" rttvar="310" to="100000"/>
+</host>
+<runstats><finished time="1793714625" timestr="Tue Nov  3 14:03:45 2026" summary="Nmap done at Tue Nov  3 14:03:45 2026; 4 IP addresses (4 hosts up) scanned in 95.41 seconds" elapsed="95.41" exit="success"/><hosts up="4" down="0" total="4"/>
+</runstats>
+</nmaprun>

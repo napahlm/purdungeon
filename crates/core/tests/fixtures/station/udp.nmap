@@ -1,0 +1,51 @@
+# Nmap 7.94 scan initiated Mon Nov  2 09:31:02 2026 as: nmap -sU -sV -p 123,161,47808 --script snmp-sysdescr,snmp-info -oN udp.nmap 192.168.20.1,10,11,40
+Nmap scan report for fw-ps4.station.example (192.168.20.1)
+Host is up (0.00034s latency).
+
+PORT      STATE         SERVICE VERSION
+123/udp   open          ntp     NTP v4 (secondary server)
+161/udp   open|filtered snmp
+47808/udp open|filtered bacnet
+MAC Address: 00:0D:B9:4A:10:01 (PC Engines GmbH)
+
+Nmap scan report for 192.168.20.10
+Host is up (0.00044s latency).
+
+PORT      STATE         SERVICE VERSION
+123/udp   closed        ntp
+161/udp   open          snmp    SNMPv1 server (public)
+| snmp-info:
+|   enterprise: Siemens AG
+|   engineIDFormat: mac
+|   engineIDData: 28:63:36:8a:20:10
+|   snmpEngineBoots: 14
+|_  snmpEngineTime: 5d02h11m09s
+| snmp-sysdescr: Siemens, SIMATIC S7, CPU-1200, 6ES7 214-1AG40-0XB0, HW: 6, FW: V.4.2.3, S V-J5K812342020
+|_  System uptime: 5d02h11m09.10s (43986910 timeticks)
+47808/udp closed        bacnet
+MAC Address: 28:63:36:8A:20:10 (Siemens AG)
+
+Nmap scan report for 192.168.20.11
+Host is up (0.00041s latency).
+
+PORT      STATE  SERVICE VERSION
+123/udp   closed ntp
+161/udp   open   snmp    SNMPv1 server (public)
+| snmp-sysdescr: Schneider Electric Modicon M340 BMX P34 2020
+|_  System uptime: 61d04h20m31.55s (528483155 timeticks)
+47808/udp closed bacnet
+MAC Address: 00:80:F4:1B:20:11 (Telemecanique Electrique)
+
+Nmap scan report for 192.168.20.40
+Host is up (0.00052s latency).
+
+PORT      STATE  SERVICE VERSION
+123/udp   closed ntp
+161/udp   open   snmp    SNMPv2c server (public)
+| snmp-sysdescr: FL SWITCH 2208
+|_  System uptime: 118d07h02m44.00s (1022056400 timeticks)
+47808/udp closed bacnet
+MAC Address: 00:A0:45:7B:20:40 (Phoenix Contact Electronics GmbH)
+
+Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+# Nmap done at Mon Nov  2 09:33:20 2026 -- 4 IP addresses (4 hosts up) scanned in 138.02 seconds

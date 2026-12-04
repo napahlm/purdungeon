@@ -1,0 +1,141 @@
+Plugin ID,CVE,CVSS v2.0 Base Score,Risk,Host,Protocol,Port,Name,Synopsis,Description,Solution,See Also,Plugin Output
+"19506","","","None","192.168.20.10","tcp","0","Nessus Scan Information","This plugin displays information about the Nessus scan.","This plugin displays, for each tested host, information about the scan itself.","n/a","","Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : nessus_syn_scanner
+Port range : default
+Credentialed checks : no
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 540 sec
+"
+"11219","","","None","192.168.20.10","tcp","102","Nessus SYN scanner","It is possible to determine which TCP ports are open.","This plugin is a SYN 'half-open' port scanner.","Protect your target with an IP filter.","","Port 102/tcp was found to be open"
+"11219","","","None","192.168.20.10","tcp","80","Nessus SYN scanner","It is possible to determine which TCP ports are open.","This plugin is a SYN 'half-open' port scanner.","Protect your target with an IP filter.","","Port 80/tcp was found to be open"
+"990001","CVE-2000-10001","10.0","Critical","192.168.20.10","tcp","102","Example Controller Firmware Remote Code Execution","The remote controller is affected by a remote code execution vulnerability.","The firmware of the remote controller is earlier than 4.5.
+It is, therefore, affected by a flaw in how it handles requests on its control port & a second in its session handling.
+An unauthenticated attacker can use them to run code on the controller.","Update the controller's firmware to version 4.5 or later.","https://advisories.example/EX-2025-0042
+https://vendor.example/security/ssa-000001","
+  Module          : 6ES7 214-1AG40-0XB0
+  Installed version : 4.2.3
+  Fixed version     : 4.5
+"
+"990001","CVE-2000-10002","10.0","Critical","192.168.20.10","tcp","102","Example Controller Firmware Remote Code Execution","The remote controller is affected by a remote code execution vulnerability.","The firmware of the remote controller is earlier than 4.5.
+It is, therefore, affected by a flaw in how it handles requests on its control port & a second in its session handling.
+An unauthenticated attacker can use them to run code on the controller.","Update the controller's firmware to version 4.5 or later.","https://advisories.example/EX-2025-0042
+https://vendor.example/security/ssa-000001","
+  Module          : 6ES7 214-1AG40-0XB0
+  Installed version : 4.2.3
+  Fixed version     : 4.5
+"
+"990002","","7.5","High","192.168.20.10","tcp","80","Example Web Server Default Credentials","The remote web server uses a default set of credentials.","The remote web server can be logged in to with the user name and password it is shipped with.","Change the password of the account.","","
+Nessus was able to log in with these credentials :
+
+  User     : admin
+  Password : <blank>
+"
+"990040","","","Medium","192.168.20.10","tcp","443","Example TLS Certificate Is Self-Signed","The certificate chain for this service ends in an unrecognised self-signed certificate.","The certificate chain of this service ends in a certificate that no authority has signed.","Purchase or generate a proper certificate for this service.","","
+The following certificate was found at the top of the chain :
+
+|-Subject : CN=plc-pump1 <self>
+|-Issuer  : CN=plc-pump1 <self>
+"
+"11936","","","None","192.168.20.10","tcp","0","OS Identification","It is possible to guess the remote operating system.","Using a combination of remote probes, it is possible to guess the name of the remote operating system.","n/a","","
+Remote operating system : Siemens SIMATIC S7-1200
+Confidence level : 75
+Method : SinFP
+
+The remote host is running Siemens SIMATIC S7-1200"
+"19506","","","None","192.168.20.20","tcp","0","Nessus Scan Information","This plugin displays information about the Nessus scan.","This plugin displays, for each tested host, information about the scan itself.","n/a","","Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : wmi_netstat
+Port range : default
+Credentialed checks : yes, as 'scan-service' via SMB
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 600 sec
+"
+"990010","","10.0","Critical","192.168.20.20","tcp","0","Example Operating System Unsupported Version Detection","The remote operating system is no longer supported.","The remote host runs an operating system that its vendor no longer supports.
+Lack of support implies that no new security patches for the product will be released by the vendor.","Upgrade to a version of the operating system that is currently supported.","","
+The remote host is running Microsoft Windows 7 Professional Service Pack 1.
+Support ended on 2020/01/14.
+"
+"990011","CVE-2000-20001","9.3","Critical","192.168.20.20","tcp","445","Example SMB Server Remote Code Execution (uncredentialed check)","The remote Windows host is affected by multiple vulnerabilities.","The remote Windows host is affected by several flaws in its file sharing server, which let an unauthenticated attacker run code by sending a crafted packet.","Apply the vendor's update for the file sharing server.","https://vendor.example/bulletins/ms-0000",""
+"990011","CVE-2000-20002","9.3","Critical","192.168.20.20","tcp","445","Example SMB Server Remote Code Execution (uncredentialed check)","The remote Windows host is affected by multiple vulnerabilities.","The remote Windows host is affected by several flaws in its file sharing server, which let an unauthenticated attacker run code by sending a crafted packet.","Apply the vendor's update for the file sharing server.","https://vendor.example/bulletins/ms-0000",""
+"990011","CVE-2000-20003","9.3","Critical","192.168.20.20","tcp","445","Example SMB Server Remote Code Execution (uncredentialed check)","The remote Windows host is affected by multiple vulnerabilities.","The remote Windows host is affected by several flaws in its file sharing server, which let an unauthenticated attacker run code by sending a crafted packet.","Apply the vendor's update for the file sharing server.","https://vendor.example/bulletins/ms-0000",""
+"990012","CVE-2000-20010","7.1","High","192.168.20.20","tcp","3389","Example Remote Desktop Weak Encryption","The remote host is using weak cryptography.","The remote desktop service does not use strong encryption.","Require network level authentication.","","The terminal services encryption level is set to :
+
+2. Medium"
+"990013","","","Medium","192.168.20.20","tcp","445","Example SMB Signing Not Required","Signing is not required on the remote SMB server.","Signing is not required on the remote SMB server.","Enforce message signing in the host's configuration.","",""
+"990014","","","Low","192.168.20.20","tcp","5900","Example VNC Server Unencrypted Communication","A VNC server with one or more unencrypted security types is running on the remote host.","The remote VNC server does not encrypt what it sends.","Tunnel VNC through an encrypted channel.","","
+The remote VNC server supports the following security type
+which does not perform full data communication encryption :
+
+  2 (VNC authentication)
+"
+"11011","","","None","192.168.20.20","tcp","445","Microsoft Windows SMB Service Detection","A file / print sharing service is listening on the remote host.","The remote service understands the CIFS (Common Internet File System) or Server Message Block (SMB) protocol.","n/a","","
+A CIFS server is running on this port.
+"
+"990015","","","None","192.168.20.20","tcp","0","Example Installed Software Enumeration (credentialed check)","It is possible to enumerate installed software.","The software installed on the remote host could be listed through the registry.","Remove any applications that are not compliant with your organisation's policy.","","
+The following software are installed on the remote host :
+
+Example HMI Runtime  [version 7.4.1]  [installed on 2019/06/11]
+Example OPC Server  [version 3.2.0]  [installed on 2019/06/11]
+Example Historian Connector  [version 1.8.3]  [installed on 2021/02/03]
+"
+"19506","","","None","192.168.20.30","tcp","0","Nessus Scan Information","This plugin displays information about the Nessus scan.","This plugin displays, for each tested host, information about the scan itself.","n/a","","Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : nessus_syn_scanner
+Port range : default
+Credentialed checks : no
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 480 sec
+"
+"990020","CVE-2000-30001","","High","192.168.20.30","tcp","5432","Example Database Server Multiple Vulnerabilities","The remote database server is affected by multiple vulnerabilities.","The version of the database server on the remote host is earlier than 14.11 and has several known flaws.","Upgrade the database server to 14.11 or later.","","
+  Installed version : 14.9
+  Fixed version     : 14.11
+"
+"10267","","","None","192.168.20.30","tcp","22","SSH Server Type and Version Information","An SSH server is listening on this port.","It is possible to obtain information about the remote SSH server by sending an empty authentication request.","n/a","","
+SSH version : SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6
+SSH supported authentication : publickey,password
+"
+"990030","","","High","192.168.20.40","tcp","23","Example Unencrypted Telnet Server","The remote Telnet server transmits traffic in cleartext.","The remote host runs a Telnet server over an unencrypted channel.","Disable the Telnet service and use SSH instead.","","
+Nessus collected the following banner from the remote Telnet server :
+
+------------------------------ snip ------------------------------
+FL SWITCH 2208
+login:
+------------------------------ snip ------------------------------
+"
+"990031","CVE-2000-40001","7.5","High","192.168.20.40","udp","161","Example SNMP Agent Default Community Name (public)","The community name of the remote SNMP server can be guessed.","It is possible to obtain the default community name of the remote SNMP server.","Disable the SNMP service on the remote host if you do not use it, or change the default community string.","","
+The remote SNMP server replies to the following default community
+string :
+
+public
+"
+"990040","","","Medium","192.168.20.40","tcp","443","Example TLS Certificate Is Self-Signed","The certificate chain for this service ends in an unrecognised self-signed certificate.","The certificate chain of this service ends in a certificate that no authority has signed.","Purchase or generate a proper certificate for this service.","","
+The following certificate was found at the top of the chain :
+
+|-Subject : CN=sw-ps4
+|-Issuer  : CN=sw-ps4
+"
+"990002","","7.5","High","192.168.20.40","tcp","80","Example Web Server Default Credentials","The remote web server uses a default set of credentials.","The remote web server can be logged in to with the user name and password it is shipped with.","Change the password of the account.","","
+Nessus was able to log in with these credentials :
+
+  User     : admin
+  Password : private
+"

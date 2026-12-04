@@ -1,0 +1,16 @@
+# Nmap 7.94 scan initiated Mon Nov  2 09:14:07 2026 as: nmap -sS -sV -O --script default,s7-info,modbus-discover -oA station 192.168.20.0/24
+Host: 192.168.20.1 (fw-ps4.station.example)	Status: Up
+Host: 192.168.20.1 (fw-ps4.station.example)	Ports: 22/open/tcp//ssh//OpenSSH 9.3 (protocol 2.0)/, 443/open/tcp//ssl|http//nginx/	Ignored State: filtered (998)	Seq Index: 261	IP ID Seq: Randomized
+Host: 192.168.20.10 ()	Status: Up
+Host: 192.168.20.10 ()	Ports: 80/open/tcp//http//Siemens SIMATIC S7-1200 PLC httpd/, 102/open/tcp//iso-tsap//Siemens S7 PLC/, 443/open/tcp//https///	Ignored State: closed (997)	OS: Siemens SIMATIC S7-1200 PLC	Seq Index: 25	IP ID Seq: Incremental
+Host: 192.168.20.11 ()	Status: Up
+Host: 192.168.20.11 ()	Ports: 21/open/tcp//ftp//VxWorks ftpd 6.4/, 80/open/tcp//http//Schneider Electric Modicon M340 httpd (BMX P34 2020)/, 502/open/tcp//modbus//Modbus TCP/	Ignored State: closed (997)
+Host: 192.168.20.20 ()	Status: Up
+Host: 192.168.20.20 ()	Ports: 135/open/tcp//msrpc//Microsoft Windows RPC/, 139/open/tcp//netbios-ssn//Microsoft Windows netbios-ssn/, 445/open/tcp//microsoft-ds//Windows 10 Enterprise 19045 microsoft-ds (workgroup: WORKGROUP)/, 3389/open/tcp//ms-wbt-server//Microsoft Terminal Services/, 5900/open/tcp//vnc//VNC (protocol 3.8)/	Ignored State: closed (995)	OS: Microsoft Windows 10 1809 - 21H2	Seq Index: 258	IP ID Seq: Incremental
+Host: 192.168.20.30 (hist-ps4.station.example)	Status: Up
+Host: 192.168.20.30 (hist-ps4.station.example)	Ports: 22/open/tcp//ssh//OpenSSH 8.9p1 Ubuntu 3ubuntu0.6 (Ubuntu Linux; protocol 2.0)/, 5432/open/tcp//postgresql//PostgreSQL DB 14.2 - 14.9/, 8086/open/tcp//http//InfluxDB http admin 1.8.10/	Ignored State: closed (997)	OS: Linux 4.15 - 5.8	Seq Index: 260	IP ID Seq: All zeros
+Host: 192.168.20.40 ()	Status: Up
+Host: 192.168.20.40 ()	Ports: 23/open/tcp//telnet///, 80/open/tcp//http//GoAhead WebServer/, 443/open/tcp//ssl|http//GoAhead WebServer/	Ignored State: closed (997)
+Host: 192.168.20.200 ()	Status: Up
+Host: 192.168.20.200 ()	Ignored State: closed (1000)
+# Nmap done at Mon Nov  2 09:21:31 2026 -- 256 IP addresses (7 hosts up) scanned in 444.12 seconds

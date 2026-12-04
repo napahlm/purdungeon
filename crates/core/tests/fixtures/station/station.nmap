@@ -1,0 +1,178 @@
+# Nmap 7.94 scan initiated Mon Nov  2 09:14:07 2026 as: nmap -sS -sV -O --script default,s7-info,modbus-discover -oA station 192.168.20.0/24
+Nmap scan report for fw-ps4.station.example (192.168.20.1)
+Host is up (0.00031s latency).
+Not shown: 998 filtered tcp ports (no-response)
+PORT    STATE SERVICE  VERSION
+22/tcp  open  ssh      OpenSSH 9.3 (protocol 2.0)
+| ssh-hostkey:
+|   256 3b:5e:0c:91:aa:17:42:d0:6e:55:f1:08:9b:73:2a:c2 (ECDSA)
+|_  256 7a:10:c4:6d:02:be:93:5f:e1:44:38:d7:0a:6c:59:11 (ED25519)
+443/tcp open  ssl/http nginx
+|_http-title: Login
+| ssl-cert: Subject: commonName=fw-ps4.station.example/organizationName=Example Waterworks
+| Subject Alternative Name: DNS:fw-ps4.station.example
+| Not valid before: 2025-01-01T00:00:00
+|_Not valid after:  2027-01-01T00:00:00
+|_http-server-header: nginx
+MAC Address: 00:0D:B9:4A:10:01 (PC Engines GmbH)
+Warning: OSScan results may be unreliable because we could not find at least 1 open and 1 closed port
+Device type: general purpose|firewall
+Running (JUST GUESSING): FreeBSD 13.X|12.X (93%), OpenBSD 6.X (87%)
+OS CPE: cpe:/o:freebsd:freebsd:13 cpe:/o:freebsd:freebsd:12 cpe:/o:openbsd:openbsd:6
+Aggressive OS guesses: FreeBSD 13.0-RELEASE (93%), FreeBSD 12.2-RELEASE (90%), OpenBSD 6.8 (87%)
+No exact OS matches for host (test conditions non-ideal).
+Uptime guess: 42.000 days (since Mon Sep 21 09:21:29 2026)
+Network Distance: 1 hop
+TCP Sequence Prediction: Difficulty=261 (Good luck!)
+IP ID Sequence Generation: Randomized
+
+Nmap scan report for 192.168.20.10
+Host is up (0.00042s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT    STATE SERVICE  VERSION
+80/tcp  open  http     Siemens SIMATIC S7-1200 PLC httpd
+|_http-title: Site doesn't have a title (text/html).
+102/tcp open  iso-tsap Siemens S7 PLC
+| s7-info:
+|   Module: 6ES7 214-1AG40-0XB0
+|   Basic Hardware: 6ES7 214-1AG40-0XB0
+|   Version: 4.2.3
+|   System Name: S71200-PUMP1
+|   Module Type: CPU 1214C DC/DC/DC
+|   Serial Number: S V-J5K812342020
+|   Plant Identification: PS4
+|_  Copyright: Original Siemens Equipment
+443/tcp open  https
+MAC Address: 28:63:36:8A:20:10 (Siemens AG)
+Device type: specialized
+Running: Siemens embedded
+OS CPE: cpe:/h:siemens:simatic_s7-1200
+OS details: Siemens SIMATIC S7-1200 PLC
+Network Distance: 1 hop
+TCP Sequence Prediction: Difficulty=25 (Good luck!)
+IP ID Sequence Generation: Incremental
+Service Info: Device: specialized
+
+Nmap scan report for 192.168.20.11
+Host is up (0.00039s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT    STATE SERVICE VERSION
+21/tcp  open  ftp     VxWorks ftpd 6.4
+|_ftp-anon: got code 500 "Unknown command".
+80/tcp  open  http    Schneider Electric Modicon M340 httpd (BMX P34 2020)
+| http-title: Schneider Electric Web Server
+|_Requested resource was /html/english/home/index.htm
+502/tcp open  modbus  Modbus TCP
+| modbus-discover:
+|   sid 0x1:
+|     Slave ID data: \x00\x00\xFFBMX P34 2020\x00
+|     Device identification: Schneider Electric BMX P34 2020 v2.70
+|   sid 0xff:
+|_    error: GATEWAY TARGET DEVICE FAILED TO RESPONSE
+MAC Address: 00:80:F4:1B:20:11 (Telemecanique Electrique)
+Device type: specialized
+Running: Wind River VxWorks, Schneider Electric embedded
+OS CPE: cpe:/o:windriver:vxworks:6.4 cpe:/h:schneider-electric:modicon_m340
+Aggressive OS guesses: Wind River VxWorks 6.4 (96%), Schneider Electric Modicon M340 PLC (94%)
+No exact OS matches for host (test conditions non-ideal).
+Network Distance: 1 hop
+Service Info: OS: VxWorks; Device: specialized; CPE: cpe:/o:windriver:vxworks
+
+Nmap scan report for 192.168.20.20
+Host is up (0.00028s latency).
+Not shown: 995 closed tcp ports (reset)
+PORT     STATE SERVICE       VERSION
+135/tcp  open  msrpc         Microsoft Windows RPC
+139/tcp  open  netbios-ssn   Microsoft Windows netbios-ssn
+445/tcp  open  microsoft-ds  Windows 10 Enterprise 19045 microsoft-ds (workgroup: WORKGROUP)
+3389/tcp open  ms-wbt-server Microsoft Terminal Services
+| rdp-ntlm-info:
+|   Target_Name: HMI-PS4
+|   NetBIOS_Domain_Name: HMI-PS4
+|   NetBIOS_Computer_Name: HMI-PS4
+|   DNS_Domain_Name: HMI-PS4
+|   DNS_Computer_Name: HMI-PS4
+|   Product_Version: 10.0.19041
+|_  System_Time: 2026-11-02T09:16:40+00:00
+5900/tcp open  vnc           VNC (protocol 3.8)
+| vnc-info:
+|   Protocol version: 3.8
+|   Security types:
+|     VNC Authentication (2)
+|_    Tight (16)
+MAC Address: 00:0C:29:5E:20:14 (VMware)
+Device type: general purpose
+Running: Microsoft Windows 10
+OS CPE: cpe:/o:microsoft:windows_10
+OS details: Microsoft Windows 10 1809 - 21H2
+Uptime guess: 5.000 days (since Wed Oct 28 09:21:49 2026)
+Network Distance: 1 hop
+TCP Sequence Prediction: Difficulty=258 (Good luck!)
+IP ID Sequence Generation: Incremental
+Service Info: Host: HMI-PS4; OS: Windows; CPE: cpe:/o:microsoft:windows
+
+Host script results:
+| smb-os-discovery:
+|   OS: Windows 10 Enterprise 19045 (Windows 10 Enterprise 6.3)
+|   OS CPE: cpe:/o:microsoft:windows_10::-
+|   Computer name: HMI-PS4
+|   NetBIOS computer name: HMI-PS4\x00
+|   Workgroup: WORKGROUP\x00
+|_  System time: 2026-11-02T10:16:44+01:00
+|_nbstat: NetBIOS name: HMI-PS4, NetBIOS user: <unknown>, NetBIOS MAC: 00:0c:29:5e:20:14 (VMware)
+| smb2-security-mode:
+|   3:1:1:
+|_    Message signing enabled but not required
+|_clock-skew: mean: -19m59s, deviation: 34m37s, median: 0s
+
+Nmap scan report for hist-ps4.station.example (192.168.20.30)
+Host is up (0.00030s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT     STATE SERVICE    VERSION
+22/tcp   open  ssh        OpenSSH 8.9p1 Ubuntu 3ubuntu0.6 (Ubuntu Linux; protocol 2.0)
+| ssh-hostkey:
+|   256 c1:0d:77:5a:e4:9f:20:b3:16:8c:fd:42:6b:90:3e:a5 (ECDSA)
+|_  256 0f:92:ab:3c:d1:65:e8:47:7b:2a:c9:10:54:de:86:f3 (ED25519)
+5432/tcp open  postgresql PostgreSQL DB 14.2 - 14.9
+8086/tcp open  http       InfluxDB http admin 1.8.10
+|_http-title: Site doesn't have a title (text/plain; charset=utf-8).
+MAC Address: 00:50:56:9C:20:30 (VMware)
+Device type: general purpose
+Running: Linux 4.X|5.X
+OS CPE: cpe:/o:linux:linux_kernel:4 cpe:/o:linux:linux_kernel:5
+OS details: Linux 4.15 - 5.8
+Uptime guess: 12.344 days (since Wed Oct 21 01:05:48 2026)
+Network Distance: 1 hop
+TCP Sequence Prediction: Difficulty=260 (Good luck!)
+IP ID Sequence Generation: All zeros
+Service Info: OS: Linux; CPE: cpe:/o:linux:linux_kernel
+
+Nmap scan report for 192.168.20.40
+Host is up (0.00051s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT    STATE SERVICE  VERSION
+23/tcp  open  telnet
+80/tcp  open  http     GoAhead WebServer
+|_http-title: FL SWITCH 2208 - Login
+|_http-server-header: GoAhead-Webs
+443/tcp open  ssl/http GoAhead WebServer
+MAC Address: 00:A0:45:7B:20:40 (Phoenix Contact Electronics GmbH)
+No exact OS matches for host (If you know what OS is running on it, see https://nmap.org/submit/ ).
+TCP/IP fingerprint:
+OS:SCAN(V=7.94%E=4%D=11/2%OT=23%CT=1%CU=30433%PV=Y%DS=1%DC=D%G=Y%M=00A045%T
+OS:M=6727E1AB%P=x86_64-pc-linux-gnu)SEQ(SP=0%GCD=1%ISR=4C%TI=I%CI=I%II=I%SS
+OS:=S%TS=U)OPS(O1=M5B4%O2=M5B4%O3=M5B4%O4=M5B4%O5=M5B4%O6=M5B4)WIN(W1=1000%
+OS:W2=1000%W3=1000%W4=1000%W5=1000%W6=1000)ECN(R=Y%DF=N%T=40%W=1000%O=M5B4%
+OS:CC=N%Q=)T1(R=Y%DF=N%T=40%S=O%A=S+%F=AS%RD=0%Q=)
+
+Network Distance: 1 hop
+
+Nmap scan report for 192.168.20.200
+Host is up (0.000012s latency).
+All 1000 scanned ports on 192.168.20.200 are in ignored states.
+Not shown: 1000 closed tcp ports (reset)
+Too many fingerprints match this host to give specific OS details
+Network Distance: 0 hops
+
+OS and Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+# Nmap done at Mon Nov  2 09:21:31 2026 -- 256 IP addresses (7 hosts up) scanned in 444.12 seconds

@@ -1,0 +1,517 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+<Policy><policyName>Advanced Scan</policyName>
+<Preferences><ServerPreferences><preference><name>TARGET</name><value>192.168.20.10,192.168.20.20,192.168.20.30,192.168.20.40</value></preference>
+<preference><name>plugin_set</name><value>202611020900</value></preference></ServerPreferences>
+<PluginsPreferences><item><pluginName>Global variable settings</pluginName><pluginId>12288</pluginId><fullName>Global variable settings[checkbox]:Probe services on every port</fullName><preferenceName>Probe services on every port</preferenceName><preferenceType>checkbox</preferenceType><preferenceValues>yes</preferenceValues><selectedValue>yes</selectedValue></item></PluginsPreferences></Preferences>
+<FamilySelection><FamilyItem><FamilyName>SCADA</FamilyName><Status>enabled</Status></FamilyItem></FamilySelection>
+</Policy>
+<Report name="Pump station 4" xmlns:cm="http://www.nessus.org/cm">
+<ReportHost name="192.168.20.10"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1793696940</tag>
+<tag name="HOST_END">Tue Nov  3 09:09:00 2026</tag>
+<tag name="LastUnauthenticatedResults">1793696940</tag>
+<tag name="Credentialed_Scan">false</tag>
+<tag name="policy-used">Advanced Scan</tag>
+<tag name="operating-system">Siemens SIMATIC S7-1200</tag>
+<tag name="operating-system-conf">75</tag>
+<tag name="system-type">embedded</tag>
+<tag name="mac-address">28:63:36:8A:20:10</tag>
+<tag name="host-ip">192.168.20.10</tag>
+<tag name="host-rdns">plc-pump1.station.example</tag>
+<tag name="cpe-0">cpe:/h:siemens:simatic_s7-1200</tag>
+<tag name="traceroute-hop-0">192.168.20.10</tag>
+<tag name="HOST_START_TIMESTAMP">1793696400</tag>
+<tag name="HOST_START">Tue Nov  3 09:00:00 2026</tag>
+</HostProperties>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information" pluginFamily="Settings">
+<description>This plugin displays, for each tested host, information about the scan itself.</description>
+<fname>scan_info.nasl</fname>
+<plugin_modification_date>2026/06/04</plugin_modification_date>
+<plugin_name>Nessus Scan Information</plugin_name>
+<plugin_publication_date>2005/08/26</plugin_publication_date>
+<plugin_type>summary</plugin_type>
+<risk_factor>None</risk_factor>
+<script_version>1.126</script_version>
+<solution>n/a</solution>
+<synopsis>This plugin displays information about the Nessus scan.</synopsis>
+<plugin_output>Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : nessus_syn_scanner
+Port range : default
+Credentialed checks : no
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 540 sec
+</plugin_output>
+</ReportItem>
+<ReportItem port="102" svc_name="iso-tsap" protocol="tcp" severity="0" pluginID="11219" pluginName="Nessus SYN scanner" pluginFamily="Port scanners">
+<description>This plugin is a SYN &apos;half-open&apos; port scanner.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>None</risk_factor>
+<solution>Protect your target with an IP filter.</solution>
+<synopsis>It is possible to determine which TCP ports are open.</synopsis>
+<plugin_output>Port 102/tcp was found to be open</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="0" pluginID="11219" pluginName="Nessus SYN scanner" pluginFamily="Port scanners">
+<description>This plugin is a SYN &apos;half-open&apos; port scanner.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>None</risk_factor>
+<solution>Protect your target with an IP filter.</solution>
+<synopsis>It is possible to determine which TCP ports are open.</synopsis>
+<plugin_output>Port 80/tcp was found to be open</plugin_output>
+</ReportItem>
+<ReportItem port="102" svc_name="iso-tsap" protocol="tcp" severity="4" pluginID="990001" pluginName="Example Controller Firmware Remote Code Execution" pluginFamily="SCADA">
+<cpe>cpe:/o:example:controller_firmware</cpe>
+<cve>CVE-2000-10001</cve>
+<cve>CVE-2000-10002</cve>
+<bid>100001</bid>
+<cvss3_base_score>9.8</cvss3_base_score>
+<cvss3_temporal_score>9.1</cvss3_temporal_score>
+<cvss3_temporal_vector>CVSS:3.0/E:F/RL:O/RC:C</cvss3_temporal_vector>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>10.0</cvss_base_score>
+<cvss_temporal_score>8.3</cvss_temporal_score>
+<cvss_temporal_vector>CVSS2#E:F/RL:OF/RC:C</cvss_temporal_vector>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:C/I:C/A:C</cvss_vector>
+<description>The firmware of the remote controller is earlier than 4.5.
+It is, therefore, affected by a flaw in how it handles requests on its control port &amp; a second in its session handling.
+An unauthenticated attacker can use them to run code on the controller.</description>
+<exploit_available>true</exploit_available>
+<exploit_framework_canvas>true</exploit_framework_canvas>
+<exploit_framework_core>false</exploit_framework_core>
+<exploit_framework_metasploit>true</exploit_framework_metasploit>
+<exploitability_ease>Exploits are available</exploitability_ease>
+<exploited_by_malware>true</exploited_by_malware>
+<cisa-known-exploited>2026/03/01</cisa-known-exploited>
+<in_the_news>true</in_the_news>
+<metasploit_name>Example Controller Unauthenticated Stop</metasploit_name>
+<patch_publication_date>2025/02/11</patch_publication_date>
+<plugin_modification_date>2026/09/30</plugin_modification_date>
+<plugin_publication_date>2025/02/14</plugin_publication_date>
+<plugin_type>remote</plugin_type>
+<risk_factor>Critical</risk_factor>
+<script_version>1.9</script_version>
+<see_also>https://advisories.example/EX-2025-0042
+https://vendor.example/security/ssa-000001</see_also>
+<solution>Update the controller&apos;s firmware to version 4.5 or later.</solution>
+<synopsis>The remote controller is affected by a remote code execution vulnerability.</synopsis>
+<vpr_score>9.2</vpr_score>
+<vuln_publication_date>2025/02/11</vuln_publication_date>
+<xref>ICSA:25-042-01</xref>
+<xref>CWE:787</xref>
+<plugin_output>
+  Module          : 6ES7 214-1AG40-0XB0
+  Installed version : 4.2.3
+  Fixed version     : 4.5
+</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="3" pluginID="990002" pluginName="Example Web Server Default Credentials" pluginFamily="Web Servers">
+<cvss3_base_score>8.8</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>7.5</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:P/I:P/A:P</cvss_vector>
+<description>The remote web server can be logged in to with the user name and password it is shipped with.</description>
+<exploit_available>false</exploit_available>
+<exploitability_ease>No exploit is required</exploitability_ease>
+<plugin_modification_date>2026/01/12</plugin_modification_date>
+<plugin_publication_date>2020/05/05</plugin_publication_date>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Change the password of the account.</solution>
+<synopsis>The remote web server uses a default set of credentials.</synopsis>
+<plugin_output>
+Nessus was able to log in with these credentials :
+
+  User     : admin
+  Password : &lt;blank&gt;
+</plugin_output>
+</ReportItem>
+<ReportItem port="443" svc_name="www" protocol="tcp" severity="2" pluginID="990040" pluginName="Example TLS Certificate Is Self-Signed" pluginFamily="General">
+<cvss3_base_score>6.5</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N</cvss3_vector>
+<description>The certificate chain of this service ends in a certificate that no authority has signed.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>Medium</risk_factor>
+<solution>Purchase or generate a proper certificate for this service.</solution>
+<synopsis>The certificate chain for this service ends in an unrecognised self-signed certificate.</synopsis>
+<plugin_output><![CDATA[
+The following certificate was found at the top of the chain :
+
+|-Subject : CN=plc-pump1 <self>
+|-Issuer  : CN=plc-pump1 <self>
+]]></plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="11936" pluginName="OS Identification" pluginFamily="General">
+<description>Using a combination of remote probes, it is possible to guess the name of the remote operating system.</description>
+<risk_factor>None</risk_factor>
+<solution>n/a</solution>
+<synopsis>It is possible to guess the remote operating system.</synopsis>
+<plugin_output>
+Remote operating system : Siemens SIMATIC S7-1200
+Confidence level : 75
+Method : SinFP
+
+The remote host is running Siemens SIMATIC S7-1200</plugin_output>
+</ReportItem>
+</ReportHost>
+<ReportHost name="192.168.20.20"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1793697000</tag>
+<tag name="HOST_END">Tue Nov  3 09:10:00 2026</tag>
+<tag name="LastAuthenticatedResults">1793697000</tag>
+<tag name="Credentialed_Scan">true</tag>
+<tag name="local-checks-proto">smb</tag>
+<tag name="smb-login-used">scan-service</tag>
+<tag name="bios-uuid">4C4C4544-0043-3610-8052-B4C04F4D5932</tag>
+<tag name="host-uuid">7f1c2a9e-5b3d-4e6f-8a01-2c3d4e5f6a7b</tag>
+<tag name="mcafee-epo-guid">{A1B2C3D4-0000-4E5F-8A9B-000000000020}</tag>
+<tag name="operating-system">Microsoft Windows 7 Professional Service Pack 1</tag>
+<tag name="operating-system-conf">100</tag>
+<tag name="system-type">general-purpose</tag>
+<tag name="netbios-name">HMI-PS4</tag>
+<tag name="mac-address">00:0C:29:5E:20:14</tag>
+<tag name="host-ip">192.168.20.20</tag>
+<tag name="cpe-0">cpe:/o:microsoft:windows_7::sp1:professional</tag>
+<tag name="patch-summary-total-cves">41</tag>
+<tag name="HOST_START_TIMESTAMP">1793696400</tag>
+<tag name="HOST_START">Tue Nov  3 09:00:00 2026</tag>
+</HostProperties>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information" pluginFamily="Settings">
+<description>This plugin displays, for each tested host, information about the scan itself.</description>
+<fname>scan_info.nasl</fname>
+<plugin_modification_date>2026/06/04</plugin_modification_date>
+<plugin_name>Nessus Scan Information</plugin_name>
+<plugin_publication_date>2005/08/26</plugin_publication_date>
+<plugin_type>summary</plugin_type>
+<risk_factor>None</risk_factor>
+<script_version>1.126</script_version>
+<solution>n/a</solution>
+<synopsis>This plugin displays information about the Nessus scan.</synopsis>
+<plugin_output>Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : wmi_netstat
+Port range : default
+Credentialed checks : yes, as &apos;scan-service&apos; via SMB
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 600 sec
+</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="4" pluginID="990010" pluginName="Example Operating System Unsupported Version Detection" pluginFamily="Windows">
+<cpe>cpe:/o:microsoft:windows_7</cpe>
+<cvss3_base_score>10.0</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>10.0</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:C/I:C/A:C</cvss_vector>
+<description>The remote host runs an operating system that its vendor no longer supports.
+Lack of support implies that no new security patches for the product will be released by the vendor.</description>
+<plugin_modification_date>2026/05/01</plugin_modification_date>
+<plugin_publication_date>2020/01/15</plugin_publication_date>
+<plugin_type>combined</plugin_type>
+<risk_factor>Critical</risk_factor>
+<solution>Upgrade to a version of the operating system that is currently supported.</solution>
+<synopsis>The remote operating system is no longer supported.</synopsis>
+<unsupported_by_vendor>true</unsupported_by_vendor>
+<xref>IAVA:0001-A-0648</xref>
+<plugin_output>
+The remote host is running Microsoft Windows 7 Professional Service Pack 1.
+Support ended on 2020/01/14.
+</plugin_output>
+</ReportItem>
+<ReportItem port="445" svc_name="cifs" protocol="tcp" severity="4" pluginID="990011" pluginName="Example SMB Server Remote Code Execution (uncredentialed check)" pluginFamily="Windows">
+<cve>CVE-2000-20001</cve>
+<cve>CVE-2000-20002</cve>
+<cve>CVE-2000-20003</cve>
+<cvss3_base_score>8.1</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>9.3</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:M/Au:N/C:C/I:C/A:C</cvss_vector>
+<description>The remote Windows host is affected by several flaws in its file sharing server, which let an unauthenticated attacker run code by sending a crafted packet.</description>
+<exploit_available>true</exploit_available>
+<exploit_framework_core>true</exploit_framework_core>
+<exploit_framework_metasploit>true</exploit_framework_metasploit>
+<exploitability_ease>Exploits are available</exploitability_ease>
+<exploited_by_malware>true</exploited_by_malware>
+<metasploit_name>Example SMB Remote Pool Corruption</metasploit_name>
+<patch_publication_date>2017/03/14</patch_publication_date>
+<plugin_modification_date>2026/02/02</plugin_modification_date>
+<plugin_publication_date>2017/03/20</plugin_publication_date>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<see_also>https://vendor.example/bulletins/ms-0000</see_also>
+<solution>Apply the vendor&apos;s update for the file sharing server.</solution>
+<synopsis>The remote Windows host is affected by multiple vulnerabilities.</synopsis>
+<vuln_publication_date>2017/03/14</vuln_publication_date>
+<xref>MSFT:MS00-000</xref>
+<xref>MSKB:0000001</xref>
+</ReportItem>
+<ReportItem port="3389" svc_name="msrdp" protocol="tcp" severity="3" pluginID="990012" pluginName="Example Remote Desktop Weak Encryption" pluginFamily="Windows">
+<cve>CVE-2000-20010</cve>
+<cvss_base_score>7.1</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:M/Au:N/C:C/I:N/A:N</cvss_vector>
+<description>The remote desktop service does not use strong encryption.</description>
+<exploit_available>false</exploit_available>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Require network level authentication.</solution>
+<synopsis>The remote host is using weak cryptography.</synopsis>
+<plugin_output>The terminal services encryption level is set to :
+
+2. Medium</plugin_output>
+</ReportItem>
+<ReportItem port="445" svc_name="cifs" protocol="tcp" severity="2" pluginID="990013" pluginName="Example SMB Signing Not Required" pluginFamily="Misc.">
+<cvss3_base_score>5.3</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N</cvss3_vector>
+<description>Signing is not required on the remote SMB server.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>Medium</risk_factor>
+<solution>Enforce message signing in the host&apos;s configuration.</solution>
+<synopsis>Signing is not required on the remote SMB server.</synopsis>
+</ReportItem>
+<ReportItem port="5900" svc_name="vnc" protocol="tcp" severity="1" pluginID="990014" pluginName="Example VNC Server Unencrypted Communication" pluginFamily="Service detection">
+<description>The remote VNC server does not encrypt what it sends.</description>
+<risk_factor>Low</risk_factor>
+<solution>Tunnel VNC through an encrypted channel.</solution>
+<synopsis>A VNC server with one or more unencrypted security types is running on the remote host.</synopsis>
+<plugin_output>
+The remote VNC server supports the following security type
+which does not perform full data communication encryption :
+
+  2 (VNC authentication)
+</plugin_output>
+</ReportItem>
+<ReportItem port="445" svc_name="cifs" protocol="tcp" severity="0" pluginID="11011" pluginName="Microsoft Windows SMB Service Detection" pluginFamily="Windows">
+<description>The remote service understands the CIFS (Common Internet File System) or Server Message Block (SMB) protocol.</description>
+<risk_factor>None</risk_factor>
+<solution>n/a</solution>
+<synopsis>A file / print sharing service is listening on the remote host.</synopsis>
+<plugin_output>
+A CIFS server is running on this port.
+</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="990015" pluginName="Example Installed Software Enumeration (credentialed check)" pluginFamily="Windows">
+<description>The software installed on the remote host could be listed through the registry.</description>
+<risk_factor>None</risk_factor>
+<solution>Remove any applications that are not compliant with your organisation&apos;s policy.</solution>
+<synopsis>It is possible to enumerate installed software.</synopsis>
+<plugin_output>
+The following software are installed on the remote host :
+
+Example HMI Runtime  [version 7.4.1]  [installed on 2019/06/11]
+Example OPC Server  [version 3.2.0]  [installed on 2019/06/11]
+Example Historian Connector  [version 1.8.3]  [installed on 2021/02/03]
+</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="3" pluginID="21156" pluginName="Windows Compliance Checks" pluginFamily="Policy Compliance">
+<compliance>true</compliance>
+<description>&quot;1.1.4 Ensure &apos;Minimum password length&apos; is set to &apos;14 or more character(s)&apos;&quot; : [FAILED]
+
+This policy setting determines the least number of characters that make up a password for a user account.
+
+Remote value: 0
+Policy value: [14..4294967295]</description>
+<fname>compliance_check.nbin</fname>
+<plugin_type>local</plugin_type>
+<risk_factor>None</risk_factor>
+<script_version>$Revision: 1.800 $</script_version>
+<cm:compliance-check-name>1.1.4 Ensure &apos;Minimum password length&apos; is set to &apos;14 or more character(s)&apos;</cm:compliance-check-name>
+<cm:compliance-check-id>0f5a6b3c9d1e2f40a1b2c3d4e5f60718</cm:compliance-check-id>
+<cm:compliance-audit-file>CIS_Example_Windows_v1.0.0_L1.audit</cm:compliance-audit-file>
+<cm:compliance-info>This policy setting determines the least number of characters that make up a password for a user account.</cm:compliance-info>
+<cm:compliance-result>FAILED</cm:compliance-result>
+<cm:compliance-actual-value>0</cm:compliance-actual-value>
+<cm:compliance-policy-value>[14..4294967295]</cm:compliance-policy-value>
+<cm:compliance-reference>800-53|IA-5(1),CSF|PR.AC-1,LEVEL|1A</cm:compliance-reference>
+<cm:compliance-see-also>https://benchmarks.example/windows</cm:compliance-see-also>
+<cm:compliance-solution>Set the minimum password length to 14 or more characters in the account policy.</cm:compliance-solution>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="21156" pluginName="Windows Compliance Checks" pluginFamily="Policy Compliance">
+<compliance>true</compliance>
+<description>&quot;2.3.1.1 Ensure &apos;Accounts: Guest account status&apos; is set to &apos;Disabled&apos;&quot; : [PASSED]
+
+Remote value: Disabled
+Policy value: Disabled</description>
+<plugin_type>local</plugin_type>
+<risk_factor>None</risk_factor>
+<cm:compliance-check-name>2.3.1.1 Ensure &apos;Accounts: Guest account status&apos; is set to &apos;Disabled&apos;</cm:compliance-check-name>
+<cm:compliance-check-id>1a2b3c4d5e6f708192a3b4c5d6e7f809</cm:compliance-check-id>
+<cm:compliance-audit-file>CIS_Example_Windows_v1.0.0_L1.audit</cm:compliance-audit-file>
+<cm:compliance-info>This policy setting determines whether the Guest account is enabled or disabled.</cm:compliance-info>
+<cm:compliance-result>PASSED</cm:compliance-result>
+<cm:compliance-actual-value>Disabled</cm:compliance-actual-value>
+<cm:compliance-policy-value>Disabled</cm:compliance-policy-value>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="2" pluginID="21156" pluginName="Windows Compliance Checks" pluginFamily="Policy Compliance">
+<compliance>true</compliance>
+<description>&quot;18.9.1 Review the list of local administrators&quot; : [WARNING]
+
+The members of the group could not be compared with a policy and have to be reviewed by hand.</description>
+<plugin_type>local</plugin_type>
+<risk_factor>None</risk_factor>
+<cm:compliance-check-name>18.9.1 Review the list of local administrators</cm:compliance-check-name>
+<cm:compliance-audit-file>CIS_Example_Windows_v1.0.0_L1.audit</cm:compliance-audit-file>
+<cm:compliance-result>WARNING</cm:compliance-result>
+<cm:compliance-actual-value>HMI-PS4\Administrator
+HMI-PS4\operator</cm:compliance-actual-value>
+</ReportItem>
+</ReportHost>
+<ReportHost name="192.168.20.30"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1793696880</tag>
+<tag name="Credentialed_Scan">false</tag>
+<tag name="operating-system">Linux Kernel 5.15 on Ubuntu 22.04 (jammy)
+Linux Kernel 5.4 on Ubuntu 20.04 (focal)</tag>
+<tag name="operating-system-conf">85</tag>
+<tag name="system-type">general-purpose</tag>
+<tag name="mac-address">00:50:56:9C:20:30</tag>
+<tag name="host-ip">192.168.20.30</tag>
+<tag name="host-fqdn">hist-ps4.station.example</tag>
+<tag name="HOST_START_TIMESTAMP">1793696400</tag>
+</HostProperties>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information" pluginFamily="Settings">
+<description>This plugin displays, for each tested host, information about the scan itself.</description>
+<fname>scan_info.nasl</fname>
+<plugin_modification_date>2026/06/04</plugin_modification_date>
+<plugin_name>Nessus Scan Information</plugin_name>
+<plugin_publication_date>2005/08/26</plugin_publication_date>
+<plugin_type>summary</plugin_type>
+<risk_factor>None</risk_factor>
+<script_version>1.126</script_version>
+<solution>n/a</solution>
+<synopsis>This plugin displays information about the Nessus scan.</synopsis>
+<plugin_output>Information about this scan :
+
+Nessus version : 10.8.3
+Nessus build : 20010
+Scan type : Normal
+Scan name : Pump station 4
+Scan policy used : Advanced Scan
+Scanner IP : 192.168.20.200
+Port scanner(s) : nessus_syn_scanner
+Port range : default
+Credentialed checks : no
+Scan Start Date : 2026/11/3 9:00 UTC
+Scan duration : 480 sec
+</plugin_output>
+</ReportItem>
+<ReportItem port="5432" svc_name="postgresql" protocol="tcp" severity="3" pluginID="990020" pluginName="Example Database Server Multiple Vulnerabilities" pluginFamily="Databases">
+<cve>CVE-2000-30001</cve>
+<cvss3_base_score>8.8</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H</cvss3_vector>
+<description>The version of the database server on the remote host is earlier than 14.11 and has several known flaws.</description>
+<exploit_available>false</exploit_available>
+<exploitability_ease>No known exploits are available</exploitability_ease>
+<has_patch>true</has_patch>
+<in_the_news>true</in_the_news>
+<patch_publication_date>2024/02/08</patch_publication_date>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Upgrade the database server to 14.11 or later.</solution>
+<synopsis>The remote database server is affected by multiple vulnerabilities.</synopsis>
+<plugin_output>
+  Installed version : 14.9
+  Fixed version     : 14.11
+</plugin_output>
+</ReportItem>
+<ReportItem port="22" svc_name="ssh" protocol="tcp" severity="0" pluginID="10267" pluginName="SSH Server Type and Version Information" pluginFamily="Service detection">
+<description>It is possible to obtain information about the remote SSH server by sending an empty authentication request.</description>
+<risk_factor>None</risk_factor>
+<solution>n/a</solution>
+<synopsis>An SSH server is listening on this port.</synopsis>
+<plugin_output>
+SSH version : SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6
+SSH supported authentication : publickey,password
+</plugin_output>
+</ReportItem>
+</ReportHost>
+<ReportHost name="192.168.20.40"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1793696820</tag>
+<tag name="Credentialed_Scan">false</tag>
+<tag name="system-type">switch</tag>
+<tag name="mac-address">00:A0:45:7B:20:40</tag>
+<tag name="host-ip">192.168.20.40</tag>
+<tag name="HOST_START_TIMESTAMP">1793696400</tag>
+</HostProperties>
+<ReportItem port="23" svc_name="telnet" protocol="tcp" severity="3" pluginID="990030" pluginName="Example Unencrypted Telnet Server" pluginFamily="Misc.">
+<cvss3_base_score>7.5</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N</cvss3_vector>
+<description>The remote host runs a Telnet server over an unencrypted channel.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Disable the Telnet service and use SSH instead.</solution>
+<synopsis>The remote Telnet server transmits traffic in cleartext.</synopsis>
+<plugin_output>
+Nessus collected the following banner from the remote Telnet server :
+
+------------------------------ snip ------------------------------
+FL SWITCH 2208
+login:
+------------------------------ snip ------------------------------
+</plugin_output>
+</ReportItem>
+<ReportItem port="161" svc_name="snmp" protocol="udp" severity="3" pluginID="990031" pluginName="Example SNMP Agent Default Community Name (public)" pluginFamily="SNMP">
+<cve>CVE-2000-40001</cve>
+<cvss_base_score>7.5</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:P/I:P/A:P</cvss_vector>
+<description>It is possible to obtain the default community name of the remote SNMP server.</description>
+<exploit_available>true</exploit_available>
+<exploitability_ease>Exploits are available</exploitability_ease>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Disable the SNMP service on the remote host if you do not use it, or change the default community string.</solution>
+<synopsis>The community name of the remote SNMP server can be guessed.</synopsis>
+<plugin_output>
+The remote SNMP server replies to the following default community
+string :
+
+public
+</plugin_output>
+</ReportItem>
+<ReportItem port="443" svc_name="www" protocol="tcp" severity="2" pluginID="990040" pluginName="Example TLS Certificate Is Self-Signed" pluginFamily="General">
+<cvss3_base_score>6.5</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N</cvss3_vector>
+<description>The certificate chain of this service ends in a certificate that no authority has signed.</description>
+<plugin_type>remote</plugin_type>
+<risk_factor>Medium</risk_factor>
+<solution>Purchase or generate a proper certificate for this service.</solution>
+<synopsis>The certificate chain for this service ends in an unrecognised self-signed certificate.</synopsis>
+<plugin_output>
+The following certificate was found at the top of the chain :
+
+|-Subject : CN=sw-ps4
+|-Issuer  : CN=sw-ps4
+</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="3" pluginID="990002" pluginName="Example Web Server Default Credentials" pluginFamily="Web Servers">
+<cvss3_base_score>8.8</cvss3_base_score>
+<cvss3_vector>CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H</cvss3_vector>
+<cvss_base_score>7.5</cvss_base_score>
+<cvss_vector>CVSS2#AV:N/AC:L/Au:N/C:P/I:P/A:P</cvss_vector>
+<description>The remote web server can be logged in to with the user name and password it is shipped with.</description>
+<exploit_available>false</exploit_available>
+<exploitability_ease>No exploit is required</exploitability_ease>
+<plugin_modification_date>2026/01/12</plugin_modification_date>
+<plugin_publication_date>2020/05/05</plugin_publication_date>
+<plugin_type>remote</plugin_type>
+<risk_factor>High</risk_factor>
+<solution>Change the password of the account.</solution>
+<synopsis>The remote web server uses a default set of credentials.</synopsis>
+<plugin_output>
+Nessus was able to log in with these credentials :
+
+  User     : admin
+  Password : private
+</plugin_output>
+</ReportItem>
+</ReportHost>
+</Report>
+</NessusClientData_v2>

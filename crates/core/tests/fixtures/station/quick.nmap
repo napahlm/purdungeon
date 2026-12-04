@@ -1,0 +1,59 @@
+# Nmap 7.94 scan initiated Sun Nov  1 16:40:12 2026 as: nmap -sS -F -oN quick.nmap 192.168.20.0/24
+Nmap scan report for fw-ps4.station.example (192.168.20.1)
+Host is up (0.00033s latency).
+Not shown: 98 filtered tcp ports (no-response)
+PORT    STATE SERVICE
+22/tcp  open  ssh
+443/tcp open  https
+MAC Address: 00:0D:B9:4A:10:01 (PC Engines GmbH)
+
+Nmap scan report for 192.168.20.10
+Host is up (0.00045s latency).
+Not shown: 98 closed tcp ports (reset)
+PORT    STATE SERVICE
+80/tcp  open  http
+443/tcp open  https
+MAC Address: 28:63:36:8A:20:10 (Siemens AG)
+
+Nmap scan report for 192.168.20.11
+Host is up (0.00040s latency).
+Not shown: 98 closed tcp ports (reset)
+PORT   STATE SERVICE
+21/tcp open  ftp
+80/tcp open  http
+MAC Address: 00:80:F4:1B:20:11 (Telemecanique Electrique)
+
+Nmap scan report for 192.168.20.20
+Host is up (0.00027s latency).
+Not shown: 95 closed tcp ports (reset)
+PORT     STATE SERVICE
+135/tcp  open  msrpc
+139/tcp  open  netbios-ssn
+445/tcp  open  microsoft-ds
+3389/tcp open  ms-wbt-server
+5900/tcp open  vnc
+MAC Address: 00:0C:29:5E:20:14 (VMware)
+
+Nmap scan report for hist-ps4.station.example (192.168.20.30)
+Host is up (0.00031s latency).
+Not shown: 98 closed tcp ports (reset)
+PORT     STATE SERVICE
+22/tcp   open  ssh
+5432/tcp open  postgresql
+MAC Address: 00:50:56:9C:20:30 (VMware)
+
+Nmap scan report for 192.168.20.40
+Host is up (0.00050s latency).
+Not shown: 97 closed tcp ports (reset)
+PORT    STATE SERVICE
+23/tcp  open  telnet
+80/tcp  open  http
+443/tcp open  https
+MAC Address: 00:A0:45:7B:20:40 (Phoenix Contact Electronics GmbH)
+
+Nmap scan report for 192.168.20.200
+Host is up (0.000011s latency).
+All 100 scanned ports on 192.168.20.200 are in ignored states.
+Not shown: 100 closed tcp ports (reset)
+
+# Nmap done at Sun Nov  1 16:40:19 2026 -- 256 IP addresses (7 hosts up) scanned in 6.84 seconds
