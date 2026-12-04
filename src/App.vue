@@ -111,6 +111,12 @@ const filterBox = ref<HTMLElement | null>(null)
 const bannerBox = ref<HTMLElement | null>(null)
 const areaSize = useElementSize(canvasArea)
 const legendSize = useElementSize(legendBox)
+// The canvas frames what it shows clear of the legend, as tall as it is.
+watch(
+  () => legendSize.height,
+  (height) => (appStore.legendHeight = height),
+  { immediate: true },
+)
 const filterSize = useElementSize(filterBox)
 const bannerSize = useElementSize(bannerBox)
 

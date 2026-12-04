@@ -242,6 +242,14 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>, options: Can
     s.add(back)
     s.add(layer)
 
+    // Taking hold of the canvas takes over from a fit or a zoom that is
+    // still on its way: the view goes where the hand takes it.
+    s.on('dragstart', (e) => {
+      if (e.target !== s) return
+      stopTween()
+      stopGlide()
+    })
+
     // A Ctrl+wheel or a pinch here is read below and cancelled; whatever
     // keeps the page from zooming leaves this element's events alone.
     el.setAttribute(OWNS_ZOOM, '')
@@ -346,15 +354,27 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>, options: Can
     viewTween = null
   }
 
-  function tweenViewport(s: Konva.Stage, newScale: number, x: number, y: number, animate: boolean) {
+  // Where the last fit sent the view, until something else sends it
+  // elsewhere: how `isAsFitted` tells a view nobody has touched since.
+  let fitTarget: { scale: number; x: number; y: number } | null = null
+
+  function tweenViewport(
+    s: Konva.Stage,
+    newScale: number,
+    x: number,
+    y: number,
+    animate: boolean,
+    fitted = false,
+  ) {
     stopTween()
     // Where the view is sent replaces whatever a pan still had to travel.
     stopGlide()
+    fitTarget = fitted ? { scale: newScale, x, y } : null
     if (!animate || reducedMotion()) {
       s.scale({ x: newScale, y: newScale })
       s.position({ x, y })
     } else {
-      viewTween = new Konva.Tween({
+      const tween = new Konva.Tween({
         node: s,
         duration: MOTION.slow / 1000,
         easing: Konva.Easings.EaseInOut,
@@ -362,19 +382,43 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>, options: Can
         scaleY: newScale,
         x,
         y,
+        onFinish: () => {
+          if (viewTween === tween) viewTween = null
+        },
       })
-      viewTween.play()
+      viewTween = tween
+      tween.play()
     }
     scale.value = newScale
   }
 
-  /** The scale at which a content rect fills the viewport beside the panel
-   *  on the left, with a margin around it. */
-  function fitScale(s: Konva.Stage, bounds: Bounds, insetLeft: number, insetRight = 0): number {
+  /** Whether the view is still where the last fit put it, or on its way
+   *  there: nobody has panned or zoomed since. */
+  function isAsFitted(): boolean {
+    const s = stage.value
+    if (!s || !fitTarget) return false
+    if (viewTween) return true
+    return (
+      Math.abs(s.scaleX() - fitTarget.scale) < 1e-4 &&
+      Math.abs(s.x() - fitTarget.x) < 0.5 &&
+      Math.abs(s.y() - fitTarget.y) < 0.5
+    )
+  }
+
+  /** The scale at which a content rect fills the part of the viewport the
+   *  insets leave clear, with a margin around it. */
+  function fitScale(
+    s: Konva.Stage,
+    bounds: Bounds,
+    insetLeft: number,
+    insetRight = 0,
+    insetTop = 0,
+  ): number {
     const availWidth = Math.max(1, s.width() - insetLeft - insetRight)
+    const availHeight = Math.max(1, s.height() - insetTop)
     return Math.min(
       (availWidth - FIT_PAD * 2) / bounds.width,
-      (s.height() - FIT_PAD * 2) / bounds.height,
+      (availHeight - FIT_PAD * 2) / bounds.height,
     )
   }
 
@@ -387,27 +431,56 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>, options: Can
     newScale: number,
     animate: boolean,
     insetRight = 0,
+    insetTop = 0,
+    fitted = false,
   ) {
     const availWidth = Math.max(1, s.width() - insetLeft - insetRight)
+    const availHeight = Math.max(1, s.height() - insetTop)
     tweenViewport(
       s,
       newScale,
       insetLeft + availWidth / 2 - (bounds.x + bounds.width / 2) * newScale,
-      s.height() / 2 - (bounds.y + bounds.height / 2) * newScale,
+      insetTop + availHeight / 2 - (bounds.y + bounds.height / 2) * newScale,
       animate,
+      fitted,
     )
   }
 
   /**
    * Center the given content rect in the viewport, zoomed to fit. `insetLeft`
-   * reserves space on the left for the findings panel, which overlays the
-   * canvas, so content frames into the clear area beside it.
+   * reserves space on the left for the sidebar, which overlays the canvas,
+   * so content frames into the clear area beside it. What overlays the top
+   * right corner (the legend) is one of `corners`: a strip to keep clear at
+   * the right, or one at the top. The one that shows the content larger is
+   * taken; with none given the whole of the rest is used.
    */
-  function fitToContent(bounds: Bounds, insetLeft = 0, insetRight = 0, animate = true) {
+  function fitToContent(
+    bounds: Bounds,
+    insetLeft = 0,
+    corners: { right: number; top: number }[] = [],
+    animate = true,
+  ) {
     const s = stage.value
     if (!s || bounds.width <= 0 || bounds.height <= 0) return
-    const fit = Math.min(fitScale(s, bounds, insetLeft, insetRight), FIT_MAX_SCALE)
-    centreOn(s, bounds, insetLeft, clampScale(fit), animate, insetRight)
+    let best = { right: 0, top: 0 }
+    let fit = fitScale(s, bounds, insetLeft)
+    corners.forEach((corner, i) => {
+      const scale = fitScale(s, bounds, insetLeft, corner.right, corner.top)
+      if (i === 0 || scale > fit) {
+        best = corner
+        fit = scale
+      }
+    })
+    centreOn(
+      s,
+      bounds,
+      insetLeft,
+      clampScale(Math.min(fit, FIT_MAX_SCALE)),
+      animate,
+      best.right,
+      best.top,
+      true,
+    )
   }
 
   /**
@@ -472,6 +545,7 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>, options: Can
     mainLayer,
     scale,
     fitToContent,
+    isAsFitted,
     bringIntoView,
     zoomBy,
     reducedMotion,

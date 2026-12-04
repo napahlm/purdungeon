@@ -130,6 +130,10 @@ export const useAppStore = defineStore('app', () => {
   // sidebar) so the canvas can frame content into the actually-visible area,
   // and keeps the name it had when the sidebar held the findings alone.
   const findingsCollapsed = ref(false)
+  // How tall the legend over the canvas's top right corner is, as measured:
+  // it grows with the networks it lists, and the canvas frames its content
+  // clear of it. Zero until it has been measured.
+  const legendHeight = ref(0)
   // The sidebar's tab. Null until the project's view has loaded: the sidebar
   // then opens on what there is to read, and after that only the user moves it.
   const sidebarTab = ref<SidebarTab | null>(null)
@@ -287,6 +291,7 @@ export const useAppStore = defineStore('app', () => {
     error,
     dragHovering,
     findingsCollapsed,
+    legendHeight,
     sidebarTab,
     showSettings,
     jobs,

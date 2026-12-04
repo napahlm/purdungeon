@@ -374,6 +374,50 @@ describe('the network view on the canvas', () => {
     }
   })
 
+  it('frames the picture clear of the legend, beside it or below it', async () => {
+    const legend = { width: 210 + 24, height: 180 + 24 }
+    const underLegend = (box: { x: number; y: number; width: number }) =>
+      box.x + box.width > WIDTH - legend.width && box.y < legend.height
+
+    // Measured before the canvas is there.
+    useAppStore().legendHeight = 180
+    await show()
+    await frames(600)
+    for (const id of drawn('bubble-')) {
+      expect(underLegend(group(id).getClientRect()), id).toBe(false)
+    }
+    wrapper?.unmount()
+
+    // Measured a moment after the first fit, as when the app starts: the
+    // view is framed once more.
+    setActivePinia(createPinia())
+    const app = useAppStore()
+    await show()
+    app.legendHeight = 180
+    await frames(600)
+    for (const id of drawn('bubble-')) {
+      expect(underLegend(group(id).getClientRect()), id).toBe(false)
+    }
+    // Long after a fit the view is left alone, whatever the legend does: a
+    // capture that finds a network must not make it jump.
+    await frames(2000)
+    const settled = { ...stage().position(), scale: stage().scaleX() }
+    app.legendHeight = 260
+    await frames(600)
+    expect({ ...stage().position(), scale: stage().scaleX() }).toEqual(settled)
+  })
+
+  it('does not frame the picture again for the legend once the view has been moved', async () => {
+    const app = useAppStore()
+    await show()
+    // Taken by the hand right after it was framed, and dragged.
+    stage().fire('dragstart', { target: stage() })
+    stage().position({ x: 40, y: 40 })
+    app.legendHeight = 180
+    await frames(600)
+    expect(stage().position()).toEqual({ x: 40, y: 40 })
+  })
+
   it('takes a new device in without rebuilding what is drawn or moving the view', async () => {
     const store = await show()
     await frames(600)

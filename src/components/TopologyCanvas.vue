@@ -37,8 +37,17 @@ import { UI, FONTS } from '@/ui/tokens'
 import BubbleEditor from './BubbleEditor.vue'
 
 const containerRef = ref<HTMLDivElement | null>(null)
-const { stage, backLayer, mainLayer, scale, fitToContent, bringIntoView, zoomBy, reducedMotion } =
-  useCanvas(containerRef, { fit: () => fitView() })
+const {
+  stage,
+  backLayer,
+  mainLayer,
+  scale,
+  fitToContent,
+  isAsFitted,
+  bringIntoView,
+  zoomBy,
+  reducedMotion,
+} = useCanvas(containerRef, { fit: () => fitView() })
 
 const topology = useTopologyStore()
 const highlights = useHighlightsStore()
@@ -1099,19 +1108,37 @@ function whenVisible(change: () => void) {
   change()
 }
 
-// The legend floats over the top right corner. Where the canvas is wide
-// enough to spare the room, content is framed beside it, not under it.
-const ROOM_BESIDE_LEGEND = 560
-
-function insetRight(): number {
-  const width = containerRef.value?.clientWidth ?? 0
-  const legend = LEGEND_WIDTH + 24
-  return width - insetLeft() - legend >= ROOM_BESIDE_LEGEND ? legend : 0
+// The legend floats over the top right corner. Content is framed clear of
+// it: beside it or below it, whichever shows the content larger. Before the
+// legend has been measured, beside it.
+function clearOfLegend(): { right: number; top: number }[] {
+  const beside = { right: LEGEND_WIDTH + 24, top: 0 }
+  const below = { right: 0, top: appStore.legendHeight + 24 }
+  return appStore.legendHeight > 0 ? [beside, below] : [beside]
 }
 
 function fitView() {
-  whenVisible(() => fitToContent(contentBounds(), insetLeft(), insetRight()))
+  whenVisible(() => {
+    fitToContent(contentBounds(), insetLeft(), clearOfLegend())
+    fittedAt = performance.now()
+  })
 }
+
+// The legend is measured a moment after what it lists has changed, which
+// is a moment after the view was framed for it. So a fit is done once more
+// when the legend turns out another size right after one, as long as the
+// view is still where the fit put it. Later (a capture finds a network and
+// the legend grows a line) the view is left alone, as it is for everything
+// a capture finds.
+const LEGEND_SETTLES_MS = 600
+let fittedAt = -Infinity
+watch(
+  () => appStore.legendHeight,
+  () => {
+    if (performance.now() - fittedAt > LEGEND_SETTLES_MS || !isAsFitted()) return
+    whenVisible(() => fitToContent(contentBounds(), insetLeft(), clearOfLegend()))
+  },
+)
 
 /** Room left around devices brought into view, so they do not sit at the
  *  very edge of it. */
