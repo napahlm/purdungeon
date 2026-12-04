@@ -167,6 +167,14 @@ impl LiveWriter {
         Ok(())
     }
 
+    /// Hand over the capturing machine's own neighbour table for the
+    /// interface (address and MAC), as its operating system holds it. It
+    /// names the device behind a MAC the capture sees, a router above all,
+    /// without waiting for that device to say so itself.
+    pub fn set_neighbours(&mut self, neighbours: &[(IpAddr, [u8; 6])]) {
+        self.ingester.set_neighbours(neighbours);
+    }
+
     /// The capture never started: take its source back out of the session.
     pub fn abandon(self) {
         if let Ok(guard) = lock(&self.conn) {

@@ -87,6 +87,9 @@ enum MacSource {
     /// way ARP does.
     Ndp,
     Dhcp,
+    /// The capturing machine's own neighbour table: what its operating
+    /// system resolved the address to.
+    Neighbours,
     Announcement(&'static str),
 }
 
@@ -112,6 +115,7 @@ impl MacSource {
             Self::Arp => "arp",
             Self::Ndp => "ndp",
             Self::Dhcp => "dhcp",
+            Self::Neighbours => "arp-table",
             Self::Announcement(source) => source,
         }
     }
@@ -120,7 +124,7 @@ impl MacSource {
         match self {
             Self::Frame => 0.5,
             Self::Arp | Self::Ndp => 0.95,
-            Self::LinkLocal | Self::Dhcp | Self::Announcement(_) => 0.9,
+            Self::LinkLocal | Self::Dhcp | Self::Neighbours | Self::Announcement(_) => 0.9,
         }
     }
 }
@@ -218,6 +222,10 @@ struct IngestState {
     /// LLDP/CDP announcements by sender MAC, attributed once every host is
     /// known so a device is not split into a MAC-only asset and an IP one.
     l2_pending: HashMap<[u8; 6], PendingAnnouncements>,
+    /// What the capturing machine's own neighbour table says of MACs this
+    /// capture has not seen yet: the address behind each. An entry is used
+    /// up the first time a frame carries its MAC.
+    neighbours: HashMap<[u8; 6], IpAddr>,
     /// Every record read from the file, whatever became of it.
     frames_read: usize,
     /// Frames that became rows in `packets`.
@@ -249,6 +257,7 @@ impl IngestState {
             evidence: EvidenceSink::new(source_id),
             dhcp_pending: HashMap::new(),
             l2_pending: HashMap::new(),
+            neighbours: HashMap::new(),
             frames_read: 0,
             packet_count: 0,
             decoded: LinkLayerCounts::default(),
@@ -327,6 +336,20 @@ impl Ingester {
             preload_caches(conn, &mut state)?;
         }
         Ok(Self { state })
+    }
+
+    /// Hand over the capturing machine's own neighbour table, for a live
+    /// run. The first time a frame carries one of these MACs, the address
+    /// the system has for it is recorded as that MAC's own: a router is
+    /// then known by address from the first packet it forwards, where the
+    /// capture alone would have to wait for it to say so. A neighbour whose
+    /// MAC never shows up in the capture is not brought in.
+    pub fn set_neighbours(&mut self, neighbours: &[(IpAddr, [u8; 6])]) {
+        self.state.neighbours = neighbours
+            .iter()
+            .filter(|(ip, mac)| !is_pseudo_host(*ip) && mac[0] & 1 == 0 && *mac != [0; 6])
+            .map(|&(ip, mac)| (mac, ip))
+            .collect();
     }
 
     /// Read the hosts and flows of the session again, after something
@@ -957,6 +980,7 @@ fn ingest_ip(
         0,
         timestamp,
     )?;
+    vouch_neighbours(conn, state, macs, timestamp)?;
     if let Transport::Icmpv6 { message } = ip.transport {
         if let Some(info) = ndp::parse(message) {
             apply_ndp(conn, state, ip.src, src_host_id, macs.src, &info, timestamp)?;
@@ -1129,6 +1153,33 @@ fn insert_packet(
     Ok(())
 }
 
+/// The first time a frame carries a MAC the capturing machine's neighbour
+/// table has an address for, that address is the MAC's own device.
+fn vouch_neighbours(
+    conn: &rusqlite::Connection,
+    state: &mut IngestState,
+    macs: Macs,
+    timestamp: f64,
+) -> Result<(), CoreError> {
+    if state.neighbours.is_empty() {
+        return Ok(());
+    }
+    for mac in [macs.src, macs.dst].into_iter().flatten() {
+        if let Some(ip) = state.neighbours.remove(&mac) {
+            upsert_host(
+                conn,
+                state,
+                ip,
+                Some(&mac),
+                MacSource::Neighbours,
+                0,
+                timestamp,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn upsert_pair(
     conn: &rusqlite::Connection,
     state: &mut IngestState,
@@ -1136,6 +1187,7 @@ fn upsert_pair(
     macs: Macs,
     timestamp: f64,
 ) -> Result<(), CoreError> {
+    vouch_neighbours(conn, state, macs, timestamp)?;
     upsert_host(
         conn,
         state,

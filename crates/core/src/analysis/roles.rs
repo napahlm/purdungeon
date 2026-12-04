@@ -1209,6 +1209,26 @@ fn infer_windows(profile: &HostProfile) -> Option<Inference> {
     })
 }
 
+/// A device that nothing else gave a role, but that other addresses are
+/// reached through, is network gear: what it forwards says so. Runs after
+/// the gateways are worked out. A device with a role of its own keeps it (a
+/// workstation that routes for its virtual machines is still a
+/// workstation).
+pub fn name_forwarders(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute(
+        "UPDATE hosts SET
+            role = 'network-gear', role_confidence = 0.7, purdue_level = 3,
+            role_evidence = (
+                SELECT 'traffic from ' || COUNT(*)
+                       || CASE COUNT(*) WHEN 1 THEN ' address' ELSE ' addresses' END
+                       || ' beyond its network arrives with its MAC'
+                FROM host_vias v WHERE v.via_host_id = hosts.id)
+         WHERE role = 'unknown' AND id IN (SELECT via_host_id FROM host_vias)",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn infer_and_store(
     conn: &Connection,
     profiles: &HashMap<i64, HostProfile>,

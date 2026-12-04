@@ -738,6 +738,15 @@ fn conversations_that_become_the_same_are_folded_while_capturing() {
 
 /// Feed frames to a live run that knows `own` as its interface's addresses.
 fn captured_live(own: &[&str], frames: &[(f64, Vec<u8>)]) -> Session {
+    captured_live_beside(own, &[], frames)
+}
+
+/// The same, on a machine whose own neighbour table holds `neighbours`.
+fn captured_live_beside(
+    own: &[&str],
+    neighbours: &[([u8; 4], [u8; 6])],
+    frames: &[(f64, Vec<u8>)],
+) -> Session {
     let session = Session::empty().unwrap();
     let mut writer = session
         .live_writer(0.0)
@@ -745,6 +754,11 @@ fn captured_live(own: &[&str], frames: &[(f64, Vec<u8>)]) -> Session {
         .with_min_analysis_interval(Duration::ZERO);
     let own: Vec<String> = own.iter().map(ToString::to_string).collect();
     writer.set_local_addresses(&own).unwrap();
+    let neighbours: Vec<(std::net::IpAddr, [u8; 6])> = neighbours
+        .iter()
+        .map(|&(ip, mac)| (Ipv4Addr::from(ip).into(), mac))
+        .collect();
+    writer.set_neighbours(&neighbours);
     let owned: Vec<OwnedFrame> = frames
         .iter()
         .map(|(timestamp, data)| OwnedFrame {
@@ -881,6 +895,63 @@ fn a_router_is_known_from_its_own_traffic_on_the_captured_link() {
     assert_eq!(devices["203.0.113.9"].via, Some(router.id));
     assert_eq!(devices["10.10.10.23"].gateway_to.len(), 0);
     assert_eq!(devices["10.10.10.23"].via, None);
+}
+
+/// A router that stays silent forwards all the same, and the machine doing
+/// the capture knows its address: it sends its own traffic through it. The
+/// first frame that carries the router's MAC names the router, so the way
+/// out is one device from the start. A neighbour the capture never sees is
+/// not brought into the project by the table.
+#[test]
+fn a_silent_router_is_named_by_the_capturing_machines_own_neighbour_table() {
+    let web: [u8; 4] = [203, 0, 113, 9];
+    // A MAC no vendor list knows, so nothing but its forwarding names it.
+    let router_mac = [0x02, 0x00, 0x5e, 0x10, 0x00, 0x01];
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        tcp_packet(LAPTOP_MAC, router_mac, LAPTOP, web, 50_001, 443, &[1]),
+        tcp_packet(router_mac, LAPTOP_MAC, web, LAPTOP, 443, 50_001, &[2]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+
+    // Without the table nothing says whose MAC the outside arrives with.
+    let alone = captured_live(&["10.10.10.23/24"], &frames);
+    assert!(!devices(&alone).contains_key("10.10.10.1"));
+
+    let session = captured_live_beside(
+        &["10.10.10.23/24"],
+        &[
+            (ROUTER, router_mac),
+            (LAPTOP, LAPTOP_MAC),
+            // In the table, never in the capture.
+            ([10, 10, 10, 99], GADGET_MAC),
+            // No device: a group address and an entry not resolved yet.
+            ([224, 0, 0, 251], [0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb]),
+            ([10, 10, 10, 98], [0; 6]),
+        ],
+        &frames,
+    );
+    let devices = devices(&session);
+    let addresses: Vec<&str> = devices.keys().map(String::as_str).collect();
+    assert_eq!(addresses, ["10.10.10.1", "10.10.10.23", "203.0.113.9"]);
+    let router = &devices["10.10.10.1"];
+    assert_eq!(router.networks, ["10.10.10.0/24"]);
+    assert_eq!(router.gateway_to, ["external"]);
+    assert_eq!(devices["203.0.113.9"].via, Some(router.id));
+    assert_eq!(devices["10.10.10.23"].via, None);
+    // Nothing else is known of it, and what it forwards makes it a router.
+    assert_eq!(router.role, "network-gear");
+    assert_eq!(
+        router.role_evidence.as_deref(),
+        Some("traffic from 1 address beyond its network arrives with its MAC")
+    );
+    // The panel says where the router's MAC is known from.
+    let evidence = session.host_detail(router.id).unwrap().evidence;
+    assert!(evidence
+        .iter()
+        .any(|e| e.kind == "mac" && e.source_protocol == "arp-table"));
 }
 
 /// Several neighbours behind one MAC (a wireless repeater, virtual

@@ -46,6 +46,7 @@ pub fn run(
     roles::infer_and_store(conn, &profiles)?;
     networks::assign(conn)?;
     networks::gateways(conn)?;
+    roles::name_forwarders(conn)?;
 
     on_stage(ImportStage::SurfacingFindings);
     findings::generate(conn)?;

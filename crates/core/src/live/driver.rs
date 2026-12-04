@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ingest::Linktype;
 use crate::live::libpcap::{self, Capture};
+use crate::live::neighbours;
 use crate::live::ring::{PacketRing, DEFAULT_RING_CAPACITY};
 use crate::live::spool::{self, SpoolWriter};
 use crate::live::summary;
@@ -187,7 +188,7 @@ impl Drop for CaptureHandle {
 /// more when the capture stops.
 pub fn start(
     options: &CaptureOptions,
-    writer: LiveWriter,
+    mut writer: LiveWriter,
     spool_path: PathBuf,
     on_tick: Box<dyn Fn(&CaptureStatus) + Send>,
 ) -> Result<CaptureHandle, CaptureError> {
@@ -212,17 +213,21 @@ pub fn start(
     // What the system says this machine's own addresses on the interface
     // are, and how large the network each is in. Not knowing is no reason
     // not to capture.
-    let own: Vec<String> = libpcap::devices()
+    let own = libpcap::devices()
         .ok()
         .and_then(|all| all.into_iter().find(|d| d.name == options.interface))
-        .map_or_else(Vec::new, |device| device.addresses)
-        .into_iter()
+        .map_or_else(Vec::new, |device| device.addresses);
+    let addresses: Vec<String> = own
+        .iter()
         .map(|(ip, prefix)| match prefix {
             Some(length) => format!("{ip}/{length}"),
             None => ip.to_string(),
         })
         .collect();
-    writer.set_local_addresses(&own)?;
+    writer.set_local_addresses(&addresses)?;
+    // And which MAC it has for which neighbour: its router among them.
+    let own: Vec<std::net::IpAddr> = own.into_iter().map(|(ip, _)| ip).collect();
+    writer.set_neighbours(&neighbours::of_interface(&options.interface, &own));
 
     let status = CaptureStatus {
         seq: 0,
