@@ -53,6 +53,10 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_route_links':
       case 'get_questions':
         return []
+      // The canvas's own delayed save of where things sit.
+      case 'save_bubble_positions':
+      case 'save_node_positions':
+        return null
       default:
         throw new Error(`unexpected command ${command}`)
     }

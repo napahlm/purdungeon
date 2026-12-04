@@ -50,6 +50,9 @@ vi.mock('@tauri-apps/api/core', () => ({
           }
         }
         return null
+      case 'save_bubble_positions':
+      case 'save_node_positions':
+        return null
       case 'get_hosts':
         return copy(backend.hosts)
       case 'get_time_range':
@@ -70,9 +73,17 @@ import { useHighlightsStore } from '@/stores/highlights'
 import { useTopologyStore } from '@/stores/topology'
 import HighlightsTab from './HighlightsTab.vue'
 
-/** What the backend was asked to change, leaving out what was only read. */
+/** The canvas writes its arrangement down a moment after it comes to rest.
+ *  When that lands depends on how fast the machine is, and it is not what
+ *  these tests are about. */
+const ARRANGEMENT = ['save_bubble_positions', 'save_node_positions']
+
+/** What the backend was asked to change, leaving out what was only read and
+ *  the canvas's own saves. */
 function changes(): [string, Record<string, unknown>][] {
-  return backend.calls.filter(([command]) => !command.startsWith('get_'))
+  return backend.calls.filter(
+    ([command]) => !command.startsWith('get_') && !ARRANGEMENT.includes(command),
+  )
 }
 
 describe('the Highlights tab', () => {

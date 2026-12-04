@@ -52,6 +52,9 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'get_questions':
       case 'get_highlights':
         return []
+      case 'save_bubble_positions':
+      case 'save_node_positions':
+        return null
       default:
         throw new Error(`unexpected command ${command}`)
     }
@@ -62,9 +65,17 @@ import { useAppStore } from '@/stores/app'
 import { useCaptureStore } from '@/stores/capture'
 import FilesTab from './FilesTab.vue'
 
-/** What the backend was asked to change, leaving out what was only read. */
+/** The canvas writes its arrangement down a moment after it comes to rest.
+ *  When that lands depends on how fast the machine is, and it is not what
+ *  these tests are about. */
+const ARRANGEMENT = ['save_bubble_positions', 'save_node_positions']
+
+/** What the backend was asked to change, leaving out what was only read and
+ *  the canvas's own saves. */
 function changes(): [string, Record<string, unknown>][] {
-  return backend.calls.filter(([command]) => !command.startsWith('get_'))
+  return backend.calls.filter(
+    ([command]) => !command.startsWith('get_') && !ARRANGEMENT.includes(command),
+  )
 }
 
 describe('the Files tab', () => {
