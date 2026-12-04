@@ -1,6 +1,8 @@
 # purdungeon
 
-Drop whatever you already have about a network on the window, in any mix, and see the OT network inside it: every device, its likely role, where it sits in the Purdue model, who it talks to, and which of those conversations deserve a closer look.
+Drop whatever you already have about a network on the window, in any mix, and see the OT network inside it: every device, the network it sits in, its likely role, who it talks to, and which of those conversations deserve a closer look.
+The network comes first; the Purdue model is a view you switch on when it is time to map what you found for a report or a customer.
+What you build is a project: one file that reopens exactly as you left it and can be sent to someone else.
 Packet captures, nmap, Nessus and masscan results, ARP tables and CSV inventories all stitch into one network; or point it at an interface and watch the network draw itself.
 Industrial networks are mapped by listening, not scanning, because an active probe can knock over a controller; purdungeon turns a passive capture from a span port into a reviewable topology in seconds, and folds in the scans and lists that already exist without ever sending a packet itself.
 Every claim is traced back to the packets or the file that made it.
@@ -18,9 +20,11 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 3. **Infers roles.** Every host gets a role (PLC, SCADA/master, HMI, engineering workstation, historian, network gear, server, workstation) and a Purdue level, from its traffic first and its evidence second, each as a best guess with a confidence and a quoted reason.
    Where traffic says nothing, an inventory's stated role and level come first, then what the device says about itself, then what a scan found: a device type, a place on traced routes, a control protocol it listens on.
    Both are overridable in the UI.
-4. **Draws the Purdue view.** Devices sit in horizontal bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked.
-   Node colour is the level, the shape and glyph are the role, link colour is the protocol family and link width is volume.
-   Conversations that skip a level or cross the control/IT boundary are drawn in the alert colour.
+4. **Draws the network first, the Purdue view when you ask.** By default devices sit in bands by the network they are in: what a file states, else the /24 or /64 the address falls in, else a range you name yourself in the project settings (which also marks its devices as inside the site, public addresses included).
+   Nothing is coloured by level there, and nothing about levels is flagged.
+   Switch to the Purdue levels view and the same devices sit in bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked, node colour as the level, and conversations that skip a level or cross the control/IT boundary in the alert colour.
+   In both, the shape and glyph are the role, link colour is the protocol family and link width is volume.
+   Each view keeps its own arrangement, and the project remembers which one you left it in.
 5. **Surfaces findings.** A list of what a consultant checks first: cross-zone conduits, who writes to controllers, external addresses on OT segments, scan-like behaviour, cleartext control protocols.
    Each finding highlights its devices and conversations on the canvas.
 6. **Explains on click.** Any device or link opens a panel with identity, classification, the evidence behind both, per-register read/write activity, function-code breakdown and polling cadence.
@@ -36,6 +40,13 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 11. **Captures live.** Pick an interface on the Capture tab (libpcap; Npcap on Windows), optionally with a BPF filter, and watch frames arrive in a Wireshark-sized packet list: source, destination, protocol, length and info, with Modbus function codes and register ranges decoded, running counters and the kernel's own drop counts, a quick text filter, and the decoded fields of any packet you click.
     The topology updates as devices and conversations appear, without losing your pan, zoom, positions or time window, and the capture can be saved as a pcap when you stop.
     A live capture stitches into whatever is already loaded, the same as a dropped file.
+12. **Keeps it as a project.** Every session is a project, and every change is saved as you make it: there is no save button to forget.
+    Until you give it a place it is kept among the unsaved sessions on the start screen (the newest five); "Save as project" puts it in one `.purdungeon` file wherever you like.
+    That file holds the network, the list of files it came from, your answers, overrides, arrangement and settings, so it opens the same on another machine, on Windows, Linux or macOS, with none of the original files in reach.
+    Send it to someone and they see what you see.
+    It does not hold the original files, which keeps it small; it does record their names and where they were.
+13. **Lists the files, and lets go of them.** The files panel shows everything the network was put together from: what each file is, when it was taken, what it holds, how large it was.
+    Sort by any column, drag the rows into an order of your own (kept with the project), and take any file out again, captures included: its packets, and the devices and conversations nothing else saw, go with it.
 
 ## What it reads
 
@@ -65,7 +76,7 @@ Windows additionally needs WebView2 (pre-installed on Windows 10 and 11) and the
 
 ```bash
 pnpm install
-pnpm dev            # desktop app with hot reload
+pnpm dev            # desktop app with hot reload (needs port 1420 free)
 pnpm build          # release binary and installers under target/release/bundle
 ```
 
@@ -140,6 +151,13 @@ src  (TypeScript, Vue 3 + Pinia + Konva + Tailwind)
 A few decisions worth knowing:
 
 - **Everything is a row.** Hosts, conversations, evidence and findings live in a per-session SQLite database, written once at the end of a parse. Every number in the UI is a query, and every claim in a report can be traced to the packets behind it.
+- **A project is that database, as one file.** The session works on a copy in the temp folder; a save writes a compact copy beside the project file and renames it over the old one.
+  So the file on disk is always one whole save or the one before it, nothing holds it open and no journal sits beside it, which is what makes it safe in a synced folder, on a network share or on a stick.
+  The file is marked with its own `application_id` and a schema version: it is recognised by content like every other input, and one from a newer purdungeon is refused with a message instead of being misread.
+- **Every packet names its capture.** Packets and Modbus events carry the source they came from, and a conversation's counts are the sum of its packets, so taking a capture out recounts exactly what the others saw.
+  The tests pin that removing the capture added last leaves the session identical, row ids included, to one that never had it.
+  What is not undone: two records a file caused to be joined into one device stay joined.
+- **The network is worked out, the levels are a lens.** Each device's network is stored with it (declared by the user, stated by a file, or assumed from the address, in that order), so the default view needs no Purdue mapping at all.
 - **Every fact names its source.** Each capture, live run and imported file is a row in `sources`, and every sighting, piece of evidence, open port and traced hop points at the one that stated it.
   That is what lets the device panel say which tool and file a name came from, and what lets a file be taken out of the session again with everything only it contributed.
 - **Listening is not talking.** Scans write to `services` and `route_hops`, never to `connections`.
@@ -149,7 +167,7 @@ A few decisions worth knowing:
 - **Questions are derived, answers are kept.** Like findings, the list of open questions is rebuilt by every analysis run; what the user answered is stored on its own and re-applied to whatever arrives later.
 - **Frame accounting reconciles.** `frames_read == packet_count + skipped` always holds, and the header shows what was skipped and why.
 - **Roles are guesses, labelled as such.** Traffic outranks self-description, self-description outranks fingerprints, and each role quotes its reason. Overrides are stored, never inferred away.
-- **Colour means one thing.** Node colour is the Purdue level, link colour is the protocol family, and amber and coral are reserved for findings and cross-zone traffic. `src/style.css` is the single source of colour; the canvas reads the same tokens at runtime.
+- **Colour means one thing.** In the Purdue view node colour is the level (in the network view every node is the one neutral colour), link colour is the protocol family, and amber and coral are reserved for findings and cross-zone traffic. `src/style.css` is the single source of colour; the canvas reads the same tokens at runtime.
 - **The canvas is reconciled, not rebuilt.** Filter, search and timeline changes touch only the delta of the Konva scene, so scrubbing stays smooth on large captures.
   A live capture merges into the graph the same way: nodes and edges keep their objects, new devices land beside their neighbours, and nothing re-fits the view.
 - **Live frames take the file path.** An interface feeds the same ingester a file does, in short transactions committed every half second, with roles and findings re-derived when a batch brought something they depend on.
@@ -177,14 +195,19 @@ A golden test imports a fixed capture, summarises what the core made of it (fram
 The committed captures are the ones in `examples/`, checked by sha256; larger ones are fetch-only and checked with `just golden-corpus` once downloaded.
 When a change intentionally alters what the core reports, `just golden-update` rewrites the snapshots; the diff is the behaviour change, review it as such.
 
-To see what the core makes of a set of files without the desktop app, the `dump` example prints, as JSON, the outcome of each import and the whole session after it:
+`tests/projects.rs` covers projects: one reopens as it was (from another folder, read-only, after more files were added), a cut-short or foreign file says so, a removed capture leaves exactly what the others saw, the order of files is kept, and devices follow declared networks.
+`cargo test -p purdungeon` tests the shell's own part: a change reaches the project file without being asked, a place that cannot be written is reported, unsaved sessions are kept and pruned, and forgetting a saved project never touches its file.
+
+To see what the core makes of a set of files without the desktop app, the `dump` example prints, as JSON, the outcome of each step and the whole session after it.
+A step is a file, or `remove:NAME`, `reorder:NAME,NAME`, `settings:JSON`, `save:PATH`, `open:PATH` or `answer:KEY=CHOICE`:
 
 ```bash
-cargo run -p purdungeon-core --example dump -- capture.pcap scan.xml inventory.csv
+cargo run -p purdungeon-core --example dump -- capture.pcap scan.xml inventory.csv remove:scan.xml save:plant.purdungeon
 ```
 
-CI runs on Linux and Windows: fmt, clippy, the core tests (on Linux also the privileged driver tests, as root), cargo-deny, eslint and a frontend type-check and build.
-On Windows it also builds the app on a runner without Npcap, checks that it imports neither `wpcap.dll` nor the enclave runtime `vertdll.dll`, and that it starts.
+CI runs on Linux, Windows and macOS: fmt, clippy, the core tests (on Linux also the privileged driver tests, as root), cargo-deny, eslint and a frontend type-check and build.
+The desktop shell is built and its tests run on all three.
+On Windows it is also built on a runner without Npcap, checked to import neither `wpcap.dll` nor the enclave runtime `vertdll.dll`, and started.
 
 ## License
 
