@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
-import type { CaptureFailure, CaptureStatus, InterfaceInfo, PacketRow } from '@/types/capture'
+import type { CaptureFailure, CaptureStatus, InterfaceInfo } from '@/types/capture'
 
 /** The capture tab's state: what the backend reports and what the user set. */
 export const useCaptureStore = defineStore('capture', () => {
@@ -21,24 +21,54 @@ export const useCaptureStore = defineStore('capture', () => {
   const query = ref('')
   const selectedNo = ref<number | null>(null)
   const follow = ref(true)
-  /** Pages of rows by page index, invalidated on every tick. */
-  const pages = shallowRef(new Map<number, PacketRow[]>())
+  /** Rows in the list as it is drawn: every frame the ring holds, or the
+   *  ones `shownQuery` matches. */
   const total = ref(0)
-  const firstNo = ref(1)
+  /** The filter the rows on screen answer. It trails `query` by a round
+   *  trip: the old rows stay up until the new ones are here. */
+  const shownQuery = ref('')
+  /** Goes up when the packet list becomes another list altogether: a new
+   *  run, or none. Rows fetched for the one before are of no use then. */
+  const run = ref(0)
 
   const running = computed(() => status.value?.state === 'running')
   /** A capture exists (running or stopped) whose packets can be listed and saved. */
   const hasCapture = computed(() => status.value !== null)
+  // Which frames the ring holds, as the last status said. Plain numbers, so
+  // a tick on a quiet wire, which moves neither, wakes nothing that reads them.
+  const ringFirstNo = computed(() => status.value?.ring_first_no ?? 1)
+  const ringTotal = computed(() => status.value?.ring_total ?? 0)
 
-  function applyStatus(next: CaptureStatus) {
+  function startList() {
+    run.value += 1
+    selectedNo.value = null
+    follow.value = true
+    total.value = 0
+    shownQuery.value = ''
+  }
+
+  /**
+   * Take a status from the backend, whichever way it came: a tick, or the
+   * answer to start, stop or a status request. Two rules keep the screen
+   * from stepping backwards. A status no newer than the one in hand is
+   * dropped, because the answer to Stop can overtake the capture's last
+   * ticks. And a status from another run starts the packet list afresh,
+   * because frame numbers begin at one again.
+   *
+   * Says whether the status was taken.
+   */
+  function applyStatus(next: CaptureStatus): boolean {
+    const current = status.value
+    if (current !== null && current.started_at === next.started_at) {
+      if (next.seq <= current.seq) return false
+    } else {
+      startList()
+    }
     status.value = next
     if (next.state === 'failed' && next.error) {
       error.value = { code: 'capture', message: next.error }
     }
-  }
-
-  function invalidatePages() {
-    pages.value = new Map()
+    return true
   }
 
   function reset() {
@@ -47,11 +77,7 @@ export const useCaptureStore = defineStore('capture', () => {
     starting.value = false
     stopping.value = false
     query.value = ''
-    selectedNo.value = null
-    follow.value = true
-    pages.value = new Map()
-    total.value = 0
-    firstNo.value = 1
+    startList()
   }
 
   return {
@@ -66,13 +92,14 @@ export const useCaptureStore = defineStore('capture', () => {
     query,
     selectedNo,
     follow,
-    pages,
     total,
-    firstNo,
+    shownQuery,
+    run,
     running,
     hasCapture,
+    ringFirstNo,
+    ringTotal,
     applyStatus,
-    invalidatePages,
     reset,
   }
 })

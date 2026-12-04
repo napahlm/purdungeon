@@ -73,7 +73,9 @@ const advice = computed(() => (captureStore.error ? captureAdvice(captureStore.e
         placeholder="Filter the list: an address, a protocol, or anything in Info"
         class="min-w-0 flex-1 bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted"
       />
-      <span v-if="captureStore.query" class="text-xs tabular-nums text-text-muted">
+      <!-- The count belongs to the rows on screen, which answer the filter
+           a moment after it is typed. -->
+      <span v-if="captureStore.shownQuery" class="shrink-0 text-xs tabular-nums text-text-muted">
         {{ captureStore.total.toLocaleString() }} matching
       </span>
     </div>

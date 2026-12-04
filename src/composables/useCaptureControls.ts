@@ -115,19 +115,16 @@ export function useCaptureControls() {
         filter: captureStore.filter.trim() || null,
         promiscuous: captureStore.promiscuous,
       })
+      // The capture runs from here on, whatever else goes wrong below. The
+      // store sees a new run in the status and starts the packet list afresh.
+      appStore.liveCounts = null
+      captureStore.applyStatus(status)
       // On an empty window the capture opened a session of its own; over a
       // project it stitches in. Either way the backend says what is open.
       const fresh = !appStore.hasProject
       await refreshProject()
       if (fresh && appStore.project) adoptSettings(appStore.project.settings)
-      appStore.liveCounts = null
       appStore.clearError()
-      captureStore.selectedNo = null
-      captureStore.follow = true
-      captureStore.invalidatePages()
-      captureStore.total = 0
-      captureStore.firstNo = 1
-      captureStore.applyStatus(status)
     } catch (e) {
       captureStore.error = asFailure(e)
     } finally {
