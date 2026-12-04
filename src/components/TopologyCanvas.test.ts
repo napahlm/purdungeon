@@ -341,7 +341,9 @@ describe('the network view on the canvas', () => {
     // The label rides on the rim and says what and how many.
     const label = group('bubble-net:10.0.1.0/24').findOne('.bubble-label') as Konva.Group
     expect(label.y()).toBe(-control.r)
-    expect((label.findOne('.bubble-title') as Konva.Text).text()).toBe('Control · 10.0.1.0/24')
+    // By its name; its range is said after it only where both fit, and
+    // this bubble is a small one.
+    expect((label.findOne('.bubble-title') as Konva.Text).text()).toBe('Control')
     expect((label.findOne('.bubble-count') as Konva.Text).text()).toBe('4 devices')
 
     // A dashed leg to where the router only forwards, a solid one otherwise.
@@ -1163,6 +1165,36 @@ describe('the outside as one node on the canvas', () => {
     // A small bubble with a long name leaves them to the legend.
     expect(also('net:10.0.1.0/24').visible()).toBe(false)
   })
+
+  it('says a network by its name alone where its name and range do not both fit', async () => {
+    const store = useTopologyStore()
+    const session = site()
+    store.buildGraph(session.hosts, session.connections, [
+      { ...NETWORKS[0], name: 'Packaging line three controllers' },
+      NETWORKS[1],
+    ])
+    wrapper = mount(TopologyCanvas)
+    await frames()
+    const title = (key: string) =>
+      (group(`bubble-${key}`).findOne('.bubble-title') as Konva.Text).text()
+    // No half of a range after the name: the name, as much of it as fits.
+    expect(title('net:10.0.1.0/24')).toBe('Packaging line three controllers')
+    // A bubble with no name still goes by its range.
+    expect(title('net:10.0.2.0/24')).toBe('10.0.2.0/24')
+    // And the legend says both in full.
+    expect(store.legend.find((g) => g.key === 'net:10.0.1.0/24')?.label).toBe(
+      'Packaging line three controllers · 10.0.1.0/24',
+    )
+
+    // A bubble wide enough says both.
+    for (let id = 30; id < 44; id++) session.hosts.push(host(id, `10.0.2.${id}`))
+    store.mergeGraph(session.hosts, session.connections, [
+      NETWORKS[0],
+      { ...NETWORKS[1], name: 'Office' },
+    ])
+    await frames(5000)
+    expect(title('net:10.0.2.0/24')).toBe('Office · 10.0.2.0/24')
+  })
 })
 
 describe('selecting several', () => {
@@ -1428,7 +1460,8 @@ describe('naming and colouring a bubble on the canvas', () => {
 
     // The long name is cut, not the bubble outgrown by more than it must be.
     const cut = parts(CONTROL).title
-    expect(cut.text()).toBe(`${long} · 10.0.1.0/24`)
+    // The range went whole first: the name is what is cut.
+    expect(cut.text()).toBe(long)
     expect(cut.width()).toBeLessThan(cut.measureSize(cut.text()).width)
     expect(cut.width()).toBeGreaterThanOrEqual(110)
     expect(cut.fill()).toBe('lime')
@@ -1500,7 +1533,7 @@ describe('naming and colouring a bubble on the canvas', () => {
     expect(store.bubbles.find((b) => b.key === CONTROL)).toBe(control)
     expect(group(`bubble-${CONTROL}`)).toBe(kept.bubble)
     expect(group('node-1')).toBe(kept.node)
-    expect(parts(CONTROL).title.text()).toBe('Plant floor · 10.0.1.0/24')
+    expect(parts(CONTROL).title.text()).toBe('Plant floor')
     expect(paint(CONTROL)).toEqual(IN('cyan'))
     expect(paint(OFFICE)).toEqual(NEUTRAL())
     // Nothing was laid out again, moved or framed.

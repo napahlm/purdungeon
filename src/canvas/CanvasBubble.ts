@@ -264,7 +264,6 @@ export function updateBubbleGroup(
   label.scale({ x: labelScale, y: labelScale })
 
   tally.text(countText(count))
-  title.text(bubble.title)
   // What always shows after the name: the count, and the way to collapse.
   const fixed = [tally, ...(collapse ? [collapse] : [])]
   let taken = 0
@@ -273,7 +272,17 @@ export function updateBubbleGroup(
   // the name is cut short with an ellipsis.
   const natural = (part: Konva.Text, said: string) => Math.ceil(part.measureSize(said).width) + 1
   const room = (bubble.r * 2) / labelScale - taken - 40
-  title.width(Math.min(natural(title, bubble.title), Math.max(MIN_TITLE_WIDTH, room)))
+  // A named network says its range after its name where both fit. Where
+  // they do not, the range goes whole before the name loses a letter: half
+  // a range says nothing, and the legend has it in full.
+  const range = bubble.network === null ? '' : ` · ${bubble.network}`
+  const named = range !== '' && bubble.title.endsWith(range) && bubble.title !== bubble.network
+  const said =
+    named && natural(title, bubble.title) > room
+      ? bubble.title.slice(0, -range.length)
+      : bubble.title
+  title.text(said)
+  title.width(Math.min(natural(title, said), Math.max(MIN_TITLE_WIDTH, room)))
   // The other ranges take what room the name leaves, or go unsaid here: the
   // legend has them in full.
   const left = room - title.width() - LABEL_GAP
