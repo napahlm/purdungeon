@@ -144,7 +144,7 @@ pub fn run() {
             let places = Arc::new(Places::new(app.handle())?);
             places.prune_unsaved(None);
             let saver = Saver::start(
-                app.handle().clone(),
+                projects::to_window(app.handle().clone()),
                 Arc::clone(&session),
                 Arc::clone(&home),
                 Arc::clone(&capture),

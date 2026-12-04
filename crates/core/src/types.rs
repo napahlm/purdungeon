@@ -180,6 +180,9 @@ pub struct SourceInfo {
     pub args: Option<String>,
     pub started: Option<f64>,
     pub finished: Option<f64>,
+    /// Whether those times come from the file's content. A table or an
+    /// inventory does not say when it was taken, and carries its file's date.
+    pub time_known: bool,
     /// Where the file says the scan or table was taken from.
     pub vantage_address: Option<String>,
     /// The device that is, inferred from the file or picked by the user.

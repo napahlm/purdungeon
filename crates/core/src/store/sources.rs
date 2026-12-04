@@ -350,7 +350,8 @@ pub fn reorder(conn: &Connection, ids: &[i64]) -> Result<(), CoreError> {
 pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, format, tool, tool_version, label, args, started, finished,
-                vantage_address, vantage_host_id, devices, services, path, added, size, frames
+                vantage_address, vantage_host_id, devices, services, path, added, size, frames,
+                time_known
          FROM sources ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -371,6 +372,7 @@ pub fn list(conn: &Connection) -> Result<Vec<SourceInfo>, CoreError> {
             vantage_host_id: row.get(10)?,
             devices: row.get(11)?,
             services: row.get(12)?,
+            time_known: row.get::<_, i64>(17)? != 0,
             path: row.get(13)?,
             added: row.get(14)?,
             size: row.get(15)?,

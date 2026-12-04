@@ -136,8 +136,13 @@ impl Places {
             .map_err(internal)?
             .join("unsaved");
         let config_dir = app.path().app_config_dir().map_err(internal)?;
+        Self::at(unsaved_dir, &config_dir)
+    }
+
+    /// The same, in folders of the caller's choosing.
+    pub fn at(unsaved_dir: PathBuf, config_dir: &Path) -> Result<Self, CoreError> {
         std::fs::create_dir_all(&unsaved_dir)?;
-        std::fs::create_dir_all(&config_dir)?;
+        std::fs::create_dir_all(config_dir)?;
         Ok(Self {
             unsaved_dir,
             recent_file: config_dir.join("recent.json"),
@@ -310,10 +315,20 @@ impl Places {
 
 /// What the window is told after every save.
 #[derive(Debug, Clone, Serialize)]
-struct Saved {
-    ok: bool,
+pub struct Saved {
+    pub ok: bool,
     /// Why not, in the backend's words.
-    message: Option<String>,
+    pub message: Option<String>,
+}
+
+/// How a save is announced: an event to the window, in the app.
+pub type Announce = Box<dyn Fn(Saved) + Send>;
+
+/// Announce saves to the window as `project-saved` events.
+pub fn to_window(app: AppHandle) -> Announce {
+    Box::new(move |saved| {
+        let _ = app.emit("project-saved", saved);
+    })
 }
 
 enum Signal {
@@ -328,7 +343,7 @@ enum Signal {
 
 /// What the saving thread works with.
 struct Saving {
-    app: AppHandle,
+    announce: Announce,
     session: SessionSlot,
     home: HomeSlot,
     capture: CaptureSlot,
@@ -351,13 +366,10 @@ impl Saving {
         };
         let result = save_session(&self.session, home, &self.places);
         if !quiet {
-            let _ = self.app.emit(
-                "project-saved",
-                Saved {
-                    ok: result.is_ok(),
-                    message: result.as_ref().err().map(ToString::to_string),
-                },
-            );
+            (self.announce)(Saved {
+                ok: result.is_ok(),
+                message: result.as_ref().err().map(ToString::to_string),
+            });
         }
         result
     }
@@ -370,11 +382,18 @@ pub fn save_session(slot: &SessionSlot, home: &Home, places: &Places) -> Result<
     let Some(session) = session.as_ref() else {
         return Ok(());
     };
+    let summary = session.summary()?;
+    if home.unsaved && summary.devices == 0 {
+        // Nothing worth offering again: a session that never held a device,
+        // or one emptied of its files, leaves no unsaved session behind.
+        let _ = std::fs::remove_file(&home.path);
+        return Ok(());
+    }
     if let Some(folder) = home.path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     session.save_to(&home.path)?;
-    places.remember(home, &session.settings()?.name, session.summary()?);
+    places.remember(home, &session.settings()?.name, summary);
     Ok(())
 }
 
@@ -386,7 +405,7 @@ pub struct Saver {
 
 impl Saver {
     pub fn start(
-        app: AppHandle,
+        announce: Announce,
         session: SessionSlot,
         home: HomeSlot,
         capture: CaptureSlot,
@@ -394,7 +413,7 @@ impl Saver {
     ) -> Self {
         let (signals, inbox) = mpsc::channel();
         let saving = Saving {
-            app,
+            announce,
             session,
             home,
             capture,
@@ -459,5 +478,166 @@ fn run(inbox: &mpsc::Receiver<Signal>, saving: &Saving) {
         // A save that fails is reported to the window by `save`; the next
         // change tries again.
         let _ = saving.save(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+
+    /// A folder of this test's own, removed when the test is done.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("purdungeon-shell-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn places(&self) -> Arc<Places> {
+            Arc::new(Places::at(self.0.join("unsaved"), &self.0.join("config")).unwrap())
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A session with the sample Modbus capture in it.
+    fn session_with_devices() -> Session {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/icsnpp-modbus.pcap");
+        Session::open(&sample, &AtomicU64::new(0), &|_| {})
+            .unwrap()
+            .0
+    }
+
+    fn slot(session: Session) -> SessionSlot {
+        Arc::new(Mutex::new(Some(session)))
+    }
+
+    fn saver(session: &SessionSlot, home: &HomeSlot, places: &Arc<Places>) -> Saver {
+        Saver::start(
+            Box::new(|_| {}),
+            Arc::clone(session),
+            Arc::clone(home),
+            Arc::new(Mutex::new(None)),
+            Arc::clone(places),
+        )
+    }
+
+    #[test]
+    fn a_change_reaches_the_project_file_without_being_asked() {
+        let dir = TempDir::new();
+        let places = dir.places();
+        let session = slot(session_with_devices());
+        let target = dir.0.join("plant.purdungeon");
+        let home: HomeSlot = Arc::new(Mutex::new(Some(places.home_of(&target))));
+        let saver = saver(&session, &home, &places);
+
+        // Nothing changed, so nothing is written: opening a project to look
+        // at it must not touch its file.
+        saver.flush(true).unwrap();
+        assert!(!target.exists());
+
+        saver.changed();
+        let deadline = Instant::now() + QUIET * 6;
+        while !target.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            project::is_project_file(&target),
+            "the change was not saved"
+        );
+
+        // And it is on the start screen's list, with what is in it.
+        let listed = places.list(None);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "plant");
+        assert!(listed[0].devices > 0 && !listed[0].unsaved && !listed[0].missing);
+        // The open project itself is left off.
+        assert!(places.list(Some(&target)).is_empty());
+    }
+
+    #[test]
+    fn a_flush_saves_at_once_and_reports_a_place_that_cannot_be_written() {
+        let dir = TempDir::new();
+        let places = dir.places();
+        let session = slot(session_with_devices());
+        let target = dir.0.join("plant.purdungeon");
+        let home: HomeSlot = Arc::new(Mutex::new(Some(places.home_of(&target))));
+        let saver = saver(&session, &home, &places);
+
+        saver.changed();
+        saver.flush(true).unwrap();
+        assert!(project::is_project_file(&target));
+
+        // A folder where the file should be: the save fails and says so.
+        let blocked = dir.0.join("taken.purdungeon");
+        std::fs::create_dir_all(blocked.join("in the way")).unwrap();
+        *home.lock().unwrap() = Some(places.home_of(&blocked));
+        saver.changed();
+        assert!(saver.flush(true).is_err());
+    }
+
+    #[test]
+    fn unsaved_sessions_are_kept_offered_and_pruned() {
+        let dir = TempDir::new();
+        let places = dir.places();
+        let session = slot(session_with_devices());
+
+        // More than are kept: the oldest go.
+        let mut homes = Vec::new();
+        for _ in 0..UNSAVED_KEPT + 2 {
+            let home = places.unsaved_home();
+            assert!(home.unsaved && places.is_unsaved(&home.path));
+            save_session(&session, &home, &places).unwrap();
+            homes.push(home);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        places.prune_unsaved(None);
+        let listed = places.list(None);
+        assert_eq!(listed.len(), UNSAVED_KEPT);
+        assert!(listed
+            .iter()
+            .all(|p| p.unsaved && p.name == "Unsaved session"));
+        assert_eq!(listed[0].first_file.as_deref(), Some("icsnpp-modbus.pcap"));
+        assert!(!homes[0].path.exists() && homes.last().unwrap().path.exists());
+
+        // Forgetting one deletes it: the list is the only way to it.
+        let newest = &homes.last().unwrap().path;
+        places.forget(newest);
+        assert!(!newest.exists());
+
+        // A session with no devices in it is not worth offering again.
+        let empty = slot(Session::empty().unwrap());
+        let home = places.unsaved_home();
+        save_session(&empty, &home, &places).unwrap();
+        assert!(!home.path.exists());
+    }
+
+    #[test]
+    fn forgetting_a_saved_project_never_touches_its_file() {
+        let dir = TempDir::new();
+        let places = dir.places();
+        let session = slot(session_with_devices());
+        let target = dir.0.join("plant.purdungeon");
+        save_session(&session, &places.home_of(&target), &places).unwrap();
+        assert_eq!(places.list(None).len(), 1);
+
+        places.forget(&target);
+        assert!(places.list(None).is_empty());
+        assert!(target.exists());
+
+        // One whose file has gone is still listed, marked as missing.
+        save_session(&session, &places.home_of(&target), &places).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        let listed = places.list(None);
+        assert!(listed[0].missing && listed[0].modified.is_none());
     }
 }
