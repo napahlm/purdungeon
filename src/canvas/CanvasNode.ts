@@ -34,12 +34,16 @@ const ROLE_GLYPH: Record<Role, string> = {
  * the parent group stay untouched.
  */
 function makeShape(node: CanvasNode): Konva.Shape {
+  // Two kinds of device are drawn as an outline instead of a filled shape:
+  // an external host (dashed), and one known from scans alone (solid), which
+  // fills in as soon as a capture sees it talk.
+  const outlined = node.dashed || node.hollow
   const common = {
-    fill: node.color,
-    // A halo in the background colour separates a node from the links
-    // passing under it; external hosts keep their dashed outline instead.
-    stroke: node.dashed ? node.color : UI.bgPrimary,
-    strokeWidth: 2,
+    fill: outlined ? UI.bgPrimary : node.color,
+    // On a filled shape, a halo in the background colour separates it from
+    // the links passing under it; an outlined one is its own outline.
+    stroke: outlined ? node.color : UI.bgPrimary,
+    strokeWidth: node.dashed ? 1.5 : 2,
     dash: node.dashed ? [4, 3] : undefined,
     name: 'node-shape',
     // Skip Konva's buffer-canvas pass; these simple fills don't need it.
@@ -66,18 +70,6 @@ function makeShape(node: CanvasNode): Konva.Shape {
       cornerRadius: 3,
     })
   }
-  if (node.dashed) {
-    // External hosts: hollow dashed circle
-    return new Konva.Circle({
-      radius: NODE_RADIUS,
-      fill: UI.bgPrimary,
-      stroke: node.color,
-      strokeWidth: 1.5,
-      dash: [4, 3],
-      name: 'node-shape',
-      perfectDrawEnabled: false,
-    })
-  }
   return new Konva.Circle({ ...common, radius: NODE_RADIUS })
 }
 
@@ -90,8 +82,8 @@ function makeGlyph(node: CanvasNode): Konva.Text | null {
     fontStyle: 'bold',
     fontFamily: FONTS.sans,
     letterSpacing: 0.2,
-    // Dark on a filled shape; the level colour on a hollow external one.
-    fill: node.dashed ? node.color : UI.bgPrimary,
+    // Dark on a filled shape; the node's own colour on an outlined one.
+    fill: node.dashed || node.hollow ? node.color : UI.bgPrimary,
     align: 'center',
     verticalAlign: 'middle',
     x: -NODE_RADIUS,

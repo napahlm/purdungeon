@@ -1,0 +1,12 @@
+
+Interface: 192.168.10.100 --- 0xb
+  Internet Address      Physical Address      Type
+  192.168.10.1          00-1b-1b-44-55-66     dynamic
+  192.168.10.2          00-80-63-01-02-03     dynamic
+  192.168.10.3          00-00-bc-11-22-33     dynamic
+  192.168.10.7          00-80-f4-0a-0b-0c     dynamic
+  192.168.10.50         00-0c-29-aa-bb-cc     dynamic
+  192.168.10.254        00-1e-14-00-00-01     dynamic
+  192.168.10.255        ff-ff-ff-ff-ff-ff     static
+  224.0.0.22            01-00-5e-00-00-16     static
+  239.255.255.250       01-00-5e-7f-ff-fa     static

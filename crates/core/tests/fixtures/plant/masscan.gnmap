@@ -1,0 +1,7 @@
+# Masscan 1.3.2 scan initiated Tue Nov 14 22:43:20 2023
+# Ports scanned: TCP(4;102-102,502-502,44818-44818,80-80) UDP(0;) SCTP(0;) PROTOCOLS(0;)
+Timestamp: 1700001800	Host: 192.168.10.1 ()	Ports: 502/open/tcp//unknown//
+Timestamp: 1700001801	Host: 192.168.10.1 ()	Ports: 102/open/tcp//unknown//
+Timestamp: 1700001802	Host: 192.168.10.3 ()	Ports: 44818/open/tcp//unknown//
+Timestamp: 1700001803	Host: 192.168.10.7 ()	Ports: 502/open/tcp//unknown//
+# Masscan done at Tue Nov 14 22:43:30 2023

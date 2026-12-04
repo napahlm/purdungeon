@@ -1,0 +1,92 @@
+{
+  "sources": [
+    {
+      "label": "masscan.json",
+      "format": "masscan-json",
+      "kind": "scan",
+      "tool": "masscan",
+      "tool_version": null,
+      "devices": 4,
+      "services": 5,
+      "vantage": null
+    }
+  ],
+  "devices": [
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus, s7comm (masscan); not seen answering requests",
+      "services": [
+        "102/tcp s7comm",
+        "502/tcp modbus"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "masscan.json"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on http (masscan)",
+      "services": [
+        "80/tcp http [HTTP/1.0 200 OK\r\nServer: Hirschmann]"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "masscan.json"
+      ]
+    },
+    {
+      "address": "192.168.10.3",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on enip (masscan); not seen answering requests",
+      "services": [
+        "44818/tcp enip"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "masscan.json"
+      ]
+    },
+    {
+      "address": "192.168.10.7",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus (masscan); not seen answering requests",
+      "services": [
+        "502/tcp modbus"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "masscan.json"
+      ]
+    }
+  ],
+  "connections": 0,
+  "routes": [],
+  "questions": []
+}

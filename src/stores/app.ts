@@ -1,6 +1,13 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import type { ImportResult, LinkLayerCounts, SkippedPackets } from '@/types/network'
+import type {
+  ImportResult,
+  InputFile,
+  LinkLayerCounts,
+  SkippedPackets,
+  SourceKind,
+} from '@/types/network'
+import type { ProjectInfo, SourceInfo } from '@/types/project'
 import { addDecoded, addSkipped, emptyDecoded, emptySkipped } from '@/utils/skipped'
 
 /** Backend stages arrive over the `import-stage` event; `building-view`
@@ -13,6 +20,8 @@ export type ImportStage =
   | 'surfacing-findings'
   | 'building-view'
 
+/** `reading-packets` is the backend's name for reading the file, whatever
+ *  it holds; the row says what is being read (see `jobStatusText`). */
 export const IMPORT_STAGES: { id: ImportStage; label: string }[] = [
   { id: 'reading-packets', label: 'Reading packets' },
   { id: 'identifying-devices', label: 'Identifying devices' },
@@ -24,19 +33,24 @@ export const IMPORT_STAGES: { id: ImportStage; label: string }[] = [
 
 export type ImportJobStatus = 'queued' | 'running' | 'done' | 'failed'
 
-/** One capture in the import queue: a row with its own progress bar. */
+/** One file in the import queue: a row with its own progress bar. */
 export interface ImportJob {
   id: number
   path: string
+  /** What the file is, as the backend identified it by content. */
+  formatLabel: string | null
+  kind: SourceKind | null
   status: ImportJobStatus
   /** Backend stage while running. */
   stage: ImportStage | null
-  /** 0-1 through the file while reading packets. */
+  /** 0-1 through the file while it is being read. */
   progress: number
-  /** Decoded frames once done. */
-  packets: number
+  /** What it added, once done: "1,204 packets", "12 devices · 31 open ports". */
+  outcome: string | null
   /** Why it failed. */
   message: string | null
+  /** Things worth knowing about a file that did load. */
+  notes: string[]
 }
 
 /** Share of a job's bar given to reading the file; the analysis stages split
@@ -67,47 +81,44 @@ export function jobStatusText(job: ImportJob): string {
     case 'failed':
       return job.message ?? 'Failed'
     case 'done':
-      return job.packets > 0 ? `${job.packets.toLocaleString()} packets` : 'Nothing readable'
+      return job.outcome ?? 'Done'
     case 'running': {
-      const label = IMPORT_STAGES.find((s) => s.id === job.stage)?.label ?? 'Starting'
       const reading = job.stage === null || job.stage === 'reading-packets'
-      return reading ? `${label} · ${Math.round(job.progress * 100)}%` : label
+      if (reading) {
+        // A scan or a table holds devices, not packets.
+        const what = job.kind === null || job.kind === 'capture' ? 'packets' : 'devices'
+        return `Reading ${what} · ${Math.round(job.progress * 100)}%`
+      }
+      return IMPORT_STAGES.find((s) => s.id === job.stage)?.label ?? 'Starting'
     }
   }
 }
 
-/** One capture that has been stitched into the current session: a file, or
- *  a finished live run on an interface. */
-export interface CaptureSource {
-  label: string
-  kind: 'file' | 'live'
-  packets: number
-}
-
-export type SessionKind = 'file' | 'live'
 export type AppView = 'topology' | 'capture'
 
-/** The per-file frame accounting an import returns. */
-export interface ImportCounts {
-  frames_read: number
-  decoded: LinkLayerCounts
-  skipped: SkippedPackets
+/** How the last save of the project went. Saving is the app's job, not the
+ *  user's: this only exists so a save that fails is not silent. */
+export interface SaveState {
+  /** When the project was last written (ms), or null if not yet. */
+  at: number | null
+  /** Why the last save failed; null when it worked. */
+  error: string | null
 }
 
 export const useAppStore = defineStore('app', () => {
-  // What the session is named after: the first file's path, or the interface
-  // a live capture started on. Null until something is loaded.
-  const sessionName = ref<string | null>(null)
-  const sessionKind = ref<SessionKind | null>(null)
-  // Every capture merged into the session, in load order. The first is the
-  // one `sessionName` names; the rest were appended.
-  const sources = ref<CaptureSource[]>([])
+  // The open project: where it is kept, what it is called, its settings.
+  // Null on the start screen. Every session is one, saved somewhere or not.
+  const project = ref<ProjectInfo | null>(null)
+  // Every file and finished live run in the project, in the user's order.
+  // The backend's list is the truth; this is refreshed after every change.
+  const files = ref<SourceInfo[]>([])
+  const saveState = ref<SaveState>({ at: null, error: null })
   // Which tab is showing: the topology, or the live packet list.
   const activeView = ref<AppView>('topology')
   // Bumped after every live refresh so open panels re-fetch their detail.
   const liveTick = ref(0)
-  // The running capture's cumulative counts, until it stops and becomes a
-  // source like any file.
+  // The running capture's cumulative counts, until it stops and its row in
+  // `files` carries them.
   const liveCounts = ref<ImportResult | null>(null)
   // A batch-level problem that produced no jobs (nothing droppable, say).
   const error = ref<string | null>(null)
@@ -115,12 +126,9 @@ export const useAppStore = defineStore('app', () => {
   // The findings panel's collapsed state lives here (not in the panel) so the
   // canvas can frame content into the actually-visible area.
   const findingsCollapsed = ref(false)
-  // Frame accounting summed across every capture stitched into the session:
-  // what could not be decoded (by reason) and what was decoded at the link
-  // layer only. Surfaces why a view looks thin.
-  const skipped = ref<SkippedPackets>(emptySkipped())
-  const decoded = ref<LinkLayerCounts>(emptyDecoded())
-  const framesRead = ref(0)
+  // Dialogs opened from more than one place.
+  const showFiles = ref(false)
+  const showSettings = ref(false)
 
   // The import queue. Each dropped file is a job with its own bar; one worker
   // (useTauri.loadFiles) drains the queue in order, so at most one job runs.
@@ -134,25 +142,52 @@ export const useAppStore = defineStore('app', () => {
     jobs.value.some((j) => j.status === 'queued' || j.status === 'running'),
   )
 
-  // Session totals as the header shows them: every finished source plus the
+  const hasProject = computed(() => project.value !== null)
+
+  // Frame accounting summed across every capture in the project: what could
+  // not be decoded (by reason) and what was decoded at the link layer only.
+  // It surfaces why a view looks thin, and comes from the files themselves
+  // so a reopened project can still say.
+  const skipped = computed(() =>
+    files.value.reduce(
+      (sum, file) => (file.frames ? addSkipped(sum, file.frames.skipped) : sum),
+      emptySkipped(),
+    ),
+  )
+  const decoded = computed(() =>
+    files.value.reduce(
+      (sum, file) => (file.frames ? addDecoded(sum, file.frames.decoded) : sum),
+      emptyDecoded(),
+    ),
+  )
+  const framesRead = computed(() =>
+    files.value.reduce((sum, file) => sum + (file.frames?.frames_read ?? 0), 0),
+  )
+
+  // Project totals as the header shows them: every finished source plus the
   // capture still running.
-  const totalSkipped = computed(() =>
+  const totalSkipped = computed<SkippedPackets>(() =>
     liveCounts.value ? addSkipped(skipped.value, liveCounts.value.skipped) : skipped.value,
   )
-  const totalDecoded = computed(() =>
+  const totalDecoded = computed<LinkLayerCounts>(() =>
     liveCounts.value ? addDecoded(decoded.value, liveCounts.value.decoded) : decoded.value,
   )
   const totalFramesRead = computed(() => framesRead.value + (liveCounts.value?.frames_read ?? 0))
 
-  function enqueue(paths: string[]): ImportJob[] {
-    const created: ImportJob[] = paths.map((path) => ({
+  /** Queue the files the backend identified. One it could not make sense
+   *  of still gets its row, already failed, saying what it is instead. */
+  function enqueue(inputs: InputFile[]): ImportJob[] {
+    const created: ImportJob[] = inputs.map((file) => ({
       id: nextJobId++,
-      path,
-      status: 'queued',
+      path: file.path,
+      formatLabel: file.format_label,
+      kind: file.kind === 'project' ? null : file.kind,
+      status: file.problem === null ? 'queued' : 'failed',
       stage: null,
       progress: 0,
-      packets: 0,
-      message: null,
+      outcome: null,
+      message: file.problem,
+      notes: [],
     }))
     jobs.value = [...jobs.value, ...created]
     error.value = null
@@ -178,8 +213,8 @@ export const useAppStore = defineStore('app', () => {
     updateJob(id, patch)
   }
 
-  function finishJob(id: number, packets: number) {
-    updateJob(id, { status: 'done', stage: null, progress: 1, packets })
+  function finishJob(id: number, outcome: string, notes: string[] = []) {
+    updateJob(id, { status: 'done', stage: null, progress: 1, outcome, notes })
   }
 
   function failJob(id: number, message: string) {
@@ -191,50 +226,16 @@ export const useAppStore = defineStore('app', () => {
     jobs.value = jobs.value.filter((j) => j.status === 'queued' || j.status === 'running')
   }
 
-  /** A fresh capture replaces the session: it becomes the first source. */
-  function setLoadedFile(path: string, packets: number, counts?: ImportCounts) {
-    sessionName.value = path
-    sessionKind.value = 'file'
-    sources.value = [{ label: path, kind: 'file', packets }]
-    skipped.value = counts?.skipped ?? emptySkipped()
-    decoded.value = counts?.decoded ?? emptyDecoded()
-    framesRead.value = counts?.frames_read ?? 0
-    liveCounts.value = null
-    error.value = null
+  /** What the backend says is open, after anything that may have changed it. */
+  function setProject(info: ProjectInfo | null, list: SourceInfo[] = []) {
+    project.value = info
+    files.value = info === null ? [] : list
+    if (info !== null) error.value = null
   }
 
-  /** An appended capture joins the existing source list. */
-  function addSource(path: string, packets: number, counts?: ImportCounts) {
-    sources.value = [...sources.value, { label: path, kind: 'file', packets }]
-    if (counts) {
-      skipped.value = addSkipped(skipped.value, counts.skipped)
-      decoded.value = addDecoded(decoded.value, counts.decoded)
-      framesRead.value += counts.frames_read
-    }
-  }
-
-  /** A capture started on an interface. With nothing loaded it opens the
-   *  session; over a loaded one it stitches in, like a dropped file. */
-  function startLiveSession(iface: string) {
-    if (sessionName.value === null) {
-      sessionName.value = iface
-      sessionKind.value = 'live'
-      sources.value = []
-      skipped.value = emptySkipped()
-      decoded.value = emptyDecoded()
-      framesRead.value = 0
-    }
-    liveCounts.value = null
-    error.value = null
-  }
-
-  /** The capture stopped: its counts become a source of their own. */
-  function finishLiveSource(iface: string, counts: ImportResult) {
-    sources.value = [...sources.value, { label: iface, kind: 'live', packets: counts.packet_count }]
-    skipped.value = addSkipped(skipped.value, counts.skipped)
-    decoded.value = addDecoded(decoded.value, counts.decoded)
-    framesRead.value += counts.frames_read
-    liveCounts.value = null
+  /** The backend wrote the project, or could not. */
+  function noteSaved(ok: boolean, message: string | null) {
+    saveState.value = ok ? { at: Date.now(), error: null } : { ...saveState.value, error: message }
   }
 
   function setError(message: string) {
@@ -246,15 +247,14 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function reset() {
-    sessionName.value = null
-    sessionKind.value = null
-    sources.value = []
+    project.value = null
+    files.value = []
+    saveState.value = { at: null, error: null }
     liveCounts.value = null
     liveTick.value = 0
-    skipped.value = emptySkipped()
-    decoded.value = emptyDecoded()
-    framesRead.value = 0
     findingsCollapsed.value = false
+    showFiles.value = false
+    showSettings.value = false
     error.value = null
     jobs.value = []
     freshBatch.value = false
@@ -262,21 +262,21 @@ export const useAppStore = defineStore('app', () => {
 
   return {
     loading,
-    sessionName,
-    sessionKind,
+    project,
+    hasProject,
+    files,
+    saveState,
     activeView,
     liveTick,
     liveCounts,
     totalSkipped,
     totalDecoded,
     totalFramesRead,
-    sources,
     error,
     dragHovering,
     findingsCollapsed,
-    skipped,
-    decoded,
-    framesRead,
+    showFiles,
+    showSettings,
     jobs,
     freshBatch,
     enqueue,
@@ -286,10 +286,8 @@ export const useAppStore = defineStore('app', () => {
     finishJob,
     failJob,
     clearFinishedJobs,
-    setLoadedFile,
-    addSource,
-    startLiveSession,
-    finishLiveSource,
+    setProject,
+    noteSaved,
     setError,
     clearError,
     reset,

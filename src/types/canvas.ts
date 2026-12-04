@@ -13,6 +13,9 @@ export interface CanvasNode {
   sublabel: string | null
   shape: 'circle' | 'square' | 'diamond'
   dashed: boolean
+  /** Known from scans, tables or inventories only: no capture has seen it
+   *  talk. Drawn as an outline that fills in once one does. */
+  hollow: boolean
 }
 
 export interface CanvasEdge {
@@ -41,10 +44,35 @@ export interface CanvasLink {
   conversationCount: number
 }
 
-/** A populated horizontal band in the laid-out view. */
+/**
+ * Two devices that are neighbours on a route a scan traced. Drawn apart from
+ * links, in a style of its own: it says how the network is laid out, not
+ * that the two ever talked.
+ */
+export interface CanvasRoute {
+  key: string // pairKey(source.host.id, target.host.id)
+  source: CanvasNode
+  target: CanvasNode
+  /** How many traced routes run over it. */
+  routes: number
+  /** Hops between the two that did not answer. */
+  silentHops: number
+}
+
+/**
+ * A populated horizontal band in the laid-out view. It carries everything the
+ * canvas needs to draw it, so the canvas never asks which view is active.
+ */
 export interface BandLayout {
   key: string
   label: string
+  /** Set the label in capitals, as a zone heading. Off for a label holding an
+   *  address or a name someone typed, which must read exactly as written. */
+  uppercase: boolean
+  /** Colour of the band's wash, accent bar and label. */
+  color: string
+  /** The IT/OT boundary runs along this band's top edge. */
+  boundaryAbove: boolean
   y: number
   height: number
   index: number

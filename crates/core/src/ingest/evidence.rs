@@ -1,7 +1,7 @@
-//! Evidence: one row per (device, kind, value, source) fact, accumulated in
-//! memory during a parse and written once at the end - the same discipline
-//! as hosts and flows. Role inference and the panels read these rows; no
-//! later stage looks at packets.
+//! Evidence: one row per (device, kind, value, protocol or tool, file) fact,
+//! accumulated in memory during a parse and written once at the end - the
+//! same discipline as hosts and flows. Role inference and the panels read
+//! these rows; no later stage looks at packets.
 
 use std::collections::HashMap;
 
@@ -27,6 +27,24 @@ pub mod kind {
     pub const MANAGEMENT_ADDRESS: &str = "management-address";
     pub const LOCATION: &str = "location";
     pub const CONTACT: &str = "contact";
+    /// What kind of machine a scanner or an inventory says it is.
+    pub const DEVICE_TYPE: &str = "device-type";
+    /// A role someone stated outright (an inventory column).
+    pub const ROLE: &str = "role";
+    /// A Purdue level someone stated outright.
+    pub const LEVEL: &str = "purdue-level";
+    /// An address the device was seen at besides the one it is known by.
+    pub const ADDRESS: &str = "address";
+    pub const SERIAL: &str = "serial";
+    /// The owner's own label for the device (an inventory's asset tag).
+    pub const ASSET_TAG: &str = "asset-tag";
+    pub const FIRMWARE: &str = "firmware";
+    pub const CPE: &str = "cpe";
+    /// The subnet an interface sits in, as the device itself reports it.
+    pub const SUBNET: &str = "subnet";
+    pub const VLAN: &str = "vlan";
+    /// The device ran the scan or produced the table a source holds.
+    pub const VANTAGE: &str = "vantage";
 }
 
 /// One thing a protocol said about a device, with how far to trust it.
@@ -67,12 +85,21 @@ struct Agg {
 
 type Key = (i64, &'static str, String, &'static str);
 
-#[derive(Default)]
+/// Accumulates the facts one source contributes. Every row it writes names
+/// that source, so a fact can be traced to the file that stated it.
 pub(crate) struct EvidenceSink {
+    source_id: i64,
     rows: HashMap<Key, Agg>,
 }
 
 impl EvidenceSink {
+    pub fn new(source_id: i64) -> Self {
+        Self {
+            source_id,
+            rows: HashMap::new(),
+        }
+    }
+
     pub fn record(&mut self, host_id: i64, source: &'static str, fact: Fact, timestamp: f64) {
         let key = (host_id, fact.kind, fact.value, source);
         match self.rows.get_mut(&key) {
@@ -117,9 +144,10 @@ impl EvidenceSink {
         keys.sort();
         let mut stmt = conn.prepare_cached(
             "INSERT INTO evidence
-                (host_id, kind, value, source_protocol, first_seen, last_seen, confidence, count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(host_id, kind, value, source_protocol) DO UPDATE SET
+                (host_id, kind, value, source_protocol, first_seen, last_seen, confidence, count,
+                 source_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(host_id, kind, value, source_protocol, source_id) DO UPDATE SET
                 first_seen = MIN(first_seen, excluded.first_seen),
                 last_seen = MAX(last_seen, excluded.last_seen),
                 confidence = MAX(confidence, excluded.confidence),
@@ -135,7 +163,8 @@ impl EvidenceSink {
                 agg.first_seen,
                 agg.last_seen,
                 agg.confidence,
-                agg.count
+                agg.count,
+                self.source_id
             ])?;
         }
         let written = self.rows.len();

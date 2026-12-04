@@ -2,25 +2,31 @@
 import { ref, computed } from 'vue'
 import { useAppStore, type AppView } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
-import { useTimelineStore } from '@/stores/timeline'
 import { useCaptureStore } from '@/stores/capture'
 import { useTauri } from '@/composables/useTauri'
 import { modKeyLabel } from '@/ui/platform'
 import { formatRate } from '@/utils/format'
 import { describeLinkLayer, describeSkipped, linkLayerTotal, totalSkipped } from '@/utils/skipped'
+import QuestionsPanel from './QuestionsPanel.vue'
+import FilesPanel from './FilesPanel.vue'
 
 const appStore = useAppStore()
 const topologyStore = useTopologyStore()
-const timelineStore = useTimelineStore()
 const captureStore = useCaptureStore()
-const { pickAndLoadFiles, closeSession } = useTauri()
+const { pickAndLoadFiles, pickAndSaveProjectAs, closeProject } = useTauri()
 
-const showSources = ref(false)
+const showMenu = ref(false)
+// What a project action could not do, shown in the menu until the next one.
+const problem = ref<string | null>(null)
+// The last changes could not be written when closing: ask before losing them.
+const closeBlocked = ref(false)
 
 const VIEWS: { id: AppView; label: string }[] = [
   { id: 'topology', label: 'Topology' },
   { id: 'capture', label: 'Capture' },
 ]
+
+const project = computed(() => appStore.project)
 
 // What the parser read but could not decode, by reason, so "why is my
 // network so small?" has an answer right in the header.
@@ -38,42 +44,43 @@ const linkLayerTitle = computed(
     'These frames carry no IP conversation, so they draw no links.',
 )
 
-function fileName(path: string): string {
-  const sep = path.includes('\\') ? '\\' : '/'
-  return path.split(sep).pop() ?? path
-}
-
-function sourceLabel(source: { label: string; kind: 'file' | 'live' }): string {
-  return source.kind === 'live' ? `live: ${source.label}` : fileName(source.label)
-}
-
-/** The session's name in the header: its first file, or its interface. */
-const sessionLabel = computed(() => {
-  if (appStore.sessionName === null) return ''
-  return appStore.sessionKind === 'live'
-    ? `live: ${appStore.sessionName}`
-    : fileName(appStore.sessionName)
-})
-
 const liveRate = computed(() => captureStore.status?.pps ?? 0)
 
-async function addFiles() {
-  await pickAndLoadFiles()
+const fileCount = computed(() => {
+  const n = appStore.files.length
+  return n === 0 ? 'No files' : `${n} ${n === 1 ? 'file' : 'files'}`
+})
+
+/** Where the project stands, for the line at the top of its menu. */
+const kept = computed(() => {
+  if (!project.value) return ''
+  if (project.value.unsaved) {
+    return 'Not saved as a project yet. It is kept on this computer for now; save it to keep it for good and to send it to someone.'
+  }
+  if (appStore.saveState.error) return `Could not be saved: ${appStore.saveState.error}`
+  return 'Every change is saved as you make it.'
+})
+
+function toggleMenu() {
+  showMenu.value = !showMenu.value
+  problem.value = null
+  closeBlocked.value = false
 }
 
-async function closeCapture() {
-  showSources.value = false
-  // The backend stops any capture and removes its spool and database;
-  // the stores forget the view either way.
-  try {
-    await closeSession()
-  } catch (e) {
-    console.warn('close_session failed', e)
-  }
-  topologyStore.reset()
-  timelineStore.reset()
-  captureStore.reset()
-  appStore.reset()
+async function saveAs() {
+  problem.value = await pickAndSaveProjectAs()
+  if (problem.value === null) showMenu.value = false
+}
+
+function openSettings() {
+  showMenu.value = false
+  appStore.showSettings = true
+}
+
+async function close(discard = false) {
+  problem.value = await closeProject(discard)
+  closeBlocked.value = problem.value !== null
+  if (problem.value === null) showMenu.value = false
 }
 </script>
 
@@ -84,7 +91,7 @@ async function closeCapture() {
     <div class="flex items-center gap-4">
       <span class="text-sm font-semibold tracking-tight text-text-primary">purdungeon</span>
 
-      <!-- View switcher: the Purdue topology, or the live packet list -->
+      <!-- View switcher: the topology, or the live packet list -->
       <div class="flex items-center gap-0.5 rounded-lg border border-border bg-bg-primary/60 p-0.5">
         <button
           v-for="view in VIEWS"
@@ -106,18 +113,37 @@ async function closeCapture() {
         </button>
       </div>
 
-      <span
-        v-if="appStore.sessionName !== null"
-        class="flex items-baseline gap-1.5 text-xs text-text-muted"
-      >
-        <!-- Single source: just its name. Several: a count that opens the list. -->
-        <span v-if="appStore.sources.length <= 1" class="font-mono">{{ sessionLabel }}</span>
+      <span v-if="project" class="flex min-w-0 items-baseline gap-1.5 text-xs text-text-muted">
+        <!-- The project: its name opens what can be done with it -->
         <button
-          v-else
-          class="text-text-secondary transition-colors hover:text-text-primary"
-          @click="showSources = !showSources"
+          class="max-w-56 truncate font-medium text-text-primary transition-colors hover:text-accent"
+          :title="project.path ?? 'Not saved as a project yet'"
+          @click="toggleMenu"
         >
-          {{ appStore.sources.length }} captures ▾
+          {{ project.name }} ▾
+        </button>
+        <button
+          v-if="project.unsaved"
+          class="shrink-0 text-accent underline decoration-accent/40 underline-offset-2 transition-colors hover:text-text-primary"
+          title="Keep this session as a project file you can reopen and send"
+          @click="saveAs"
+        >
+          Save as project…
+        </button>
+        <span
+          v-else-if="appStore.saveState.error"
+          class="shrink-0 cursor-help text-alert"
+          :title="appStore.saveState.error"
+        >
+          Not saved
+        </span>
+        <span class="mx-1.5 text-border-strong">·</span>
+        <button
+          class="shrink-0 text-text-secondary transition-colors hover:text-text-primary"
+          title="The files this network was put together from"
+          @click="appStore.showFiles = !appStore.showFiles"
+        >
+          {{ fileCount }} ▾
         </button>
         <template v-if="captureStore.running">
           <span class="mx-1.5 text-border-strong">·</span>
@@ -142,6 +168,7 @@ async function closeCapture() {
       </span>
     </div>
     <div class="flex items-center gap-1">
+      <QuestionsPanel />
       <span
         v-if="appStore.activeView === 'topology'"
         class="mr-2 hidden text-xs text-text-muted sm:inline"
@@ -150,40 +177,71 @@ async function closeCapture() {
       <button
         class="rounded-md px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         :disabled="captureStore.running"
-        :title="captureStore.running ? 'Stop the capture before adding files' : 'Add capture files'"
-        @click="addFiles"
+        :title="
+          captureStore.running
+            ? 'Stop the capture before adding files'
+            : 'Add captures, scan results or device tables'
+        "
+        @click="pickAndLoadFiles"
       >
         Add…
       </button>
-      <button
-        v-if="appStore.sessionName !== null"
-        class="rounded-md px-2.5 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary"
-        @click="closeCapture"
-      >
-        Close
-      </button>
     </div>
 
-    <!-- Sources list -->
-    <template v-if="showSources">
-      <div class="fixed inset-0 z-30" @click="showSources = false" />
+    <!-- What can be done with the project -->
+    <template v-if="showMenu && project">
+      <div class="fixed inset-0 z-30" @click="showMenu = false" />
       <div
-        class="absolute left-4 top-11 z-40 mt-1 w-72 rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
+        class="absolute left-4 top-11 z-40 mt-1 w-80 rounded-lg border border-border bg-bg-elevated p-1 shadow-lg"
       >
-        <div class="px-2 py-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
-          Stitched captures
-        </div>
-        <div
-          v-for="(src, i) in appStore.sources"
-          :key="i"
-          class="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-sm"
-        >
-          <span class="truncate font-mono text-xs text-text-primary">{{ sourceLabel(src) }}</span>
-          <span class="shrink-0 text-xs tabular-nums text-text-muted"
-            >{{ src.packets.toLocaleString() }} pkts</span
+        <div class="px-3 py-2">
+          <div class="truncate text-sm font-medium text-text-primary">{{ project.name }}</div>
+          <div
+            v-if="project.path"
+            class="mt-0.5 truncate font-mono text-xs text-text-muted"
+            :title="project.path"
           >
+            {{ project.path }}
+          </div>
+          <p
+            class="mt-1.5 text-xs leading-relaxed"
+            :class="appStore.saveState.error && !project.unsaved ? 'text-alert' : 'text-text-muted'"
+          >
+            {{ kept }}
+          </p>
+        </div>
+        <div class="my-1 h-px bg-border" />
+        <button
+          class="block w-full rounded-md px-3 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text-primary"
+          @click="saveAs"
+        >
+          {{ project.unsaved ? 'Save as project…' : 'Save a copy as…' }}
+        </button>
+        <button
+          class="block w-full rounded-md px-3 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text-primary"
+          @click="openSettings"
+        >
+          Project settings…
+        </button>
+        <button
+          class="block w-full rounded-md px-3 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text-primary"
+          @click="close()"
+        >
+          Close project
+        </button>
+        <div v-if="problem" class="mt-1 border-t border-border px-3 py-2">
+          <p class="text-xs leading-relaxed text-alert">{{ problem }}</p>
+          <button
+            v-if="closeBlocked"
+            class="mt-1.5 text-xs text-alert underline decoration-alert/40 underline-offset-2 transition-colors hover:text-text-primary"
+            @click="close(true)"
+          >
+            Close without those changes
+          </button>
         </div>
       </div>
     </template>
+
+    <FilesPanel v-if="appStore.showFiles && project" />
   </header>
 </template>

@@ -1,0 +1,21 @@
+# Nmap 7.94 scan initiated Tue Nov 14 22:23:20 2023 as: nmap -sS -sV -O --script s7-info,enip-info,modbus-discover,smb-os-discovery --traceroute -oA plant 192.168.10.0/24 10.20.0.5-6
+Host: 192.168.10.1 (plc-line1.plant.example)	Status: Up
+Host: 192.168.10.1 (plc-line1.plant.example)	Ports: 80/open/tcp//http//Siemens Simatic S7 httpd/, 102/open/tcp//iso-tsap//Siemens S7 PLC/, 502/open/tcp//mbap///	Ignored State: closed (1001)	OS: Siemens Simatic 300 programmable logic controller	Seq Index: 25	IP ID Seq: Incremental
+Host: 192.168.10.2 (sw-core.plant.example)	Status: Up
+Host: 192.168.10.2 (sw-core.plant.example)	Ports: 22/open/tcp//ssh//Dropbear sshd 2019.78/, 80/open/tcp//http//Hirschmann switch http config/, 443/open/tcp//ssl|http//Hirschmann switch http config/	Ignored State: closed (1001)	OS: Hirschmann RS20 switch
+Host: 192.168.10.3 ()	Status: Up
+Host: 192.168.10.3 ()	Ports: 44818/open/tcp//EtherNetIP-2///	Ignored State: closed (1003)
+Host: 192.168.10.7 ()	Status: Up
+Host: 192.168.10.7 ()	Ports: 502/open/tcp//mbap///	Ignored State: closed (1003)
+Host: 192.168.10.50 ()	Status: Up
+Host: 192.168.10.50 ()	Ports: 135/open/tcp//msrpc//Microsoft Windows RPC/, 445/open/tcp//microsoft-ds///, 3389/open/tcp//ms-wbt-server//Microsoft Terminal Services/	Ignored State: filtered (1001)	OS: Microsoft Windows 10 1809
+Host: 192.168.10.100 (scada01.plant.example)	Status: Up
+Host: 192.168.10.100 (scada01.plant.example)	Ports: 135/open/tcp//msrpc//Microsoft Windows RPC/, 445/open/tcp//microsoft-ds///, 4840/open/tcp//opcua-tcp///	Ignored State: filtered (1001)	OS: Microsoft Windows Server 2019
+Host: 192.168.10.200 ()	Status: Up
+Host: 192.168.10.254 (gw-control.plant.example)	Status: Up
+Host: 192.168.10.254 (gw-control.plant.example)	Ports: 22/open/tcp//ssh//Cisco SSH 1.25/, 23/open/tcp//telnet//Cisco router telnetd/	Ignored State: closed (1002)	OS: Cisco IOS 15.X
+Host: 10.20.0.5 (hist01.plant.example)	Status: Up
+Host: 10.20.0.5 (hist01.plant.example)	Ports: 1433/open/tcp//ms-sql-s//Microsoft SQL Server 2019 15.00.2000/	Ignored State: filtered (1003)
+Host: 10.20.0.6 ()	Status: Up
+Host: 10.20.0.6 ()	Ports: 80/open/tcp//http//nginx 1.18.0/	Ignored State: closed (1003)
+# Nmap done at Tue Nov 14 22:28:20 2023 -- 258 IP addresses (10 hosts up) scanned in 300.00 seconds

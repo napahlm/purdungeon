@@ -1,0 +1,476 @@
+{
+  "sources": [
+    {
+      "label": "identity.pcap",
+      "format": "pcap",
+      "kind": "capture",
+      "tool": "capture",
+      "tool_version": null,
+      "devices": 0,
+      "services": 0,
+      "vantage": null
+    },
+    {
+      "label": "plant.xml",
+      "format": "nmap-xml",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 10,
+      "services": 18,
+      "vantage": "192.168.10.200"
+    }
+  ],
+  "devices": [
+    {
+      "address": "0.0.0.0",
+      "further_addresses": [],
+      "mac": "00:50:56:01:02:03",
+      "vendor": "VMware",
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "unspecified address (a client without an address yet)",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "10.0.0.1",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "core-rtr.plant.example",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 2 other devices",
+      "services": [],
+      "evidence": [
+        "hostname=core-rtr.plant.example (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "10.20.0.5",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "hist01.plant.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on mssql (nmap); no database traffic seen",
+      "services": [
+        "1433/tcp mssql [Microsoft SQL Server 2019]"
+      ],
+      "evidence": [
+        "hostname=hist01.plant.example (nmap)",
+        "os=Windows (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "10.20.0.6",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on http (nmap)",
+      "services": [
+        "80/tcp http [nginx]"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "00:1b:1b:44:55:66",
+      "vendor": "Siemens",
+      "hostname": "plc-line1",
+      "observed": true,
+      "role": "plc",
+      "level": 1,
+      "why": "answers modbus requests; Siemens hardware",
+      "services": [
+        "80/tcp http [Siemens Simatic S7 httpd]",
+        "102/tcp s7comm [Siemens S7 PLC]",
+        "502/tcp modbus"
+      ],
+      "evidence": [
+        "capabilities=bridge, station-only (lldp)",
+        "description=Siemens, SIMATIC S7, CPU 1516-3 PN/DP, 6ES7 516-3AN01-0AB0, HW: 5, FW: V2.8 (lldp)",
+        "device-type=specialized (nmap)",
+        "firmware=3.2.6 (nmap:s7-info)",
+        "hostname=plc-line1 (lldp)",
+        "hostname=SIMATIC 300(1) (nmap:s7-info)",
+        "hostname=plc-line1.plant.example (nmap)",
+        "mac=00:1b:1b:44:55:66 (lldp)",
+        "mac=00:1b:1b:44:55:66 (nmap)",
+        "mac=00:1b:1b:44:55:66 (ethernet)",
+        "management-address=192.168.10.1 (lldp)",
+        "model=CPU 315-2 PN/DP (nmap:s7-info)",
+        "model=6ES7 315-2EH14-0AB0 (nmap:s7-info)",
+        "os=Siemens Simatic 300 programmable logic controller (nmap)",
+        "port=port-001 (uplink) (lldp)",
+        "serial=S C-C2UR28922012 (nmap:s7-info)",
+        "vendor=Siemens AG (nmap)"
+      ],
+      "seen_by": [
+        "identity.pcap",
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "00:80:63:01:02:03",
+      "vendor": "Hirschmann",
+      "hostname": "SW-CORE",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "describes itself as \"Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M)\" (SNMP)",
+      "services": [
+        "22/tcp ssh [Dropbear sshd]",
+        "80/tcp http [Hirschmann switch http config]",
+        "443/tcp https [Hirschmann switch http config]"
+      ],
+      "evidence": [
+        "capabilities=bridge (lldp)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (snmp)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (lldp)",
+        "device-type=switch (nmap)",
+        "hostname=SW-CORE (lldp)",
+        "hostname=SW-CORE (snmp)",
+        "hostname=sw-core.plant.example (nmap)",
+        "mac=00:80:63:01:02:03 (lldp)",
+        "mac=00:80:63:01:02:03 (nmap)",
+        "mac=00:80:63:01:02:03 (ethernet)",
+        "management-address=192.168.10.2 (lldp)",
+        "os=Hirschmann RS20 switch (nmap)",
+        "port=Gi1/0/5 (uplink) (lldp)",
+        "sysobjectid=1.3.6.1.4.1.9.1.716 (snmp)",
+        "vendor=Cisco Systems (snmp)",
+        "vendor=Hirschmann Automation and Control GmbH (nmap)"
+      ],
+      "seen_by": [
+        "identity.pcap",
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.3",
+      "further_addresses": [],
+      "mac": "00:00:bc:11:22:33",
+      "vendor": "Rockwell Automation",
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "nmap identifies it as \"Programmable Logic Controller\"",
+      "services": [
+        "44818/tcp enip"
+      ],
+      "evidence": [
+        "device-type=Programmable Logic Controller (nmap:enip-info)",
+        "firmware=20.11 (nmap:enip-info)",
+        "mac=00:00:bc:11:22:33 (nmap)",
+        "model=1769-L32E Ethernet Port (nmap:enip-info)",
+        "serial=0x40605446 (nmap:enip-info)",
+        "vendor=Rockwell Automation/Allen-Bradley (nmap:enip-info)",
+        "vendor=Rockwell Automation (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.7",
+      "further_addresses": [],
+      "mac": "00:80:f4:0a:0b:0c",
+      "vendor": "Schneider Electric",
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus (nmap); not seen answering requests; Schneider Electric hardware",
+      "services": [
+        "502/tcp modbus"
+      ],
+      "evidence": [
+        "description=Schneider Electric BMX P34 2020 v2.5 (nmap:modbus-discover)",
+        "mac=00:80:f4:0a:0b:0c (nmap)",
+        "vendor=Telemecanique Electrique (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.50",
+      "further_addresses": [],
+      "mac": "00:0c:29:aa:bb:cc",
+      "vendor": "VMware",
+      "hostname": "HMI-01",
+      "observed": false,
+      "role": "workstation",
+      "level": 4,
+      "why": "Windows 10 Enterprise 17763 (Windows 10 Enterprise 6.3) host (nmap)",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "445/tcp smb",
+        "3389/tcp rdp [Microsoft Terminal Services]"
+      ],
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "domain=PLANT (nmap:smb-os-discovery)",
+        "hostname=HMI-01 (nmap:smb-os-discovery)",
+        "mac=00:0c:29:aa:bb:cc (nmap)",
+        "os=Windows 10 Enterprise 17763 (Windows 10 Enterprise 6.3) (nmap:smb-os-discovery)",
+        "os=Microsoft Windows 10 1809 (nmap)",
+        "os=Windows (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.60",
+      "further_addresses": [],
+      "mac": "00:0c:29:60:60:60",
+      "vendor": "VMware",
+      "hostname": null,
+      "observed": true,
+      "role": "workstation",
+      "level": 4,
+      "why": "only initiates IT-protocol traffic",
+      "services": [],
+      "evidence": [
+        "mac=00:0c:29:60:60:60 (arp)",
+        "mac=00:1e:14:00:00:01 (ethernet)"
+      ],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.77",
+      "further_addresses": [],
+      "mac": "00:50:56:01:02:03",
+      "vendor": "VMware",
+      "hostname": "ENG-WS01",
+      "observed": true,
+      "role": "workstation",
+      "level": 4,
+      "why": "Windows host (DHCP)",
+      "services": [],
+      "evidence": [
+        "dhcp-fingerprint=1,3,6,15,31,33,43,44,46,47,119,121,249,252 (dhcp)",
+        "domain=PLANT (nbns)",
+        "domain=plant.local (dhcp)",
+        "hostname=ENG-WS01 (dhcp)",
+        "hostname=ENG-WS01 (nbns)",
+        "hostname=ENG-WS01 (llmnr)",
+        "mac=00:50:56:01:02:03 (arp)",
+        "mac=00:50:56:01:02:03 (dhcp)",
+        "mac=00:50:56:01:02:03 (ethernet)",
+        "os=Windows (dhcp)",
+        "vendor-class=MSFT 5.0 (dhcp)"
+      ],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.90",
+      "further_addresses": [],
+      "mac": "00:0c:29:90:90:90",
+      "vendor": "VMware",
+      "hostname": "printer",
+      "observed": true,
+      "role": "unknown",
+      "level": null,
+      "why": "not enough traffic to classify",
+      "services": [],
+      "evidence": [
+        "hostname=printer (mdns)",
+        "mac=00:0c:29:90:90:90 (ethernet)",
+        "model=Deskjet 2700 (mdns)",
+        "service=_ipp._tcp (mdns)"
+      ],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.100",
+      "further_addresses": [],
+      "mac": "00:0c:29:11:22:33",
+      "vendor": "VMware",
+      "hostname": "scada01.plant.example",
+      "observed": true,
+      "role": "hmi",
+      "level": 2,
+      "why": "reads from 1 modbus device",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "445/tcp smb",
+        "4840/tcp opcua"
+      ],
+      "evidence": [
+        "device-type=general purpose (nmap)",
+        "hostname=scada01.plant.example (nmap)",
+        "mac=00:0c:29:11:22:33 (arp)",
+        "mac=00:0c:29:11:22:33 (nmap)",
+        "mac=00:0c:29:11:22:33 (ethernet)",
+        "os=Microsoft Windows Server 2019 (nmap)",
+        "os=Windows (nmap)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "identity.pcap",
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine plant.xml was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=plant.xml (nmap)"
+      ],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.254",
+      "further_addresses": [],
+      "mac": "00:1e:14:00:00:01",
+      "vendor": "Cisco Systems",
+      "hostname": "gw-control.plant.example",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "Cisco Systems device (nmap)",
+      "services": [
+        "22/tcp ssh [Cisco SSH]",
+        "23/tcp telnet [Cisco router telnetd]"
+      ],
+      "evidence": [
+        "device-type=router (nmap)",
+        "hostname=gw-control.plant.example (nmap)",
+        "mac=00:1e:14:00:00:01 (nmap)",
+        "mac=00:1e:14:00:00:01 (ethernet)",
+        "os=Cisco IOS 15.X (nmap)",
+        "vendor=Cisco Systems (nmap)"
+      ],
+      "seen_by": [
+        "identity.pcap",
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.255",
+      "further_addresses": [],
+      "mac": "ff:ff:ff:ff:ff:ff",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "server",
+      "level": 4,
+      "why": "serves netbios",
+      "services": [],
+      "evidence": [
+        "mac=ff:ff:ff:ff:ff:ff (ethernet)"
+      ],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "224.0.0.251",
+      "further_addresses": [],
+      "mac": "01:00:5e:00:00:fb",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "broadcast or multicast address",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": "255.255.255.255",
+      "further_addresses": [],
+      "mac": "ff:ff:ff:ff:ff:ff",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "broadcast or multicast address",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    },
+    {
+      "address": null,
+      "further_addresses": [],
+      "mac": "00:1e:14:aa:bb:cc",
+      "vendor": null,
+      "hostname": "SW-ACCESS-2",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "describes itself as \"Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M)\" (CDP)",
+      "services": [],
+      "evidence": [
+        "capabilities=switch, igmp (cdp)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (cdp)",
+        "hostname=SW-ACCESS-2 (cdp)",
+        "model=cisco WS-C2960-24TT-L (cdp)",
+        "port=GigabitEthernet1/0/12 (cdp)"
+      ],
+      "seen_by": [
+        "identity.pcap"
+      ]
+    }
+  ],
+  "connections": 10,
+  "routes": [
+    "10.0.0.1 -> 10.20.0.5 (+1) x1",
+    "10.0.0.1 -> 10.20.0.6 (+1) x1",
+    "192.168.10.200 -> 192.168.10.254 x2",
+    "192.168.10.254 -> 10.0.0.1 x2"
+  ],
+  "questions": []
+}

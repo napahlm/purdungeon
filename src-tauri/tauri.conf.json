@@ -31,9 +31,39 @@
     "targets": "all",
     "fileAssociations": [
       {
-        "ext": ["pcap", "pcapng", "cap"],
+        "ext": [
+          "purdungeon"
+        ],
+        "name": "purdungeon project",
+        "description": "purdungeon project",
+        "role": "Editor",
+        "mimeType": "application/x-purdungeon"
+      },
+      {
+        "ext": [
+          "pcap",
+          "pcapng",
+          "cap"
+        ],
         "name": "Packet capture",
         "description": "Packet capture",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "nmap",
+          "gnmap"
+        ],
+        "name": "nmap scan",
+        "description": "nmap scan output",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "nessus"
+        ],
+        "name": "Nessus report",
+        "description": "Nessus report",
         "role": "Viewer"
       }
     ],

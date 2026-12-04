@@ -1,0 +1,7 @@
+192.168.10.1 dev eth0 lladdr 00:1b:1b:44:55:66 REACHABLE
+192.168.10.2 dev eth0 lladdr 00:80:63:01:02:03 STALE
+192.168.10.9 dev eth0  FAILED
+192.168.10.50 dev eth0 lladdr 00:0c:29:aa:bb:cc DELAY
+192.168.10.254 dev eth0 lladdr 00:1e:14:00:00:01 router REACHABLE
+fe80::20c:29ff:feaa:bbcc dev eth0 lladdr 00:0c:29:aa:bb:cc STALE
+fe80::21e:14ff:fe00:1 dev eth0 lladdr 00:1e:14:00:00:01 router STALE

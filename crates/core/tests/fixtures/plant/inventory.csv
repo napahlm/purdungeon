@@ -1,0 +1,8 @@
+Asset tag;Name;IP address;MAC address;Type;Manufacturer;Model;Purdue level;Location;Firmware;Notes
+A-0001;PLC-LINE1;192.168.10.1;00:1B:1B:44:55:66;PLC;Siemens;CPU 315-2 PN/DP;1;Line 1, cabinet A3;3.2.6;Main line controller
+A-0002;SW-CORE;192.168.10.2;00:80:63:01:02:03;Switch;Hirschmann;RS20;;Cabinet A3;09.0.04;
+A-0003;PLC-LINE2;192.168.10.3;;PLC;Rockwell;1769-L32E;1;Line 2;20.11;
+A-0007;HMI-01;192.168.10.50;;HMI;;;2;Control room;;Operator station
+A-0009;SCADA01;192.168.10.100;;SCADA server;Dell;PowerEdge R440;2;Server room;;
+A-0012;ENG-LAPTOP;DHCP;;Engineering workstation;Lenovo;T14;3;Mobile;;Used for commissioning
+A-0015;SPARE-PLC;;;PLC;Siemens;CPU 315-2 PN/DP;;Stores;;On the shelf

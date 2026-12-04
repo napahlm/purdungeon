@@ -14,8 +14,8 @@ import {
   createLinkBadge,
   updateLinkBadge,
 } from '@/canvas/CanvasLink'
+import { createRouteLine, updateRouteLine } from '@/canvas/CanvasRoute'
 import { UI, FONTS } from '@/ui/tokens'
-import { BANDS, levelColorFor } from '@/canvas/palette'
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const { stage, bandLayer, mainLayer, scale, fitToContent, zoomBy } = useCanvas(containerRef)
@@ -39,19 +39,22 @@ function showEverything() {
 const nodeGroups = new Map<number, Konva.Group>()
 const linkLines = new Map<string, Konva.Line>()
 const linkBadges = new Map<string, Konva.Label>()
+const routeLines = new Map<string, Konva.Line>()
 
 // Sub-groups inside the main layer keep z-order stable while the diff adds
-// and removes children: links under badges under nodes.
+// and removes children: traced routes under links under badges under nodes.
+let routesGroup: Konva.Group | null = null
 let linksGroup: Konva.Group | null = null
 let badgesGroup: Konva.Group | null = null
 let nodesGroup: Konva.Group | null = null
 
 function ensureGroups(layer: Konva.Layer) {
   if (linksGroup) return
+  routesGroup = new Konva.Group({ listening: false })
   linksGroup = new Konva.Group()
   badgesGroup = new Konva.Group({ listening: false })
   nodesGroup = new Konva.Group()
-  layer.add(linksGroup, badgesGroup, nodesGroup)
+  layer.add(routesGroup, linksGroup, badgesGroup, nodesGroup)
 }
 
 // Labels are unreadable when zoomed far out; hiding them keeps the far view
@@ -95,12 +98,8 @@ function renderBands() {
     counts.set(node.bandKey, (counts.get(node.bandKey) ?? 0) + 1)
   }
 
-  let boundaryDrawn = false
   for (const band of topology.bands) {
-    const level = BANDS.find((b) => b.key === band.key)?.level ?? null
-    const color = levelColorFor(level)
-
-    // A faint wash of the level colour, so the zones read as zones even where
+    // A faint wash of the band's colour, so the bands read as zones even where
     // no device sits, alternating so neighbouring bands stay distinct.
     layer.add(
       new Konva.Rect({
@@ -108,24 +107,14 @@ function renderBands() {
         y: band.y,
         width,
         height: band.height,
-        fill: color,
+        fill: band.color,
         opacity: band.index % 2 === 1 ? 0.06 : 0.035,
       }),
     )
 
-    // The control/IT boundary (levels 2 and 3) is the line a consultant
-    // draws first; mark it instead of a plain band edge.
-    const above =
-      band.index > 0 ? BANDS.find((b) => b.key === topology.bands[band.index - 1].key)?.level : null
-    const isBoundary =
-      !boundaryDrawn &&
-      level !== null &&
-      level <= 2 &&
-      above !== null &&
-      above !== undefined &&
-      above >= 3
-    if (isBoundary) {
-      boundaryDrawn = true
+    // The control/IT boundary is the line a consultant draws first; mark it
+    // instead of a plain band edge.
+    if (band.boundaryAbove) {
       layer.add(
         new Konva.Line({
           points: [x, band.y, x + width, band.y],
@@ -157,7 +146,9 @@ function renderBands() {
       )
     }
 
-    // Level accent bar, name and device count at the label edge.
+    // Accent bar, name and device count at the label edge. A zone heading is
+    // set in spaced capitals; a label that holds an address or a name someone
+    // typed is set as written, a touch larger, so it reads exactly.
     layer.add(
       new Konva.Rect({
         x: labelX - 12,
@@ -165,7 +156,7 @@ function renderBands() {
         width: 3,
         height: band.height - 32,
         cornerRadius: 1.5,
-        fill: color,
+        fill: band.color,
         opacity: 0.85,
       }),
     )
@@ -173,11 +164,11 @@ function renderBands() {
       new Konva.Text({
         x: labelX,
         y: band.y + 16,
-        text: band.label.toUpperCase(),
-        fontSize: 10,
-        letterSpacing: 1.2,
+        text: band.uppercase ? band.label.toUpperCase() : band.label,
+        fontSize: band.uppercase ? 10 : 11,
+        letterSpacing: band.uppercase ? 1.2 : 0.3,
         fontFamily: FONTS.sans,
-        fill: color,
+        fill: band.color,
       }),
     )
     const n = counts.get(band.key) ?? 0
@@ -204,8 +195,11 @@ const nodeCallbacks = {
   },
   onDragEnd(hostId: number, x: number, y: number) {
     // Position saving is a convenience, not critical state - don't interrupt
-    // the user over it, but leave a trace for debugging.
-    saveNodePosition(hostId, x, y).catch((e) => console.warn('failed to save node position', e))
+    // the user over it, but leave a trace for debugging. A spot belongs to
+    // the view it was arranged in.
+    saveNodePosition(hostId, topology.viewMode, x, y).catch((e) =>
+      console.warn('failed to save node position', e),
+    )
   },
   onClick(hostId: number) {
     topology.selectNode(hostId === topology.selectedNodeId ? null : hostId)
@@ -257,13 +251,30 @@ function syncGraph() {
     }
   }
 
+  const liveRoutes = new Set<string>()
+  for (const route of topology.routes) {
+    liveRoutes.add(route.key)
+    if (!routeLines.has(route.key)) {
+      const line = createRouteLine(route)
+      routesGroup!.add(line)
+      routeLines.set(route.key, line)
+    }
+  }
+  for (const [key, line] of routeLines) {
+    if (!liveRoutes.has(key)) {
+      line.destroy()
+      routeLines.delete(key)
+    }
+  }
+
   const liveNodes = new Set<number>()
   for (const node of topology.filteredNodes) {
     liveNodes.add(node.host.id)
-    // A changed shape kind, hollow style, color (role/level override) or label
-    // (a name learnt from a stitched capture) rebuilds the group; position and
-    // highlight changes update in place.
-    const visual = `${node.shape}|${node.dashed}|${node.color}|${node.label}|${node.sublabel ?? ''}`
+    // A changed shape kind, outline style (external, or scanned-only until a
+    // capture sees it), color (a role/level override, or a switch of view) or
+    // label (a name learnt from a stitched file) rebuilds the group; position
+    // and highlight changes update in place.
+    const visual = `${node.shape}|${node.dashed}|${node.hollow}|${node.color}|${node.label}|${node.sublabel ?? ''}`
     const existing = nodeGroups.get(node.host.id)
     if (existing && existing.getAttr('visualKey') !== visual) {
       existing.destroy()
@@ -294,6 +305,10 @@ function updateLinksFor(hostId: number) {
     if (line) updateLinkLine(line, link, link.key === topology.selectedLinkKey)
     const badge = linkBadges.get(link.key)
     if (badge) updateLinkBadge(badge, link)
+  }
+  for (const route of topology.routesByHostId.get(hostId) ?? []) {
+    const line = routeLines.get(route.key)
+    if (line) updateRouteLine(line, route, line.getAttr('dimmed') === true)
   }
   mainLayer.value?.batchDraw()
 }
@@ -335,6 +350,18 @@ function updateStyles() {
       updateLinkBadge(badge, link)
       badge.opacity(opacity ?? 1)
     }
+  }
+
+  // A route stays lit only between two devices the search or finding is
+  // about; otherwise it steps back with everything else.
+  const focus = finding && findingHosts.size > 0 ? findingHosts : searching ? matched : null
+  for (const route of topology.routes) {
+    const line = routeLines.get(route.key)
+    if (!line) continue
+    const dimmed =
+      focus !== null && !(focus.has(route.source.host.id) && focus.has(route.target.host.id))
+    line.setAttr('dimmed', dimmed)
+    updateRouteLine(line, route, dimmed)
   }
 
   mainLayer.value?.batchDraw()
@@ -398,7 +425,7 @@ onUnmounted(() => {
 
 // Reconcile when the visible graph changes (filters, timeline, overrides)
 watch(
-  () => [topology.filteredNodes, topology.links],
+  () => [topology.filteredNodes, topology.links, topology.routes],
   () => {
     if (topology.layoutVersion !== renderedVersion) return
     syncGraph()
@@ -531,7 +558,7 @@ watch(stage, (s) => {
           }}
         </p>
         <p class="max-w-60 text-xs text-text-muted">
-          The capture is still loaded - the current filters just hide all of it.
+          Everything is still loaded - the current filters just hide all of it.
         </p>
         <button
           class="rounded-md bg-bg-elevated px-3 py-1.5 text-xs text-text-primary transition-colors hover:bg-border"

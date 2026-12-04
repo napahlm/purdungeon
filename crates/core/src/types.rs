@@ -1,4 +1,6 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+pub use crate::formats::model::SkippedRecords;
 
 /// Stages of an import, in order. Each one reflects real work; the UI shows
 /// them as the loading sequence.
@@ -25,7 +27,8 @@ pub struct Finding {
 
 /// Frames that were decoded, by what they carried. Every one of these became
 /// a row in `packets`, so the timeline counts them too.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LinkLayerCounts {
     pub ipv4: usize,
     pub ipv6: usize,
@@ -46,7 +49,8 @@ impl LinkLayerCounts {
 
 /// Frames read but not decoded, by reason. Lets the UI say *why* a capture
 /// looks thin instead of leaving "0 packets" ambiguous.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SkippedPackets {
     /// The interface's link type is one we do not read (Wi-Fi, USB, …).
     pub unsupported_link_type: usize,
@@ -95,6 +99,191 @@ pub struct ImportResult {
     pub time_range: (f64, f64),
 }
 
+/// A capture's frame accounting, kept with its source so a project opened
+/// later can still say why a view looks thin.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameCounts {
+    pub frames_read: usize,
+    pub packet_count: usize,
+    pub decoded: LinkLayerCounts,
+    pub skipped: SkippedPackets,
+}
+
+impl From<&ImportResult> for FrameCounts {
+    fn from(result: &ImportResult) -> Self {
+        Self {
+            frames_read: result.frames_read,
+            packet_count: result.packet_count,
+            decoded: result.decoded,
+            skipped: result.skipped,
+        }
+    }
+}
+
+/// What one file added to the session, whatever kind of file it was. A
+/// capture's frame accounting is in `frames`; anything else reports the
+/// devices it described in `source` and leaves the frame counters at zero.
+#[derive(Debug, Clone, Serialize)]
+pub struct Imported {
+    #[serde(flatten)]
+    pub frames: ImportResult,
+    pub source: SourceSummary,
+}
+
+/// The per-file outcome of an import, for the row the UI shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceSummary {
+    /// The row in `sources`; `None` when the file added nothing because the
+    /// session already holds the same tool run from a richer file.
+    pub id: Option<i64>,
+    /// `Format::id()`.
+    pub format: String,
+    pub format_label: String,
+    /// `capture`, `scan`, `table` or `inventory`.
+    pub kind: String,
+    pub tool: String,
+    /// Devices the file described and that are now in the session. Zero for
+    /// a capture, whose frame counts speak for it.
+    pub devices: usize,
+    /// How many of those the session did not know before.
+    pub new_devices: usize,
+    /// Open ports recorded.
+    pub services: usize,
+    /// Records that describe no device, by reason. `devices` plus these is
+    /// every record in the file.
+    pub skipped: SkippedRecords,
+    /// The file already in the session that covers the same tool run, when
+    /// this one was left out as a duplicate.
+    pub duplicate_of: Option<String>,
+    /// A poorer file of the same tool run that this one took the place of.
+    pub replaced: Option<String>,
+    /// Things worth telling the user about this file, in plain words.
+    pub notes: Vec<String>,
+}
+
+/// One source stitched into the session.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceInfo {
+    pub id: i64,
+    pub kind: String,
+    pub format: String,
+    pub format_label: String,
+    pub tool: String,
+    pub tool_version: Option<String>,
+    /// File name, or the interface of a live run.
+    pub label: String,
+    /// Where the file was when it was added. It is not read again: the
+    /// project holds what it said.
+    pub path: Option<String>,
+    /// The tool's command line, when the file records it.
+    pub args: Option<String>,
+    pub started: Option<f64>,
+    pub finished: Option<f64>,
+    /// Whether those times come from the file's content. A table or an
+    /// inventory does not say when it was taken, and carries its file's date.
+    pub time_known: bool,
+    /// Where the file says the scan or table was taken from.
+    pub vantage_address: Option<String>,
+    /// The device that is, inferred from the file or picked by the user.
+    pub vantage_host_id: Option<i64>,
+    pub devices: i64,
+    pub services: i64,
+    /// When it was added to the project (epoch seconds).
+    pub added: f64,
+    /// The file's size in bytes when it was added; `None` for a live run.
+    pub size: Option<i64>,
+    /// What a capture or a live run read, decoded and skipped; `None` for
+    /// anything else.
+    pub frames: Option<FrameCounts>,
+}
+
+/// Which grouping the canvas opens in. The network view is the default:
+/// what is there comes first, the Purdue mapping is a lens over it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    #[default]
+    Network,
+    Purdue,
+}
+
+impl ViewMode {
+    /// The name node positions are stored under.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Purdue => "purdue",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "network" => Some(Self::Network),
+            "purdue" => Some(Self::Purdue),
+            _ => None,
+        }
+    }
+}
+
+/// A network the user has named: devices in the range are grouped under
+/// it and count as inside the site, whatever the address looks like.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredNetwork {
+    /// `10.0.1.0/24`
+    pub cidr: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// What belongs to a project rather than to its files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The project's name. Empty until the user gives one; the file name
+    /// stands in for it.
+    pub name: String,
+    /// Free text: the site, the scope, who took what and when.
+    pub notes: String,
+    pub view: ViewMode,
+    /// Whether traced routes are drawn.
+    pub show_routes: bool,
+    pub networks: Vec<DeclaredNetwork>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            notes: String::new(),
+            view: ViewMode::default(),
+            show_routes: true,
+            networks: Vec::new(),
+        }
+    }
+}
+
+/// A network devices sit in, and how purdungeon knows of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkInfo {
+    pub cidr: String,
+    /// The user's name for it, when they gave one.
+    pub name: Option<String>,
+    /// `declared` by the user, `stated` by a file (an inventory's subnet
+    /// column), or `inferred` from the addresses alone.
+    pub origin: &'static str,
+    pub devices: i64,
+}
+
+/// A project at a glance, for a list of recent ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub files: i64,
+    pub devices: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Host {
     pub id: i64,
@@ -118,8 +307,19 @@ pub struct Host {
     /// Comma-joined link-layer protocols the host was seen in (e.g. `arp`).
     pub link_protocols: String,
     pub is_external: bool,
+    /// The network the device sits in, as a CIDR. `None` for an external
+    /// host and for a device with no address.
+    pub network: Option<String>,
     pub first_seen: f64,
     pub last_seen: f64,
+    /// Comma-joined named services a scan found listening (`modbus,http`).
+    /// Listening is not talking: these never appear as conversations.
+    pub services: String,
+    /// Whether a capture or a live run has seen the device in traffic.
+    /// `false` means it is known from scans, tables or inventories alone.
+    pub observed: bool,
+    /// Further addresses the device is known at, beyond `ip_address`.
+    pub addresses: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -167,8 +367,98 @@ pub struct Evidence {
     /// How far the value can be trusted to describe this device: a
     /// self-declared name is high, a guessed operating system is low.
     pub confidence: f64,
-    /// How many packets said so.
+    /// How many packets said so (or how many files, for a scan).
     pub count: i64,
+    /// The files or interfaces that said so.
+    pub sources: Vec<String>,
+}
+
+/// A port a scan found open on a device, merged across the files that
+/// reported it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceInfo {
+    pub port: u16,
+    /// `tcp`, `udp` or `sctp`.
+    pub transport: String,
+    /// The scanner's own name for the service.
+    pub name: Option<String>,
+    /// purdungeon's name for it, in the vocabulary conversations use.
+    pub app_protocol: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+    pub extra: Option<String>,
+    /// How sure the scanner was of the name, 0-1.
+    pub confidence: f64,
+    pub first_seen: f64,
+    pub last_seen: f64,
+    /// The tools that reported it (`nmap`, `nessus`).
+    pub tools: Vec<String>,
+    /// The files that reported it.
+    pub sources: Vec<String>,
+}
+
+/// One source's sighting of a device.
+#[derive(Debug, Clone, Serialize)]
+pub struct HostSighting {
+    pub source_id: i64,
+    pub label: String,
+    pub kind: String,
+    pub tool: String,
+    pub first_seen: f64,
+    pub last_seen: f64,
+}
+
+/// One hop on a traced route, as the device panel lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteHop {
+    pub ttl: i64,
+    /// `None` for a hop that did not answer.
+    pub host_id: Option<i64>,
+    /// The hop's address or name; empty for a hop that did not answer.
+    pub label: String,
+    pub rtt_ms: Option<f64>,
+}
+
+/// A link between two devices that sit next to each other on a traced
+/// route. Topology, not traffic: nothing here says the two ever talked.
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteLink {
+    /// The end nearer the scanner.
+    pub from_host_id: i64,
+    pub to_host_id: i64,
+    /// How many traced routes run over this link.
+    pub routes: i64,
+    /// Hops between the two that did not answer.
+    pub silent_hops: i64,
+    /// The files whose traces contain it.
+    pub sources: Vec<String>,
+}
+
+/// A choice the import could not make from the files alone. The default is
+/// already in force; answering applies another option.
+#[derive(Debug, Clone, Serialize)]
+pub struct Question {
+    pub id: i64,
+    /// Stable across re-analysis, so an answer sticks.
+    pub key: String,
+    /// `address-conflict`, `source-fit` or `scan-vantage`.
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub options: Vec<QuestionOption>,
+    /// The option in force when the user has not chosen.
+    pub default_option: String,
+    /// What the user chose, if anything.
+    pub answer: Option<String>,
+    pub host_ids: Vec<i64>,
+    pub source_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -179,8 +469,17 @@ pub struct HostDetail {
     pub total_bytes: i64,
     /// Distinct VLAN ids across the host's conversations, sorted.
     pub vlans: Vec<i64>,
-    /// Everything the capture said about this device, by kind then confidence.
+    /// Everything the sources said about this device, by kind then confidence.
     pub evidence: Vec<Evidence>,
+    /// Ports scans found open, by port.
+    pub services: Vec<ServiceInfo>,
+    /// Which sources saw the device, in the order they were added.
+    pub sightings: Vec<HostSighting>,
+    /// The route a scan traced to this device, nearest hop first; empty when
+    /// none was traced.
+    pub route: Vec<RouteHop>,
+    /// How many traced routes to other devices pass through this one.
+    pub routes_through: i64,
 }
 
 #[derive(Debug, Serialize)]

@@ -3,6 +3,8 @@
 /*
  * Design tokens. Color carries meaning and nothing else:
  *  - node color = Purdue level (warm at the process floor, cool at enterprise)
+ *    in the Purdue view; the network view maps no levels, so its devices and
+ *    bands all take the secondary text colour
  *  - edge color = protocol family
  *  - amber/coral are reserved for findings and cross-zone traffic
  *

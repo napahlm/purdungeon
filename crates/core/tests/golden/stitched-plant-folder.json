@@ -1,0 +1,725 @@
+{
+  "loaded": [
+    "plant.pcap: pcap (0 devices, 0 new)",
+    "masscan.json: masscan-json (4 devices, 2 new)",
+    "masscan.xml: masscan-xml (3 devices, 0 new)",
+    "plant.nessus: nessus (4 devices, 4 new)",
+    "plant.xml: nmap-xml (10 devices, 1 new)",
+    "masscan.list: masscan-list (4 devices, 0 new)",
+    "plant.nmap: same run as plant.xml",
+    "masscan.gnmap: masscan-grepable (3 devices, 0 new)",
+    "plant-nessus.csv: nessus-csv (4 devices, 0 new)",
+    "plant.gnmap: same run as plant.xml",
+    "arp-a-windows.txt: neighbor-table (7 devices, 0 new)",
+    "inventory.csv: inventory (5 devices, 0 new)",
+    "ip-neigh.txt: neighbor-table (4 devices, 0 new)",
+    "show-ip-arp.txt: neighbor-table (5 devices, 0 new)"
+  ],
+  "sources": [
+    {
+      "label": "plant.pcap",
+      "format": "pcap",
+      "kind": "capture",
+      "tool": "capture",
+      "tool_version": null,
+      "devices": 0,
+      "services": 0,
+      "vantage": null
+    },
+    {
+      "label": "masscan.json",
+      "format": "masscan-json",
+      "kind": "scan",
+      "tool": "masscan",
+      "tool_version": null,
+      "devices": 4,
+      "services": 5,
+      "vantage": null
+    },
+    {
+      "label": "masscan.xml",
+      "format": "masscan-xml",
+      "kind": "scan",
+      "tool": "masscan",
+      "tool_version": "1.0-BETA",
+      "devices": 3,
+      "services": 4,
+      "vantage": null
+    },
+    {
+      "label": "plant.nessus",
+      "format": "nessus",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.6.1",
+      "devices": 4,
+      "services": 9,
+      "vantage": "192.168.10.200"
+    },
+    {
+      "label": "plant.xml",
+      "format": "nmap-xml",
+      "kind": "scan",
+      "tool": "nmap",
+      "tool_version": "7.94",
+      "devices": 10,
+      "services": 18,
+      "vantage": "192.168.10.200"
+    },
+    {
+      "label": "masscan.list",
+      "format": "masscan-list",
+      "kind": "scan",
+      "tool": "masscan",
+      "tool_version": null,
+      "devices": 4,
+      "services": 5,
+      "vantage": null
+    },
+    {
+      "label": "masscan.gnmap",
+      "format": "masscan-grepable",
+      "kind": "scan",
+      "tool": "masscan",
+      "tool_version": "1.3.2",
+      "devices": 3,
+      "services": 4,
+      "vantage": null
+    },
+    {
+      "label": "plant-nessus.csv",
+      "format": "nessus-csv",
+      "kind": "scan",
+      "tool": "nessus",
+      "tool_version": "10.6.1",
+      "devices": 4,
+      "services": 6,
+      "vantage": "192.168.10.200"
+    },
+    {
+      "label": "arp-a-windows.txt",
+      "format": "neighbor-table",
+      "kind": "table",
+      "tool": "arp",
+      "tool_version": null,
+      "devices": 7,
+      "services": 0,
+      "vantage": "192.168.10.100"
+    },
+    {
+      "label": "inventory.csv",
+      "format": "inventory",
+      "kind": "inventory",
+      "tool": "inventory",
+      "tool_version": null,
+      "devices": 5,
+      "services": 0,
+      "vantage": null
+    },
+    {
+      "label": "ip-neigh.txt",
+      "format": "neighbor-table",
+      "kind": "table",
+      "tool": "arp",
+      "tool_version": null,
+      "devices": 4,
+      "services": 0,
+      "vantage": null
+    },
+    {
+      "label": "show-ip-arp.txt",
+      "format": "neighbor-table",
+      "kind": "table",
+      "tool": "arp",
+      "tool_version": null,
+      "devices": 5,
+      "services": 0,
+      "vantage": "192.168.10.254"
+    }
+  ],
+  "devices": [
+    {
+      "address": "0.0.0.0",
+      "further_addresses": [],
+      "mac": "00:50:56:01:02:03",
+      "vendor": "VMware",
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "unspecified address (a client without an address yet)",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "10.0.0.1",
+      "further_addresses": [],
+      "mac": "00:11:22:33:44:55",
+      "vendor": null,
+      "hostname": "core-rtr.plant.example",
+      "observed": false,
+      "role": "network-gear",
+      "level": 3,
+      "why": "a hop on the traced route to 2 other devices",
+      "services": [],
+      "evidence": [
+        "hostname=core-rtr.plant.example (nmap)",
+        "mac=00:11:22:33:44:55 (arp)"
+      ],
+      "seen_by": [
+        "plant.nessus",
+        "plant.xml",
+        "show-ip-arp.txt"
+      ]
+    },
+    {
+      "address": "10.20.0.5",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": "hist01.plant.example",
+      "observed": false,
+      "role": "historian",
+      "level": 3,
+      "why": "listens on mssql (nessus, nmap); no database traffic seen",
+      "services": [
+        "1433/tcp mssql [Microsoft SQL Server 2019]"
+      ],
+      "evidence": [
+        "device-type=general-purpose (nessus)",
+        "hostname=hist01.plant.example (nessus)",
+        "hostname=hist01.plant.example (nmap)",
+        "os=Microsoft Windows Server 2019 Standard (nessus)",
+        "os=Windows (nmap)"
+      ],
+      "seen_by": [
+        "plant.nessus",
+        "plant.xml",
+        "plant-nessus.csv"
+      ]
+    },
+    {
+      "address": "10.20.0.6",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "server",
+      "level": 4,
+      "why": "listens on http (nmap)",
+      "services": [
+        "80/tcp http [nginx]"
+      ],
+      "evidence": [],
+      "seen_by": [
+        "plant.xml"
+      ]
+    },
+    {
+      "address": "192.168.10.1",
+      "further_addresses": [],
+      "mac": "00:1b:1b:44:55:66",
+      "vendor": "Siemens",
+      "hostname": "plc-line1",
+      "observed": true,
+      "role": "plc",
+      "level": 1,
+      "why": "answers modbus requests; Siemens hardware",
+      "services": [
+        "80/tcp http [Siemens Simatic S7 httpd]",
+        "102/tcp s7comm [Siemens S7 PLC]",
+        "502/tcp modbus"
+      ],
+      "evidence": [
+        "asset-tag=A-0001 (inventory)",
+        "capabilities=bridge, station-only (lldp)",
+        "cpe=cpe:/h:siemens:simatic_s7-300 (nessus)",
+        "description=Siemens, SIMATIC S7, CPU 1516-3 PN/DP, 6ES7 516-3AN01-0AB0, HW: 5, FW: V2.8 (lldp)",
+        "description=Main line controller (inventory)",
+        "device-type=PLC (inventory)",
+        "device-type=specialized (nmap)",
+        "device-type=embedded (nessus)",
+        "firmware=3.2.6 (nmap:s7-info)",
+        "firmware=3.2.6 (inventory)",
+        "hostname=plc-line1 (lldp)",
+        "hostname=SIMATIC 300(1) (nmap:s7-info)",
+        "hostname=PLC-LINE1 (inventory)",
+        "hostname=plc-line1.plant.example (nessus)",
+        "hostname=plc-line1.plant.example (nmap)",
+        "location=Line 1, cabinet A3 (inventory)",
+        "mac=00:1b:1b:44:55:66 (arp)",
+        "mac=00:1b:1b:44:55:66 (nessus)",
+        "mac=00:1b:1b:44:55:66 (lldp)",
+        "mac=00:1b:1b:44:55:66 (nmap)",
+        "mac=00:1b:1b:44:55:66 (inventory)",
+        "mac=00:1b:1b:44:55:66 (ethernet)",
+        "management-address=192.168.10.1 (lldp)",
+        "model=CPU 315-2 PN/DP (nmap:s7-info)",
+        "model=6ES7 315-2EH14-0AB0 (nmap:s7-info)",
+        "model=CPU 315-2 PN/DP (inventory)",
+        "os=Siemens Simatic 300 programmable logic controller (nmap)",
+        "os=Siemens SIMATIC S7-300 (nessus)",
+        "port=port-001 (uplink) (lldp)",
+        "purdue-level=1 (inventory)",
+        "serial=S C-C2UR28922012 (nmap:s7-info)",
+        "vendor=Siemens (inventory)",
+        "vendor=Siemens AG (nessus:35716)",
+        "vendor=Siemens AG (nmap)",
+        "vlan=10 (arp)"
+      ],
+      "seen_by": [
+        "plant.pcap",
+        "masscan.json",
+        "masscan.xml",
+        "plant.nessus",
+        "plant.xml",
+        "masscan.list",
+        "masscan.gnmap",
+        "plant-nessus.csv",
+        "arp-a-windows.txt",
+        "inventory.csv",
+        "ip-neigh.txt",
+        "show-ip-arp.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.2",
+      "further_addresses": [],
+      "mac": "00:80:63:01:02:03",
+      "vendor": "Hirschmann",
+      "hostname": "SW-CORE",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "listed as \"Switch\" in the inventory",
+      "services": [
+        "22/tcp ssh [SSH-2.0-dropbear_2019.78]",
+        "80/tcp http [HTTP/1.0 200 OK\r\nServer: Hirschmann]",
+        "161/udp snmp",
+        "443/tcp https [Hirschmann switch http config]"
+      ],
+      "evidence": [
+        "asset-tag=A-0002 (inventory)",
+        "capabilities=bridge (lldp)",
+        "contact=controls@plant.example (nessus:10800)",
+        "description=Hirschmann Rail Switch RS20 & firmware 09.0.04 (nessus:10800)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (snmp)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (lldp)",
+        "device-type=Switch (inventory)",
+        "device-type=switch (nmap)",
+        "device-type=switch (nessus)",
+        "device-type=switch (nessus:54615)",
+        "firmware=09.0.04 (inventory)",
+        "hostname=SW-CORE (nessus:10800)",
+        "hostname=SW-CORE (lldp)",
+        "hostname=SW-CORE (snmp)",
+        "hostname=SW-CORE (inventory)",
+        "hostname=sw-core.plant.example (nmap)",
+        "location=Cabinet A3 (nessus:10800)",
+        "location=Cabinet A3 (inventory)",
+        "mac=00:80:63:01:02:03 (arp)",
+        "mac=00:80:63:01:02:03 (lldp)",
+        "mac=00:80:63:01:02:03 (nessus)",
+        "mac=00:80:63:01:02:03 (nmap)",
+        "mac=00:80:63:01:02:03 (inventory)",
+        "mac=00:80:63:01:02:03 (ethernet)",
+        "management-address=192.168.10.2 (lldp)",
+        "model=RS20 (inventory)",
+        "os=Hirschmann RS20 switch (nmap)",
+        "port=Gi1/0/5 (uplink) (lldp)",
+        "sysobjectid=1.3.6.1.4.1.248.14.10.2 (nessus:10800)",
+        "sysobjectid=1.3.6.1.4.1.9.1.716 (snmp)",
+        "vendor=Cisco Systems (snmp)",
+        "vendor=Hirschmann (inventory)",
+        "vendor=Hirschmann Automation and Control GmbH (nmap)",
+        "vlan=10 (arp)"
+      ],
+      "seen_by": [
+        "plant.pcap",
+        "masscan.json",
+        "plant.nessus",
+        "plant.xml",
+        "masscan.list",
+        "plant-nessus.csv",
+        "arp-a-windows.txt",
+        "inventory.csv",
+        "ip-neigh.txt",
+        "show-ip-arp.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.3",
+      "further_addresses": [],
+      "mac": "00:00:bc:11:22:33",
+      "vendor": "Rockwell Automation",
+      "hostname": "PLC-LINE2",
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listed as \"PLC\" in the inventory",
+      "services": [
+        "44818/tcp enip"
+      ],
+      "evidence": [
+        "asset-tag=A-0003 (inventory)",
+        "device-type=Programmable Logic Controller (nmap:enip-info)",
+        "device-type=PLC (inventory)",
+        "firmware=20.11 (nmap:enip-info)",
+        "firmware=20.11 (inventory)",
+        "hostname=PLC-LINE2 (inventory)",
+        "location=Line 2 (inventory)",
+        "mac=00:00:bc:11:22:33 (nmap)",
+        "mac=00:00:bc:11:22:33 (arp)",
+        "model=1769-L32E Ethernet Port (nmap:enip-info)",
+        "model=1769-L32E (inventory)",
+        "purdue-level=1 (inventory)",
+        "serial=0x40605446 (nmap:enip-info)",
+        "vendor=Rockwell Automation/Allen-Bradley (nmap:enip-info)",
+        "vendor=Rockwell (inventory)",
+        "vendor=Rockwell Automation (nmap)"
+      ],
+      "seen_by": [
+        "masscan.json",
+        "masscan.xml",
+        "plant.xml",
+        "masscan.list",
+        "masscan.gnmap",
+        "arp-a-windows.txt",
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.7",
+      "further_addresses": [],
+      "mac": "00:80:f4:0a:0b:0c",
+      "vendor": "Schneider Electric",
+      "hostname": null,
+      "observed": false,
+      "role": "plc",
+      "level": 1,
+      "why": "listens on modbus (masscan, nmap); not seen answering requests; Schneider Electric hardware",
+      "services": [
+        "502/tcp modbus"
+      ],
+      "evidence": [
+        "description=Schneider Electric BMX P34 2020 v2.5 (nmap:modbus-discover)",
+        "mac=00:80:f4:0a:0b:0c (arp)",
+        "mac=00:80:f4:0a:0b:0c (nmap)",
+        "vendor=Telemecanique Electrique (nmap)",
+        "vlan=10 (arp)"
+      ],
+      "seen_by": [
+        "masscan.json",
+        "masscan.xml",
+        "plant.xml",
+        "masscan.list",
+        "masscan.gnmap",
+        "arp-a-windows.txt",
+        "show-ip-arp.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.50",
+      "further_addresses": [
+        "fe80::20c:29ff:feaa:bbcc"
+      ],
+      "mac": "00:0c:29:aa:bb:cc",
+      "vendor": "VMware",
+      "hostname": "HMI-01",
+      "observed": false,
+      "role": "hmi",
+      "level": 2,
+      "why": "listed as \"HMI\" in the inventory",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "137/udp netbios",
+        "445/tcp smb",
+        "3389/tcp rdp [Microsoft Terminal Services]"
+      ],
+      "evidence": [
+        "asset-tag=A-0007 (inventory)",
+        "description=Operator station (inventory)",
+        "device-type=HMI (inventory)",
+        "device-type=general purpose (nmap)",
+        "device-type=general-purpose (nessus)",
+        "domain=PLANT (nessus:10150)",
+        "domain=PLANT (nmap:smb-os-discovery)",
+        "hostname=HMI-01 (nessus)",
+        "hostname=HMI-01 (nessus:10150)",
+        "hostname=HMI-01 (nmap:smb-os-discovery)",
+        "hostname=HMI-01 (inventory)",
+        "location=Control room (inventory)",
+        "mac=00:0c:29:aa:bb:cc (arp)",
+        "mac=00:0c:29:aa:bb:cc (nessus)",
+        "mac=00:0c:29:aa:bb:cc (nmap)",
+        "os=Windows 10 Enterprise 17763 (Windows 10 Enterprise 6.3) (nmap:smb-os-discovery)",
+        "os=Microsoft Windows 10 Enterprise (nessus:11936)",
+        "os=Microsoft Windows 10 Enterprise (nessus)",
+        "os=Microsoft Windows 10 1809 (nmap)",
+        "os=Windows (nmap)",
+        "purdue-level=2 (inventory)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "plant.nessus",
+        "plant.xml",
+        "plant-nessus.csv",
+        "arp-a-windows.txt",
+        "inventory.csv",
+        "ip-neigh.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.60",
+      "further_addresses": [],
+      "mac": "00:0c:29:60:60:60",
+      "vendor": "VMware",
+      "hostname": null,
+      "observed": true,
+      "role": "workstation",
+      "level": 4,
+      "why": "only initiates IT-protocol traffic",
+      "services": [],
+      "evidence": [
+        "mac=00:0c:29:60:60:60 (arp)",
+        "mac=00:1e:14:00:00:01 (ethernet)"
+      ],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.77",
+      "further_addresses": [],
+      "mac": "00:50:56:01:02:03",
+      "vendor": "VMware",
+      "hostname": "ENG-WS01",
+      "observed": true,
+      "role": "workstation",
+      "level": 4,
+      "why": "Windows host (DHCP)",
+      "services": [],
+      "evidence": [
+        "dhcp-fingerprint=1,3,6,15,31,33,43,44,46,47,119,121,249,252 (dhcp)",
+        "domain=PLANT (nbns)",
+        "domain=plant.local (dhcp)",
+        "hostname=ENG-WS01 (dhcp)",
+        "hostname=ENG-WS01 (nbns)",
+        "hostname=ENG-WS01 (llmnr)",
+        "mac=00:50:56:01:02:03 (arp)",
+        "mac=00:50:56:01:02:03 (dhcp)",
+        "mac=00:50:56:01:02:03 (ethernet)",
+        "os=Windows (dhcp)",
+        "vendor-class=MSFT 5.0 (dhcp)"
+      ],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.90",
+      "further_addresses": [],
+      "mac": "00:0c:29:90:90:90",
+      "vendor": "VMware",
+      "hostname": "printer",
+      "observed": true,
+      "role": "unknown",
+      "level": null,
+      "why": "not enough traffic to classify",
+      "services": [],
+      "evidence": [
+        "hostname=printer (mdns)",
+        "mac=00:0c:29:90:90:90 (ethernet)",
+        "model=Deskjet 2700 (mdns)",
+        "service=_ipp._tcp (mdns)"
+      ],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "192.168.10.100",
+      "further_addresses": [],
+      "mac": "00:0c:29:11:22:33",
+      "vendor": "VMware",
+      "hostname": "SCADA01",
+      "observed": true,
+      "role": "hmi",
+      "level": 2,
+      "why": "reads from 1 modbus device",
+      "services": [
+        "135/tcp msrpc [Microsoft Windows RPC]",
+        "445/tcp smb",
+        "4840/tcp opcua"
+      ],
+      "evidence": [
+        "asset-tag=A-0009 (inventory)",
+        "device-type=SCADA server (inventory)",
+        "device-type=general purpose (nmap)",
+        "hostname=SCADA01 (inventory)",
+        "hostname=scada01.plant.example (nmap)",
+        "location=Server room (inventory)",
+        "mac=00:0c:29:11:22:33 (arp)",
+        "mac=00:0c:29:11:22:33 (nmap)",
+        "mac=00:0c:29:11:22:33 (ethernet)",
+        "model=PowerEdge R440 (inventory)",
+        "os=Microsoft Windows Server 2019 (nmap)",
+        "os=Windows (nmap)",
+        "purdue-level=2 (inventory)",
+        "vantage=arp-a-windows.txt (arp)",
+        "vendor=Dell (inventory)",
+        "vendor=VMware (nmap)"
+      ],
+      "seen_by": [
+        "plant.pcap",
+        "plant.xml",
+        "arp-a-windows.txt",
+        "inventory.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.200",
+      "further_addresses": [],
+      "mac": "",
+      "vendor": null,
+      "hostname": null,
+      "observed": false,
+      "role": "unknown",
+      "level": null,
+      "why": "the machine plant.nessus was taken from; nothing else is known about it",
+      "services": [],
+      "evidence": [
+        "vantage=plant-nessus.csv (nessus)",
+        "vantage=plant.nessus (nessus)",
+        "vantage=plant.xml (nmap)"
+      ],
+      "seen_by": [
+        "plant.nessus",
+        "plant.xml",
+        "plant-nessus.csv"
+      ]
+    },
+    {
+      "address": "192.168.10.254",
+      "further_addresses": [
+        "10.0.0.2",
+        "fe80::21e:14ff:fe00:1"
+      ],
+      "mac": "00:1e:14:00:00:01",
+      "vendor": "Cisco Systems",
+      "hostname": "gw-control.plant.example",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "Cisco Systems device (nmap)",
+      "services": [
+        "22/tcp ssh [Cisco SSH]",
+        "23/tcp telnet [Cisco router telnetd]"
+      ],
+      "evidence": [
+        "device-type=router (nmap)",
+        "hostname=gw-control.plant.example (nmap)",
+        "mac=00:1e:14:00:00:01 (arp)",
+        "mac=00:1e:14:00:00:01 (nmap)",
+        "mac=00:1e:14:00:00:01 (ethernet)",
+        "mac=00:1e:14:00:00:02 (arp)",
+        "os=Cisco IOS 15.X (nmap)",
+        "vantage=show-ip-arp.txt (arp)",
+        "vendor=Cisco Systems (nmap)",
+        "vlan=10 (arp)"
+      ],
+      "seen_by": [
+        "plant.pcap",
+        "plant.nessus",
+        "plant.xml",
+        "arp-a-windows.txt",
+        "ip-neigh.txt",
+        "show-ip-arp.txt"
+      ]
+    },
+    {
+      "address": "192.168.10.255",
+      "further_addresses": [],
+      "mac": "ff:ff:ff:ff:ff:ff",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "server",
+      "level": 4,
+      "why": "serves netbios",
+      "services": [],
+      "evidence": [
+        "mac=ff:ff:ff:ff:ff:ff (ethernet)"
+      ],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "224.0.0.251",
+      "further_addresses": [],
+      "mac": "01:00:5e:00:00:fb",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "broadcast or multicast address",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": "255.255.255.255",
+      "further_addresses": [],
+      "mac": "ff:ff:ff:ff:ff:ff",
+      "vendor": null,
+      "hostname": null,
+      "observed": true,
+      "role": "broadcast",
+      "level": null,
+      "why": "broadcast or multicast address",
+      "services": [],
+      "evidence": [],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    },
+    {
+      "address": null,
+      "further_addresses": [],
+      "mac": "00:1e:14:aa:bb:cc",
+      "vendor": null,
+      "hostname": "SW-ACCESS-2",
+      "observed": true,
+      "role": "network-gear",
+      "level": 3,
+      "why": "describes itself as \"Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M)\" (CDP)",
+      "services": [],
+      "evidence": [
+        "capabilities=switch, igmp (cdp)",
+        "description=Cisco IOS Software, C2960 Software (C2960-LANBASEK9-M) (cdp)",
+        "hostname=SW-ACCESS-2 (cdp)",
+        "model=cisco WS-C2960-24TT-L (cdp)",
+        "port=GigabitEthernet1/0/12 (cdp)"
+      ],
+      "seen_by": [
+        "plant.pcap"
+      ]
+    }
+  ],
+  "connections": 10,
+  "routes": [
+    "10.0.0.1 -> 10.20.0.5 (+1) x2",
+    "10.0.0.1 -> 10.20.0.6 (+1) x1",
+    "192.168.10.200 -> 192.168.10.254 x3",
+    "192.168.10.254 -> 10.0.0.1 x3"
+  ],
+  "questions": []
+}

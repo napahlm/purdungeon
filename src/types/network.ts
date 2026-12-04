@@ -33,6 +33,32 @@ export interface Host {
   is_external: boolean
   first_seen: number
   last_seen: number
+  /** Comma-joined named services a scan found listening (`modbus,http`).
+   *  Listening is not talking: these never appear as conversations. */
+  services: string
+  /** Whether a capture or live run has seen the device in traffic. `false`
+   *  means it is known from scans, tables or inventories alone. */
+  observed: boolean
+  /** Further addresses the device is known at, beyond `ip_address`. */
+  addresses: string[]
+  /** The network the device sits in, as a CIDR (`10.0.1.0/24`, `fd00:1::/64`).
+   *  null for an external host and for a device with no address. */
+  network: string | null
+}
+
+/** The two ways the canvas groups the same devices: by the network they sit
+ *  in, or by the Purdue level they are mapped to. */
+export type ViewMode = 'network' | 'purdue'
+
+/** A network the session knows about. */
+export interface NetworkInfo {
+  cidr: string
+  /** The user's or a file's name for it, e.g. "Control network". */
+  name: string | null
+  /** Whether the user declared it, a file stated it, or it was inferred from
+   *  the addresses seen. */
+  origin: 'declared' | 'stated' | 'inferred'
+  devices: number
 }
 
 export const ROLE_LABELS: Record<Role, string> = {
@@ -127,6 +153,49 @@ export interface Evidence {
   confidence: number
   /** How many packets said so. */
   count: number
+  /** The files or interfaces that said so. */
+  sources: string[]
+}
+
+/** A port a scan found open on a device, merged across the files that
+ *  reported it. Never a conversation. */
+export interface ServiceInfo {
+  port: number
+  /** `tcp`, `udp` or `sctp`. */
+  transport: string
+  /** The scanner's own name for the service. */
+  name: string | null
+  /** purdungeon's name for it, in the vocabulary conversations use. */
+  app_protocol: string | null
+  product: string | null
+  version: string | null
+  extra: string | null
+  confidence: number
+  first_seen: number
+  last_seen: number
+  /** The tools that reported it (`nmap`, `nessus`). */
+  tools: string[]
+  /** The files that reported it. */
+  sources: string[]
+}
+
+/** One source's sighting of a device. */
+export interface HostSighting {
+  source_id: number
+  label: string
+  kind: SourceKind
+  tool: string
+  first_seen: number
+  last_seen: number
+}
+
+/** One hop on a traced route, as the device panel lists it. */
+export interface RouteHop {
+  ttl: number
+  /** null for a hop that did not answer. */
+  host_id: number | null
+  label: string
+  rtt_ms: number | null
 }
 
 export interface HostDetail {
@@ -136,8 +205,16 @@ export interface HostDetail {
   total_bytes: number
   /** Distinct VLAN ids across the host's conversations, sorted. */
   vlans: number[]
-  /** Everything the capture said about this device, by kind then confidence. */
+  /** Everything the sources said about this device, by kind then confidence. */
   evidence: Evidence[]
+  /** Ports scans found open, by port. */
+  services: ServiceInfo[]
+  /** Which sources saw the device, in the order they were added. */
+  sightings: HostSighting[]
+  /** The route a scan traced to this device, nearest hop first. */
+  route: RouteHop[]
+  /** How many traced routes to other devices pass through this one. */
+  routes_through: number
 }
 
 export interface ModbusFunctionStat {
@@ -221,4 +298,102 @@ export interface ImportResult {
   host_count: number
   connection_count: number
   time_range: [number, number]
+}
+
+// ── Sources: every file and live run stitched into the session ────────────
+
+export type SourceKind = 'capture' | 'live' | 'scan' | 'table' | 'inventory'
+
+/** Records a file holds that describe no device, by reason. */
+export interface SkippedRecords {
+  /** Hosts a scan reported as down. */
+  down: number
+  /** Records with nothing that identifies a device. */
+  empty: number
+  /** Lines or elements that could not be read. */
+  unreadable: number
+}
+
+/** The per-file outcome of an import, whatever kind of file it was. */
+export interface SourceSummary {
+  /** null when the file added nothing because the session already holds the
+   *  same tool run from a richer file. */
+  id: number | null
+  format: string
+  format_label: string
+  kind: SourceKind
+  tool: string
+  /** Devices the file described that are now in the session (0 for a capture). */
+  devices: number
+  new_devices: number
+  /** Open ports recorded. */
+  services: number
+  skipped: SkippedRecords
+  /** The file already loaded that covers the same tool run. */
+  duplicate_of: string | null
+  /** A poorer file of the same tool run that this one took the place of. */
+  replaced: string | null
+  /** Things worth telling the user about this file, in plain words. */
+  notes: string[]
+}
+
+/** What one file added: a capture's frame accounting, plus what the file was
+ *  and what it described. */
+export interface Imported extends ImportResult {
+  source: SourceSummary
+}
+
+/** One file the user handed over, as the backend identified it by content. */
+export interface InputFile {
+  path: string
+  /** null when the file is not one purdungeon reads. */
+  format: string | null
+  format_label: string | null
+  /** `project` for a purdungeon project: it is opened, not added. */
+  kind: SourceKind | 'project' | null
+  /** Why it cannot be read, as a sentence. */
+  problem: string | null
+}
+
+export interface Inputs {
+  files: InputFile[]
+  /** Files inside dropped folders that are not network data. */
+  ignored: number
+}
+
+/** A link between two devices that are neighbours on a route a scan traced.
+ *  Topology, not traffic. */
+export interface RouteLink {
+  /** The end nearer the scanner. */
+  from_host_id: number
+  to_host_id: number
+  /** How many traced routes run over this link. */
+  routes: number
+  /** Hops between the two that did not answer. */
+  silent_hops: number
+  sources: string[]
+}
+
+export interface QuestionOption {
+  id: string
+  label: string
+  description: string
+}
+
+/** A choice the import could not make from the files alone. The default is
+ *  already in force; answering applies another option. */
+export interface Question {
+  id: number
+  /** Stable across re-analysis, so an answer sticks. */
+  key: string
+  kind: 'address-conflict' | 'source-fit' | 'scan-vantage'
+  title: string
+  detail: string
+  options: QuestionOption[]
+  /** The option in force when the user has not chosen. */
+  default_option: string
+  /** What the user chose, if anything. */
+  answer: string | null
+  host_ids: number[]
+  source_id: number | null
 }

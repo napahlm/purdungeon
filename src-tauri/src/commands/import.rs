@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use purdungeon_core::types::{ImportResult, ImportStage};
+use purdungeon_core::formats::{self, Inputs};
+use purdungeon_core::types::{ImportStage, Imported};
 use purdungeon_core::{CoreError, Session};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -85,64 +86,82 @@ fn refuse_during_capture(state: &AppState) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Open a file as a new session, whatever kind of file it is: a capture, a
+/// scan result, a neighbour table or an inventory. The core works that out
+/// from its content. The session is kept from its first moment, among the
+/// unsaved ones until the user gives it a place.
 #[tauri::command]
-pub async fn import_pcap(
+pub async fn import_file(
     path: String,
     state: State<'_, AppState>,
     app: AppHandle,
-) -> Result<ImportResult, CoreError> {
+) -> Result<Imported, CoreError> {
     let _lifecycle = state.lifecycle.lock().await;
     refuse_during_capture(&state)?;
-    // Drop the previous session (its temp DB goes with it) and the spool of
-    // a capture that fed it.
-    state.drop_capture();
-    {
-        let mut lock = state
-            .session
-            .lock()
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-        *lock = None;
-    }
+    // Whatever was open is saved and let go, with the spool of a capture
+    // that fed it.
+    state.leave(false, false)?;
 
-    let pcap_path = PathBuf::from(&path);
-    let parse_path = pcap_path.clone();
-    let (session, import_result) = run_import(&app, &pcap_path, move |progress, on_stage| {
-        Session::import(&parse_path, progress, on_stage)
+    let file_path = PathBuf::from(&path);
+    let parse_path = file_path.clone();
+    let (session, imported) = run_import(&app, &file_path, move |progress, on_stage| {
+        Session::open(&parse_path, progress, on_stage)
     })
     .await?;
 
-    let mut lock = state
-        .session
-        .lock()
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
-    *lock = Some(session);
-
-    Ok(import_result)
+    state.install(session, state.places.unsaved_home())?;
+    state.places.prune_unsaved(None);
+    state.changed();
+    crate::sync_title(&app, state.project()?.as_ref());
+    Ok(imported)
 }
 
-/// Merge another capture into the loaded session. Unlike `import_pcap`, this
-/// keeps the current session and adds to it, then re-derives roles and findings
-/// over the combined dataset.
+/// Stitch another file into the loaded session. Unlike `import_file`, this
+/// keeps the current session and adds to it, then re-derives roles, findings
+/// and questions over the combined dataset.
 #[tauri::command]
-pub async fn add_pcap(
+pub async fn add_file(
     path: String,
     state: State<'_, AppState>,
     app: AppHandle,
-) -> Result<ImportResult, CoreError> {
+) -> Result<Imported, CoreError> {
     let _lifecycle = state.lifecycle.lock().await;
     refuse_during_capture(&state)?;
-    let pcap_path = PathBuf::from(&path);
-    let parse_path = pcap_path.clone();
+    let file_path = PathBuf::from(&path);
+    let parse_path = file_path.clone();
     // Hand a clone of the shared session to the blocking parse task.
     let session_arc = Arc::clone(&state.session);
-    run_import(&app, &pcap_path, move |progress, on_stage| {
+    let imported = run_import(&app, &file_path, move |progress, on_stage| {
         let guard = session_arc
             .lock()
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         let session = guard
             .as_ref()
             .ok_or_else(|| CoreError::Internal("no capture loaded".into()))?;
-        session.add_capture(&parse_path, progress, on_stage)
+        session.add(&parse_path, progress, on_stage)
+    })
+    .await?;
+    state.changed();
+    Ok(imported)
+}
+
+/// Work out what the user handed over: files are identified by content, and
+/// folders are searched for the files in them that are network data. A file
+/// named outright always gets an answer, even if the answer is that it is
+/// not understood; a folder's other contents are only counted.
+#[tauri::command]
+pub async fn inspect_paths(paths: Vec<String>) -> Result<Inputs, CoreError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        formats::inspect(&paths)
     })
     .await
+    .map_err(|e| CoreError::Internal(format!("task join: {e}")))
+}
+
+/// File extensions the picker offers. Detection reads content, so this only
+/// decides what the dialog shows by default.
+#[tauri::command]
+pub async fn known_extensions() -> Result<Vec<&'static str>, CoreError> {
+    Ok(formats::known_extensions())
 }

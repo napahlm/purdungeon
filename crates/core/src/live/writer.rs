@@ -21,8 +21,8 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::analysis;
 use crate::ingest::{CheckpointReport, Ingester, Linktype};
-use crate::store::schema;
-use crate::types::ImportResult;
+use crate::store::{schema, sources};
+use crate::types::{FrameCounts, ImportResult};
 use crate::CoreError;
 
 /// How long the newest traffic keeps its DHCP and LLDP/CDP facts waiting
@@ -65,6 +65,8 @@ pub struct BatchReport {
 pub struct LiveWriter {
     conn: Arc<Mutex<Connection>>,
     ingester: Ingester,
+    /// This run's row in `sources`.
+    source_id: i64,
     grace: f64,
     last_analysis: Option<(Instant, Duration)>,
     /// The analysis never runs more often than this.
@@ -86,21 +88,45 @@ impl LiveWriter {
     /// before attribution (see [`LIVE_GRACE_SECS`]); `f64::INFINITY` defers
     /// everything to [`finish`](Self::finish).
     pub(crate) fn new(conn: Arc<Mutex<Connection>>, grace_secs: f64) -> Result<Self, CoreError> {
-        let ingester = {
+        let (ingester, source_id) = {
             let guard = lock(&conn)?;
             // A fresh session has no indexes yet; a live session keeps them,
             // because the UI queries between batches.
             schema::create_packet_indexes(&guard)?;
-            Ingester::begin(&guard, true)?
+            // The run is a source like any file: its sightings and facts
+            // are recorded against this row.
+            let source_id = sources::insert_live(&guard, "live capture")?;
+            (Ingester::begin(&guard, true, source_id)?, source_id)
         };
         Ok(Self {
             conn,
             ingester,
+            source_id,
             grace: grace_secs,
             last_analysis: None,
             min_interval: ANALYSIS_MIN_INTERVAL,
             dirty: false,
         })
+    }
+
+    /// Name the run after the interface it reads, once that is known to
+    /// have opened.
+    pub fn name_source(&self, interface: &str) -> Result<(), CoreError> {
+        lock(&self.conn)?.execute(
+            "UPDATE sources SET label = ?1 WHERE id = ?2",
+            rusqlite::params![interface, self.source_id],
+        )?;
+        Ok(())
+    }
+
+    /// The capture never started: take its source back out of the session.
+    pub fn abandon(self) {
+        if let Ok(guard) = lock(&self.conn) {
+            let _ = guard.execute(
+                "DELETE FROM sources WHERE id = ?1",
+                rusqlite::params![self.source_id],
+            );
+        }
     }
 
     /// Re-derive roles and findings at most this often (two seconds by
@@ -190,8 +216,11 @@ impl LiveWriter {
         let mut guard = lock(&self.conn)?;
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.ingester.checkpoint(&tx, 0.0)?;
+        let result = self.ingester.result();
+        sources::set_span(&tx, self.source_id, result.time_range)?;
+        sources::set_frames(&tx, self.source_id, &FrameCounts::from(&result))?;
         analysis::run(&tx, &|_| {})?;
         tx.commit()?;
-        Ok(self.ingester.result())
+        Ok(result)
     }
 }

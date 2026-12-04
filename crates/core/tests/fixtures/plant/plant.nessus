@@ -1,0 +1,156 @@
+<?xml version="1.0" ?>
+<NessusClientData_v2>
+<Policy><policyName>Basic Network Scan</policyName>
+<Preferences><ServerPreferences><preference><name>TARGET</name><value>192.168.10.0/24,hist01.plant.example</value></preference></ServerPreferences></Preferences>
+</Policy>
+<Report name="Plant floor" xmlns:cm="http://www.nessus.org/cm">
+<ReportHost name="192.168.10.1"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1700001300</tag>
+<tag name="HOST_END">Tue Nov 14 22:35:00 2023</tag>
+<tag name="operating-system">Siemens SIMATIC S7-300</tag>
+<tag name="operating-system-conf">70</tag>
+<tag name="system-type">embedded</tag>
+<tag name="mac-address">00:1B:1B:44:55:66</tag>
+<tag name="host-ip">192.168.10.1</tag>
+<tag name="host-rdns">plc-line1.plant.example</tag>
+<tag name="cpe-0">cpe:/h:siemens:simatic_s7-300</tag>
+<tag name="traceroute-hop-0">192.168.10.1</tag>
+<tag name="HOST_START_TIMESTAMP">1700001000</tag>
+<tag name="HOST_START">Tue Nov 14 22:30:00 2023</tag>
+</HostProperties>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information" pluginFamily="Settings">
+<description>This plugin displays information about the scan itself.</description>
+<plugin_output>Information about this scan : 
+
+Nessus version : 10.6.1
+Scanner IP : 192.168.10.200
+Port scanner(s) : nessus_syn_scanner 
+Port range : default
+Scan Start Date : 2023/11/14 22:30 UTC
+Scan duration : 300 sec
+</plugin_output>
+</ReportItem>
+<ReportItem port="102" svc_name="iso-tsap?" protocol="tcp" severity="0" pluginID="11219" pluginName="Nessus SYN scanner" pluginFamily="Port scanners">
+<plugin_output>Port 102/tcp was found to be open</plugin_output>
+</ReportItem>
+<ReportItem port="502" svc_name="modbus" protocol="tcp" severity="0" pluginID="23817" pluginName="Modbus/TCP Coil Access" pluginFamily="SCADA">
+<description>Using function code 1, Modbus can read the coils in a Modbus slave.</description>
+<plugin_output>The following coil values could be read ... (not kept)</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="0" pluginID="22964" pluginName="Service Detection" pluginFamily="Service detection">
+<plugin_output>A web server is running on this port.</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="0" pluginID="10107" pluginName="HTTP Server Type and Version" pluginFamily="Web Servers">
+<plugin_output>The remote web server type is :
+
+Siemens Simatic S7 httpd</plugin_output>
+</ReportItem>
+<ReportItem port="80" svc_name="www" protocol="tcp" severity="3" pluginID="99999" pluginName="Example High Severity Finding" pluginFamily="SCADA">
+<description>A finding. Only the port it was found on is read.</description>
+<cve>CVE-0000-0000</cve>
+<plugin_output>Not kept.</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="35716" pluginName="Ethernet Card Manufacturer Detection" pluginFamily="Misc.">
+<plugin_output>
+The following card manufacturers were identified :
+
+00:1B:1B:44:55:66 : Siemens AG
+</plugin_output>
+</ReportItem>
+</ReportHost>
+<ReportHost name="192.168.10.2"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1700001320</tag>
+<tag name="system-type">switch</tag>
+<tag name="mac-address">00:80:63:01:02:03</tag>
+<tag name="host-ip">192.168.10.2</tag>
+<tag name="traceroute-hop-0">192.168.10.2</tag>
+<tag name="HOST_START_TIMESTAMP">1700001000</tag>
+</HostProperties>
+<ReportItem port="161" svc_name="snmp" protocol="udp" severity="0" pluginID="10800" pluginName="SNMP Query System Information Disclosure" pluginFamily="SNMP">
+<plugin_output>System information :
+ sysDescr     : Hirschmann Rail Switch RS20 &amp; firmware 09.0.04
+ sysObjectID  : 1.3.6.1.4.1.248.14.10.2
+ sysUptime    : 41d 3h 12m 5s
+ sysContact   : controls@plant.example
+ sysName      : SW-CORE
+ sysLocation  : Cabinet A3
+ sysServices  : 2
+</plugin_output>
+</ReportItem>
+<ReportItem port="22" svc_name="ssh" protocol="tcp" severity="0" pluginID="10267" pluginName="SSH Server Type and Version Information" pluginFamily="Service detection">
+<plugin_output>
+SSH version : SSH-2.0-dropbear_2019.78
+SSH supported authentication : publickey,password
+</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="54615" pluginName="Device Type" pluginFamily="General">
+<plugin_output>Remote device type : switch
+Confidence level : 85
+</plugin_output>
+</ReportItem>
+</ReportHost>
+<ReportHost name="192.168.10.50"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1700001400</tag>
+<tag name="operating-system">Microsoft Windows 10 Enterprise</tag>
+<tag name="operating-system-conf">99</tag>
+<tag name="system-type">general-purpose</tag>
+<tag name="netbios-name">HMI-01</tag>
+<tag name="mac-address">00:0C:29:AA:BB:CC</tag>
+<tag name="host-ip">192.168.10.50</tag>
+<tag name="HOST_START_TIMESTAMP">1700001000</tag>
+</HostProperties>
+<ReportItem port="445" svc_name="cifs" protocol="tcp" severity="0" pluginID="11011" pluginName="Microsoft Windows SMB Service Detection" pluginFamily="Windows">
+<plugin_output>A CIFS server is running on this port.</plugin_output>
+</ReportItem>
+<ReportItem port="3389" svc_name="msrdp" protocol="tcp" severity="0" pluginID="10940" pluginName="Remote Desktop Protocol Service Detection" pluginFamily="Windows">
+<plugin_output>Not kept.</plugin_output>
+</ReportItem>
+<ReportItem port="137" svc_name="netbios-ns" protocol="udp" severity="0" pluginID="10150" pluginName="Windows NetBIOS / SMB Remote Host Information Disclosure" pluginFamily="Windows">
+<plugin_output>The following 3 NetBIOS names have been gathered :
+
+ HMI-01           = Computer name
+ PLANT            = Workgroup / Domain name
+ HMI-01           = File Server Service
+
+The remote host has the following MAC address on its adapter :
+
+   00:0c:29:aa:bb:cc</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="11936" pluginName="OS Identification" pluginFamily="General">
+<plugin_output>
+Remote operating system : Microsoft Windows 10 Enterprise
+Confidence level : 99
+Method : SMB
+</plugin_output>
+</ReportItem>
+</ReportHost>
+<ReportHost name="hist01.plant.example"><HostProperties>
+<tag name="HOST_END_TIMESTAMP">1700001500</tag>
+<tag name="operating-system">Microsoft Windows Server 2019 Standard</tag>
+<tag name="operating-system-conf">80</tag>
+<tag name="system-type">general-purpose</tag>
+<tag name="host-ip">10.20.0.5</tag>
+<tag name="host-fqdn">hist01.plant.example</tag>
+<tag name="traceroute-hop-0">192.168.10.254</tag>
+<tag name="traceroute-hop-1">10.0.0.1</tag>
+<tag name="traceroute-hop-2">?</tag>
+<tag name="traceroute-hop-3">10.20.0.5</tag>
+<tag name="HOST_START_TIMESTAMP">1700001000</tag>
+</HostProperties>
+<ReportItem port="1433" svc_name="mssql" protocol="tcp" severity="0" pluginID="10144" pluginName="Microsoft SQL Server TCP/IP Listener Detection" pluginFamily="Databases">
+<plugin_output>The remote SQL Server version is 15.0.2000.0.</plugin_output>
+</ReportItem>
+<ReportItem port="0" svc_name="general" protocol="udp" severity="0" pluginID="10287" pluginName="Traceroute Information" pluginFamily="General">
+<plugin_output>For your information, here is the traceroute from 192.168.10.200 to 10.20.0.5 : 
+192.168.10.200
+192.168.10.254
+10.0.0.1
+?
+10.20.0.5
+
+Hop Count: 4
+</plugin_output>
+</ReportItem>
+</ReportHost>
+</Report>
+</NessusClientData_v2>

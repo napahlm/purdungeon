@@ -1,11 +1,15 @@
-//! Headless analysis core: pcap ingest, protocol parsing, and asset discovery.
-//! No UI dependencies - the Tauri shell (or a CLI) drives it through `Session`.
+//! Headless analysis core: pcap ingest, protocol parsing, scan and table
+//! import, asset discovery, and projects. No UI dependencies - the Tauri
+//! shell (or a CLI) drives it through `Session`.
 
 pub mod analysis;
 pub mod error;
+pub mod formats;
 pub mod ingest;
 pub mod live;
+pub mod net;
 pub mod oui;
+pub mod project;
 pub mod protocols;
 pub mod store;
 pub mod types;
@@ -16,12 +20,16 @@ use std::sync::{Arc, Mutex};
 
 pub use error::CoreError;
 use types::{
-    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, ModbusConversation,
-    ModbusHostActivity,
+    Connection, Finding, Host, HostDetail, ImportResult, ImportStage, Imported, ModbusConversation,
+    ModbusHostActivity, NetworkInfo, ProjectSummary, Question, RouteLink, Settings, SourceInfo,
+    ViewMode,
 };
 
-/// One imported capture: a temp `SQLite` database plus query access.
-/// Dropping the session removes the temp files.
+/// Everything stitched together from the files and captures given to it: a
+/// working `SQLite` database plus query access. The working database is a
+/// temp file that goes when the session is dropped; what lasts is the
+/// project file [`Session::save_to`] writes and [`Session::open_project`]
+/// reads (see [`project`]).
 pub struct Session {
     conn: Arc<Mutex<rusqlite::Connection>>,
     path: PathBuf,
@@ -63,13 +71,154 @@ impl Session {
         }
     }
 
-    /// A session with nothing in it yet, for traffic that arrives live.
+    /// Open a file of any kind purdungeon reads as a fresh session: a
+    /// capture, a scan result, a neighbour table or an inventory. What the
+    /// file is comes from its content (see [`formats::detect`]).
+    pub fn open(
+        path: &Path,
+        progress: &AtomicU64,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<(Self, Imported), CoreError> {
+        // Detect first: a file that is not understood must not cost a
+        // database.
+        formats::detect(path)?;
+        let session = Self::empty()?;
+        let imported = session.add(path, progress, on_stage)?;
+        Ok((session, imported))
+    }
+
+    /// Stitch a file of any kind purdungeon reads into this session, then
+    /// re-run the analysis over the whole. A capture adds traffic; anything
+    /// else adds what it knows about devices, matched to the ones already
+    /// here, and never a conversation.
+    pub fn add(
+        &self,
+        path: &Path,
+        progress: &AtomicU64,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<Imported, CoreError> {
+        let format = formats::detect(path)?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        on_stage(ImportStage::ReadingPackets);
+        let imported = if format.kind() == formats::SourceKind::Capture {
+            ingest::pcap::append_capture(path, &mut conn, progress)?
+        } else {
+            ingest::survey::import(path, format, &mut conn, progress)?
+        };
+        Self::analyse(&mut conn, on_stage)?;
+        Ok(imported)
+    }
+
+    /// The analysis in one transaction, so a query between its steps never
+    /// sees the findings or questions half rebuilt.
+    fn analyse(
+        conn: &mut rusqlite::Connection,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<(), CoreError> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        analysis::run(&tx, on_stage)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A session with nothing in it yet: a new project, or one for traffic
+    /// that arrives live.
     pub fn empty() -> Result<Self, CoreError> {
         let (conn, db_path) = store::schema::init_db()?;
+        let created = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        store::settings::set(&conn, store::settings::CREATED, &created.to_string())?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: db_path,
         })
+    }
+
+    /// Open a project file. The session works on a copy: the file itself is
+    /// only ever replaced whole, by [`save_to`](Self::save_to).
+    pub fn open_project(path: &Path) -> Result<Self, CoreError> {
+        let (conn, db_path) = project::open(path)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path: db_path,
+        })
+    }
+
+    /// Write the session to `path` as a project file: everything needed to
+    /// open it again as it is now, on this machine or another. A file
+    /// already there is replaced in one step, so it is never left half
+    /// written.
+    pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
+        self.with_conn(|c| project::save(c, path))
+    }
+
+    pub fn settings(&self) -> Result<Settings, CoreError> {
+        self.with_conn(store::settings::load)
+    }
+
+    /// Store the project's settings, tidied, and return them as stored.
+    /// Declaring or renaming a network changes where devices are placed and
+    /// which count as outside, so the analysis runs again when the networks
+    /// changed.
+    pub fn set_settings(&self, settings: Settings) -> Result<Settings, CoreError> {
+        let settings = store::settings::normalize(settings)?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let before = store::settings::load(&conn)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        store::settings::save(&tx, &settings)?;
+        if before.networks != settings.networks {
+            analysis::run(&tx, &|_| {})?;
+        }
+        tx.commit()?;
+        Ok(settings)
+    }
+
+    /// How much is in the project.
+    pub fn summary(&self) -> Result<ProjectSummary, CoreError> {
+        self.with_conn(store::queries::get_summary)
+    }
+
+    /// The networks devices sit in, in address order.
+    pub fn networks(&self) -> Result<Vec<NetworkInfo>, CoreError> {
+        self.with_conn(analysis::networks::list)
+    }
+
+    /// Take a file or a finished live run out of the project, with
+    /// everything only it contributed, and re-derive the rest.
+    pub fn remove_source(
+        &self,
+        id: i64,
+        on_stage: &(dyn Fn(ImportStage) + Send + Sync),
+    ) -> Result<(), CoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        store::sources::remove(&tx, id)?;
+        analysis::run(&tx, on_stage)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put the project's files in the order given (source ids). The order
+    /// is the user's own: it is how the list reads, and it is kept.
+    pub fn reorder_sources(&self, ids: &[i64]) -> Result<(), CoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        store::sources::reorder(&tx, ids)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// A writer that folds batches of live frames into this session. The
@@ -135,13 +284,21 @@ impl Session {
         self.with_conn(|c| store::queries::get_host_detail(c, host_id))
     }
 
-    pub fn save_node_position(&self, host_id: i64, x: f64, y: f64) -> Result<(), CoreError> {
-        self.with_conn(|c| store::queries::save_node_position(c, host_id, x, y))
+    /// Remember where the user put a device in one view of the canvas.
+    pub fn save_node_position(
+        &self,
+        host_id: i64,
+        layout: ViewMode,
+        x: f64,
+        y: f64,
+    ) -> Result<(), CoreError> {
+        self.with_conn(|c| store::queries::save_node_position(c, host_id, layout, x, y))
     }
 
-    /// Saved `(host_id, x, y)` canvas positions for nodes the user has moved.
-    pub fn node_positions(&self) -> Result<Vec<(i64, f64, f64)>, CoreError> {
-        self.with_conn(store::queries::get_node_positions)
+    /// Saved `(host_id, x, y)` canvas positions for nodes the user has
+    /// moved in one view.
+    pub fn node_positions(&self, layout: ViewMode) -> Result<Vec<(i64, f64, f64)>, CoreError> {
+        self.with_conn(|c| store::queries::get_node_positions(c, layout))
     }
 
     pub fn findings(&self) -> Result<Vec<Finding>, CoreError> {
@@ -162,6 +319,38 @@ impl Session {
 
     pub fn set_level_override(&self, host_id: i64, level: Option<i64>) -> Result<(), CoreError> {
         self.with_conn(|c| store::queries::set_level_override(c, host_id, level))
+    }
+
+    /// Every file and live run stitched into the session, in the user's
+    /// order.
+    pub fn sources(&self) -> Result<Vec<SourceInfo>, CoreError> {
+        self.with_conn(store::sources::list)
+    }
+
+    /// Links between devices that are neighbours on a route a scan traced.
+    /// Topology, not traffic.
+    pub fn route_links(&self) -> Result<Vec<RouteLink>, CoreError> {
+        self.with_conn(store::queries::get_route_links)
+    }
+
+    /// The choices the files leave open, each with its default in force.
+    pub fn questions(&self) -> Result<Vec<Question>, CoreError> {
+        self.with_conn(store::queries::get_questions)
+    }
+
+    /// Answer a question by its key with one of its option ids, apply the
+    /// answer, and re-run the analysis. One transaction: an answer either
+    /// takes effect whole or not at all.
+    pub fn answer_question(&self, key: &str, choice: &str) -> Result<(), CoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        analysis::questions::answer(&tx, key, choice)?;
+        analysis::run(&tx, &|_| {})?;
+        tx.commit()?;
+        Ok(())
     }
 }
 

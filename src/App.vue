@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen } from '@tauri-apps/api/event'
 import { useAppStore } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useCaptureStore } from '@/stores/capture'
+import { useTimelineStore } from '@/stores/timeline'
 import { useTauri } from '@/composables/useTauri'
 import { useLiveCapture } from '@/composables/useLiveCapture'
 import FileDropZone from '@/components/FileDropZone.vue'
@@ -17,20 +18,35 @@ import LinkDetailPanel from '@/components/LinkDetailPanel.vue'
 import SearchBar from '@/components/SearchBar.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import FindingsPanel from '@/components/FindingsPanel.vue'
-import LevelLegend from '@/components/LevelLegend.vue'
+import ViewLegend from '@/components/ViewLegend.vue'
 import LoadingOverlay from '@/components/LoadingOverlay.vue'
 import ImportCard from '@/components/ImportCard.vue'
 import CaptureView from '@/components/capture/CaptureView.vue'
+import ProjectSettings from '@/components/ProjectSettings.vue'
 import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, DETAIL_PANEL_WIDTH } from '@/ui/layout'
 
 const appStore = useAppStore()
 const topology = useTopologyStore()
 const captureStore = useCaptureStore()
-const { loadFiles, initialCaptures } = useTauri()
+const timeline = useTimelineStore()
+const { loadFiles, initialCaptures, updateSettings, refreshProject, refreshView, adoptSettings } =
+  useTauri()
 useLiveCapture()
 
-const hasSession = computed(() => appStore.sessionName !== null)
+const hasSession = computed(() => appStore.hasProject)
+// A project with nothing in it yet shows where to drop files, under its own
+// header, rather than an empty canvas.
+const emptyProject = computed(
+  () =>
+    hasSession.value &&
+    appStore.files.length === 0 &&
+    topology.nodes.length === 0 &&
+    !captureStore.running,
+)
 const onTopology = computed(() => appStore.activeView === 'topology')
+// The timeline is traffic over time. A session of scans and tables alone has
+// none, and an empty track would only suggest something is missing.
+const hasTraffic = computed(() => timeline.fullRange.end > timeline.fullRange.start)
 
 // A detail panel sits on the right; the legend tucks in beside it when open.
 const panelOpen = computed(
@@ -53,7 +69,9 @@ const legendRight = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 
 const showOverlay = computed(
   () =>
     appStore.freshBatch ||
-    (!hasSession.value && (appStore.jobs.length > 0 || appStore.error !== null)),
+    // A drop with nothing readable in it says so whatever is open.
+    appStore.error !== null ||
+    (!hasSession.value && appStore.jobs.length > 0),
 )
 const showImportCard = computed(
   () => !appStore.freshBatch && hasSession.value && appStore.jobs.length > 0,
@@ -65,12 +83,26 @@ function onKeydown(e: KeyboardEvent) {
   else captureStore.selectedNo = null
 }
 
-// Dropping captures works anywhere, anytime: on an empty window the first one
-// starts the session, over a loaded view they stitch in, and during a batch
-// they join the queue. While an interface feeds the session the backend
+// Dropping files or folders works anywhere, anytime: on an empty window the
+// first one starts the session, over a loaded view they stitch in, and during
+// a batch they join the queue. While an interface feeds the session the backend
 // refuses the file, and the drop hint says so first.
 let unlistenDrop: (() => void) | null = null
 let unlistenOpen: (() => void) | null = null
+let unlistenSaved: (() => void) | null = null
+
+// The view the canvas is in and whether routes are drawn belong to the
+// project: changing either is remembered, so it opens the way it was left.
+watch(
+  () => [topology.viewMode, topology.showRoutes] as const,
+  ([view, showRoutes]) => {
+    const settings = appStore.project?.settings
+    if (!settings || (settings.view === view && settings.show_routes === showRoutes)) return
+    updateSettings({ ...settings, view, show_routes: showRoutes }).catch((e) =>
+      console.warn('could not store the view', e),
+    )
+  },
+)
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
@@ -86,10 +118,24 @@ onMounted(async () => {
     }
   })
 
-  // Captures also arrive from the command line and from the OS (a double-
+  // Files also arrive from the command line and from the OS (a double-
   // clicked file, "Open with"). Listen first, then drain what queued up before
   // the window was ready, so nothing falls in the gap between the two.
   unlistenOpen = await listen<string[]>('open-captures', (event) => loadFiles(event.payload))
+  // The backend writes the project after every change and says how it went.
+  unlistenSaved = await listen<{ ok: boolean; message: string | null }>('project-saved', (event) =>
+    appStore.noteSaved(event.payload.ok, event.payload.message),
+  )
+  // A project may already be open (the window reloaded in dev): show it.
+  try {
+    await refreshProject()
+    if (appStore.project) {
+      adoptSettings(appStore.project.settings)
+      await refreshView(true)
+    }
+  } catch (e) {
+    console.warn('could not restore the open project', e)
+  }
   const initial = await initialCaptures()
   if (initial.length > 0) loadFiles(initial)
 })
@@ -98,6 +144,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
   unlistenDrop?.()
   unlistenOpen?.()
+  unlistenSaved?.()
 })
 </script>
 
@@ -108,7 +155,8 @@ onUnmounted(() => {
     <!-- The topology stays mounted behind the capture tab: its Konva stage,
          pan and zoom would otherwise be rebuilt on every switch. -->
     <div v-show="onTopology" class="relative flex min-h-0 flex-1 flex-col">
-      <template v-if="hasSession">
+      <FileDropZone v-if="emptyProject" in-project />
+      <template v-else-if="hasSession">
         <div class="relative flex flex-1 overflow-hidden">
           <FindingsPanel />
           <TopologyCanvas />
@@ -127,10 +175,10 @@ onUnmounted(() => {
             <FilterBar />
           </div>
           <div class="absolute top-3 z-10" :style="{ right: legendRight }">
-            <LevelLegend />
+            <ViewLegend />
           </div>
         </div>
-        <TimelineBar />
+        <TimelineBar v-if="hasTraffic" />
         <SearchBar />
       </template>
       <FileDropZone v-else />
@@ -158,6 +206,7 @@ onUnmounted(() => {
       </div>
     </Transition>
 
+    <ProjectSettings v-if="appStore.showSettings && hasSession" />
     <LoadingOverlay v-if="showOverlay" />
     <Transition name="overlay">
       <ImportCard v-if="showImportCard" />

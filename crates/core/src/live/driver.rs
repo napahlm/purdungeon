@@ -191,12 +191,24 @@ pub fn start(
     spool_path: PathBuf,
     on_tick: Box<dyn Fn(&CaptureStatus) + Send>,
 ) -> Result<CaptureHandle, CaptureError> {
-    let (capture, promiscuous) = open(options)?;
-    let linktype = Linktype(capture.datalink());
-    if let Some(parent) = spool_path.parent() {
-        std::fs::create_dir_all(parent).map_err(crate::CoreError::from)?;
-    }
-    let spool = SpoolWriter::create(&spool_path, linktype, SNAPLEN as u32)?;
+    // Until the interface is open and the spool exists nothing has been
+    // captured: a failure here must not leave the run behind as a source.
+    let opened = open(options).and_then(|(capture, promiscuous)| {
+        let linktype = Linktype(capture.datalink());
+        if let Some(parent) = spool_path.parent() {
+            std::fs::create_dir_all(parent).map_err(crate::CoreError::from)?;
+        }
+        let spool = SpoolWriter::create(&spool_path, linktype, SNAPLEN as u32)?;
+        Ok((capture, promiscuous, linktype, spool))
+    });
+    let (capture, promiscuous, linktype, spool) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            writer.abandon();
+            return Err(error);
+        }
+    };
+    writer.name_source(&options.interface)?;
 
     let status = CaptureStatus {
         seq: 0,

@@ -1,0 +1,30 @@
+Plugin ID,CVE,CVSS v2.0 Base Score,Risk,Host,Protocol,Port,Name,Synopsis,Description,Solution,See Also,Plugin Output
+19506,,,None,192.168.10.1,tcp,0,Nessus Scan Information,This plugin displays information about the Nessus scan.,This plugin displays information about the scan itself.,n/a,,"Information about this scan : 
+
+Nessus version : 10.6.1
+Scan name : Plant floor
+Scanner IP : 192.168.10.200
+Port scanner(s) : nessus_syn_scanner 
+Scan duration : 300 sec
+"
+11219,,,None,192.168.10.1,tcp,102,Nessus SYN scanner,It is possible to determine which TCP ports are open.,"This plugin is a SYN 'half-open' port scanner, with commas.",Protect your target with an IP filter.,,Port 102/tcp was found to be open
+11219,,,None,192.168.10.1,tcp,502,Nessus SYN scanner,It is possible to determine which TCP ports are open.,This plugin is a SYN 'half-open' port scanner.,Protect your target with an IP filter.,,Port 502/tcp was found to be open
+99999,CVE-0000-0000,7.5,High,192.168.10.1,tcp,80,Example High Severity Finding,A finding.,Only the port it was found on is read.,Upgrade.,,Not kept.
+35716,,,None,192.168.10.1,tcp,0,Ethernet Card Manufacturer Detection,The manufacturer can be identified from the Ethernet OUI.,Each ethernet MAC address starts with a 24-bit OUI.,n/a,,"
+The following card manufacturers were identified :
+
+00:1B:1B:44:55:66 : Siemens AG
+"
+10800,,,None,192.168.10.2,udp,161,SNMP Query System Information Disclosure,The System Information of the remote host can be obtained via SNMP.,It is possible to obtain the system information about the remote host.,Disable the SNMP service if you do not use it.,,"System information :
+ sysDescr     : Hirschmann Rail Switch RS20 & firmware 09.0.04
+ sysObjectID  : 1.3.6.1.4.1.248.14.10.2
+ sysName      : SW-CORE
+ sysLocation  : Cabinet A3
+"
+11936,,,None,192.168.10.50,tcp,0,OS Identification,It is possible to guess the remote operating system.,"Using a combination of remote probes, it is possible to guess the name of the remote operating system.",n/a,,"
+Remote operating system : Microsoft Windows 10 Enterprise
+Confidence level : 99
+Method : SMB
+"
+11011,,,None,192.168.10.50,tcp,445,Microsoft Windows SMB Service Detection,A file / print sharing service is listening on the remote host.,The remote service understands the CIFS or SMB protocol.,n/a,,A CIFS server is running on this port.
+10144,,,None,hist01.plant.example,tcp,1433,Microsoft SQL Server TCP/IP Listener Detection,A database server is listening on the remote port.,The remote host is running MSSQL.,Restrict access to the database to allowed IPs only.,,The remote SQL Server version is 15.0.2000.0.
