@@ -180,6 +180,74 @@ pub fn icmpv6_echo(
 }
 
 /// An IPv4 packet carrying an arbitrary protocol number (IGMP, VRRP, GRE…).
+/// An `ICMPv6` message of any type. `rest` is the four octets after the
+/// checksum, `body` what follows them. Hop limit 255, as Neighbor Discovery
+/// requires.
+pub fn icmpv6_message(
+    src_mac: [u8; 6],
+    dst_mac: [u8; 6],
+    src_ip: [u8; 16],
+    dst_ip: [u8; 16],
+    kind: u8,
+    rest: [u8; 4],
+    body: &[u8],
+) -> Vec<u8> {
+    let builder = PacketBuilder::ethernet2(src_mac, dst_mac)
+        .ipv6(src_ip, dst_ip, 255)
+        .icmpv6_raw(kind, 0, rest);
+    let mut out = Vec::with_capacity(builder.size(body.len()));
+    builder.write(&mut out, body).unwrap();
+    out
+}
+
+/// The all-nodes group and the MAC frames to it carry.
+pub const ALL_NODES: [u8; 16] = [0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+pub const ALL_NODES_MAC: [u8; 6] = [0x33, 0x33, 0, 0, 0, 1];
+
+/// A router advertisement announcing `prefix/length` as on-link, with the
+/// router's own MAC in it.
+pub fn router_advertisement(
+    router_mac: [u8; 6],
+    router_ip: [u8; 16],
+    prefix: [u8; 16],
+    length: u8,
+) -> Vec<u8> {
+    // Reachable time and retransmission timer, then the options.
+    let mut body = vec![0u8; 8];
+    body.extend_from_slice(&[1, 1]);
+    body.extend_from_slice(&router_mac);
+    // Prefix information: on-link and autonomous, lifetimes, reserved.
+    body.extend_from_slice(&[3, 4, length, 0xc0]);
+    body.extend_from_slice(&[0; 12]);
+    body.extend_from_slice(&prefix);
+    // Hop limit 64, no flags, router lifetime 1800 s.
+    icmpv6_message(
+        router_mac,
+        ALL_NODES_MAC,
+        router_ip,
+        ALL_NODES,
+        134,
+        [64, 0, 7, 8],
+        &body,
+    )
+}
+
+/// An unsolicited neighbour advertisement: `address` is at `mac`.
+pub fn neighbor_advertisement(mac: [u8; 6], address: [u8; 16]) -> Vec<u8> {
+    let mut body = address.to_vec();
+    body.extend_from_slice(&[2, 1]);
+    body.extend_from_slice(&mac);
+    icmpv6_message(
+        mac,
+        ALL_NODES_MAC,
+        address,
+        ALL_NODES,
+        136,
+        [0x20, 0, 0, 0],
+        &body,
+    )
+}
+
 pub fn ip_proto_packet(
     src_mac: [u8; 6],
     dst_mac: [u8; 6],

@@ -116,13 +116,6 @@
       "link_protocols": ""
     },
     {
-      "ip": "fe80::1",
-      "mac": "00:0c:29:aa:bb:cc",
-      "vendor": "VMware",
-      "hostname": null,
-      "link_protocols": ""
-    },
-    {
       "ip": "fe80::2",
       "mac": "00:1b:1b:44:55:66",
       "vendor": "Siemens",

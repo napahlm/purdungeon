@@ -45,6 +45,11 @@ impl Cidr {
         ip.is_ipv4() == self.network.is_ipv4() && Self::new(ip, self.length) == Some(*self)
     }
 
+    #[must_use]
+    pub fn is_ipv4(&self) -> bool {
+        self.network.is_ipv4()
+    }
+
     /// How many leading bits the network fixes. Longer is more specific.
     #[must_use]
     pub fn length(&self) -> u8 {

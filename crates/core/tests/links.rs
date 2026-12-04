@@ -1,0 +1,431 @@
+//! One device per interface and one network per link: what a capture of a
+//! dual-stack network must come out as, whichever way it is read.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
+use std::time::Duration;
+
+use common::{
+    arp_frame, import_bytes, neighbor_advertisement, read_request, router_advertisement,
+    tcp6_packet, tcp_packet, udp6_packet, write_pcap, BASE_TS, HMI_MAC, PLC_MAC, SCADA_MAC,
+    SWITCH_MAC,
+};
+use purdungeon_core::ingest::Linktype;
+use purdungeon_core::live::OwnedFrame;
+use purdungeon_core::types::Host;
+use purdungeon_core::Session;
+
+const ROUTER_MAC: [u8; 6] = SWITCH_MAC;
+const LAPTOP_MAC: [u8; 6] = SCADA_MAC;
+const PHONE_MAC: [u8; 6] = HMI_MAC;
+const GADGET_MAC: [u8; 6] = PLC_MAC;
+
+const ROUTER: [u8; 4] = [10, 10, 10, 1];
+const LAPTOP: [u8; 4] = [10, 10, 10, 23];
+const PHONE: [u8; 4] = [10, 10, 10, 40];
+const WEB: [u8; 4] = [93, 184, 216, 34];
+
+fn v6(text: &str) -> [u8; 16] {
+    text.parse::<Ipv6Addr>().unwrap().octets()
+}
+
+/// A home or office network as a laptop on it would capture it: a router,
+/// the laptop and a phone with both IPv4 and IPv6, a gadget that only
+/// speaks IPv6, and two addresses out on the Internet.
+fn dual_stack_capture() -> Vec<(f64, Vec<u8>)> {
+    let mdns_group = v6("ff02::fb");
+    let mdns_mac = [0x33, 0x33, 0, 0, 0, 0xfb];
+    let mdns = |mac: [u8; 6], from: &str| {
+        udp6_packet(mac, mdns_mac, v6(from), mdns_group, 5353, 5353, &[0; 12])
+    };
+    let prefix = v6("2001:db8:10::");
+    let cloud = v6("2606:4700::1111");
+    let frames = vec![
+        // Who has which IPv4 address.
+        arp_frame(true, (ROUTER, ROUTER_MAC), (LAPTOP, LAPTOP_MAC), None),
+        arp_frame(false, (LAPTOP, LAPTOP_MAC), (ROUTER, [0; 6]), None),
+        arp_frame(false, (PHONE, PHONE_MAC), (ROUTER, [0; 6]), None),
+        // Everyone announces itself from its link-local address.
+        mdns(LAPTOP_MAC, "fe80::23"),
+        mdns(PHONE_MAC, "fe80::40"),
+        mdns(GADGET_MAC, "fe80::50"),
+        // The router says which IPv6 range is on this link, and the laptop
+        // advertises its global address.
+        router_advertisement(ROUTER_MAC, v6("fe80::1"), prefix, 64),
+        neighbor_advertisement(LAPTOP_MAC, v6("2001:db8:10::23")),
+        // Out to the Internet, over IPv4 and IPv6, through the router.
+        tcp_packet(LAPTOP_MAC, ROUTER_MAC, LAPTOP, WEB, 50_000, 443, &[1]),
+        tcp_packet(ROUTER_MAC, LAPTOP_MAC, WEB, LAPTOP, 443, 50_000, &[2]),
+        tcp6_packet(
+            LAPTOP_MAC,
+            ROUTER_MAC,
+            v6("2001:db8:10::23"),
+            cloud,
+            50_001,
+            443,
+            &[3],
+        ),
+        tcp6_packet(
+            ROUTER_MAC,
+            LAPTOP_MAC,
+            cloud,
+            v6("2001:db8:10::23"),
+            443,
+            50_001,
+            &[4],
+        ),
+        tcp6_packet(
+            GADGET_MAC,
+            ROUTER_MAC,
+            v6("2001:db8:10::50"),
+            cloud,
+            50_002,
+            443,
+            &[5],
+        ),
+        // And to a neighbour.
+        tcp_packet(
+            LAPTOP_MAC,
+            PHONE_MAC,
+            LAPTOP,
+            PHONE,
+            50_003,
+            502,
+            &read_request(1),
+        ),
+    ];
+    frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, frame)| (BASE_TS + i as f64, frame))
+        .collect()
+}
+
+/// The devices a person would count, by the address each goes by.
+fn devices(session: &Session) -> BTreeMap<String, Host> {
+    session
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .filter(|h| h.role != "broadcast")
+        .map(|h| {
+            (
+                h.ip_address
+                    .clone()
+                    .unwrap_or_else(|| h.mac_address.clone()),
+                h,
+            )
+        })
+        .collect()
+}
+
+fn check_dual_stack(session: &Session) {
+    let devices = devices(session);
+    let addresses: Vec<&str> = devices.keys().map(String::as_str).collect();
+    // Four devices on the site and two addresses outside it: not one row
+    // per address.
+    assert_eq!(
+        addresses,
+        [
+            "10.10.10.1",
+            "10.10.10.23",
+            "10.10.10.40",
+            "2001:db8:10::50",
+            "2606:4700::1111",
+            "93.184.216.34"
+        ]
+    );
+    let further = |address: &str| devices[address].addresses.clone();
+    assert_eq!(further("10.10.10.1"), ["fe80::1"]);
+    assert_eq!(further("10.10.10.23"), ["2001:db8:10::23", "fe80::23"]);
+    assert_eq!(further("10.10.10.40"), ["fe80::40"]);
+    assert_eq!(further("2001:db8:10::50"), ["fe80::50"]);
+
+    // One link, known by its IPv4 range, with the IPv6 prefix beside it.
+    // The link-local range is nobody's network.
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "10.10.10.0/24");
+    assert_eq!(networks[0].also, ["2001:db8:10::/64"]);
+    assert_eq!(networks[0].devices, 4);
+    for address in [
+        "10.10.10.1",
+        "10.10.10.23",
+        "10.10.10.40",
+        "2001:db8:10::50",
+    ] {
+        let device = &devices[address];
+        assert_eq!(device.networks, ["10.10.10.0/24"], "{address}");
+        assert!(!device.is_external, "{address}");
+        assert_eq!(device.via, None, "{address}");
+    }
+
+    // The router is the one way out, and the only device that leads
+    // anywhere. A device's own IPv6 address is not something it routes to.
+    let router = &devices["10.10.10.1"];
+    assert_eq!(router.gateway_to, ["external"]);
+    for address in ["10.10.10.23", "10.10.10.40", "2001:db8:10::50"] {
+        assert_eq!(devices[address].gateway_to.len(), 0, "{address}");
+    }
+    for address in ["2606:4700::1111", "93.184.216.34"] {
+        let outside = &devices[address];
+        assert!(outside.is_external, "{address}");
+        assert_eq!(outside.network, None, "{address}");
+        assert_eq!(outside.via, Some(router.id), "{address}");
+    }
+
+    // The laptop's conversations are its own whichever address it used.
+    let laptop = devices["10.10.10.23"].id;
+    let talks = session
+        .connections()
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.src_host_id == laptop)
+        .count();
+    // ARP is not a conversation. Its mDNS announcement, its neighbour
+    // advertisement, two out to the Internet and one to the phone are.
+    assert_eq!(talks, 5);
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The capture is also kept as a file, for the `dump` example and for the
+/// project fixture below. It must stay what its builder writes.
+#[test]
+fn the_dual_stack_capture_is_what_its_builder_writes() {
+    let path = fixture("links/dual-stack.pcap");
+    let bytes = write_pcap(&dual_stack_capture());
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+        return;
+    }
+    let committed = std::fs::read(&path)
+        .unwrap_or_else(|_| panic!("missing {}; run `just golden-update`", path.display()));
+    assert!(
+        committed == bytes,
+        "{} no longer matches dual_stack_capture(); run `just golden-update`",
+        path.display()
+    );
+}
+
+/// A project saved before devices were joined across IPv4 and IPv6 (schema
+/// version 2) held this network as eleven rows in two networks, with three
+/// of its devices drawn as routers to the IPv6 one. Opened now, the join is
+/// worked out again from what the project holds: every link-local address
+/// goes to its device and the false routers are gone. What that version
+/// never wrote down (who advertised which global address) cannot be
+/// recovered from the project, so those two addresses stay outside until
+/// the capture is added again.
+#[test]
+fn an_older_project_of_a_dual_stack_network_is_joined_when_opened() {
+    let session = Session::open_project(&fixture("projects/v2-dual-stack.purdungeon")).unwrap();
+    let devices = devices(&session);
+    let addresses: Vec<&str> = devices.keys().map(String::as_str).collect();
+    assert_eq!(
+        addresses,
+        [
+            "10.10.10.1",
+            "10.10.10.23",
+            "10.10.10.40",
+            "2001:db8:10::23",
+            "2001:db8:10::50",
+            "2606:4700::1111",
+            "93.184.216.34",
+            "fe80::50"
+        ]
+    );
+    assert_eq!(devices["10.10.10.23"].addresses, ["fe80::23"]);
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "10.10.10.0/24");
+    let routers: Vec<&str> = devices
+        .iter()
+        .filter(|(_, d)| !d.gateway_to.is_empty())
+        .map(|(address, _)| address.as_str())
+        .collect();
+    assert_eq!(routers, ["10.10.10.1"]);
+    for stray in ["2001:db8:10::23", "2001:db8:10::50"] {
+        assert!(devices[stray].is_external, "{stray}");
+        assert_eq!(devices[stray].via, None, "{stray}");
+    }
+}
+
+/// Read from a file, a dual-stack network is one link of whole devices.
+#[test]
+fn a_dual_stack_capture_is_one_link_of_whole_devices() {
+    let (session, result) = import_bytes("dual-stack", &write_pcap(&dual_stack_capture())).unwrap();
+    assert_eq!(result.packet_count, 14);
+    check_dual_stack(&session);
+}
+
+/// Captured live it comes out the same, although the rows are joined while
+/// frames are still arriving: no packet is lost or counted twice when the
+/// capture's own picture of the devices is read again.
+#[test]
+fn a_dual_stack_network_captured_live_comes_out_the_same() {
+    let frames = dual_stack_capture();
+    let (from_file, _) = import_bytes("dual-stack-file", &write_pcap(&frames)).unwrap();
+
+    let session = Session::empty().unwrap();
+    // Analyse after every batch, so devices are joined as early as the
+    // evidence allows and the frames after that land on joined rows.
+    let mut writer = session
+        .live_writer(0.0)
+        .unwrap()
+        .with_min_analysis_interval(Duration::ZERO);
+    for batch in frames.chunks(2) {
+        let owned: Vec<OwnedFrame> = batch
+            .iter()
+            .map(|(timestamp, data)| OwnedFrame {
+                timestamp: *timestamp,
+                orig_len: data.len() as u32,
+                data: data.clone(),
+            })
+            .collect();
+        let clock = owned.last().map_or(0.0, |f| f.timestamp);
+        writer
+            .commit_batch(Linktype::ETHERNET, &owned, clock)
+            .unwrap();
+    }
+    let result = writer.finish().unwrap();
+    assert_eq!(result.packet_count, 14);
+    check_dual_stack(&session);
+
+    let totals = |session: &Session| {
+        let connections = session.connections().unwrap();
+        (
+            connections.len(),
+            connections.iter().map(|c| c.packet_count).sum::<i64>(),
+            connections.iter().map(|c| c.byte_count).sum::<i64>(),
+        )
+    };
+    assert_eq!(totals(&session), totals(&from_file));
+}
+
+/// The same network before anything says which IPv6 range is on the link:
+/// no router advertisement, no neighbour advertisement.
+fn capture_without_neighbour_discovery() -> Vec<(f64, Vec<u8>)> {
+    let mut frames = dual_stack_capture();
+    // The router advertisement and the laptop's neighbour advertisement.
+    frames.drain(6..8);
+    frames
+}
+
+/// Until something vouches for it, a device's own global IPv6 address
+/// looks like an address out on the Internet that arrives with the
+/// device's MAC. That must not turn the device into a router: it stays an
+/// address nobody is known to forward for, and the picture is incomplete
+/// rather than wrong.
+#[test]
+fn a_global_address_nobody_vouched_for_makes_no_router() {
+    let frames = capture_without_neighbour_discovery();
+    let (session, _) = import_bytes("no-nd", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+    // The gadget is known by its link-local address, on the laptop's link.
+    let gadget = &devices["fe80::50"];
+    assert_eq!(gadget.gateway_to.len(), 0);
+    assert_eq!(gadget.network.as_deref(), Some("10.10.10.0/24"));
+    let stray = &devices["2001:db8:10::50"];
+    assert!(stray.is_external);
+    assert_eq!(stray.via, None);
+    // The router still fronts an IPv4 address and IPv6 ones from elsewhere,
+    // so it is still the way out.
+    assert_eq!(devices["10.10.10.1"].gateway_to, ["external"]);
+    assert_eq!(devices["93.184.216.34"].via, Some(devices["10.10.10.1"].id));
+    // The link-local range is still nobody's network.
+    let networks = session.networks().unwrap();
+    assert_eq!(networks.len(), 1, "{networks:?}");
+    assert_eq!(networks[0].cidr, "10.10.10.0/24");
+}
+
+/// A live capture knows its own machine: the addresses the operating
+/// system lists for the interface are one device from the first frame, and
+/// that device is where the capture is taken from.
+#[test]
+fn a_live_capture_knows_its_own_machine() {
+    let session = Session::empty().unwrap();
+    let mut writer = session
+        .live_writer(0.0)
+        .unwrap()
+        .with_min_analysis_interval(Duration::ZERO);
+    writer
+        .set_local_addresses(&[
+            "10.10.10.23".into(),
+            "fe80::23".into(),
+            "2001:db8:10::23".into(),
+            // An address the machine has but never used, and one that is
+            // no address at all.
+            "2001:db8:10::beef".into(),
+            "not an address".into(),
+        ])
+        .unwrap();
+    for batch in capture_without_neighbour_discovery().chunks(3) {
+        let owned: Vec<OwnedFrame> = batch
+            .iter()
+            .map(|(timestamp, data)| OwnedFrame {
+                timestamp: *timestamp,
+                orig_len: data.len() as u32,
+                data: data.clone(),
+            })
+            .collect();
+        let clock = owned.last().map_or(0.0, |f| f.timestamp);
+        writer
+            .commit_batch(Linktype::ETHERNET, &owned, clock)
+            .unwrap();
+    }
+    writer.finish().unwrap();
+
+    let devices = devices(&session);
+    let laptop = &devices["10.10.10.23"];
+    assert_eq!(laptop.addresses, ["2001:db8:10::23", "fe80::23"]);
+    assert!(!laptop.is_external);
+    assert_eq!(laptop.networks, ["10.10.10.0/24"]);
+    assert_eq!(laptop.gateway_to.len(), 0);
+    assert!(!devices.contains_key("2001:db8:10::23"));
+    assert_eq!(
+        session.sources().unwrap()[0].vantage_host_id,
+        Some(laptop.id)
+    );
+}
+
+/// Two IPv4 addresses answered for by one MAC are a router speaking for
+/// others, or a lease that moved. A capture does not decide which, and
+/// does not make one device of them.
+#[test]
+fn two_ipv4_addresses_behind_one_mac_stay_two_devices() {
+    let other: [u8; 4] = [10, 10, 10, 2];
+    let frames = vec![
+        (
+            BASE_TS,
+            arp_frame(true, (ROUTER, ROUTER_MAC), (LAPTOP, LAPTOP_MAC), None),
+        ),
+        (
+            BASE_TS + 1.0,
+            arp_frame(true, (other, ROUTER_MAC), (LAPTOP, LAPTOP_MAC), None),
+        ),
+        (
+            BASE_TS + 2.0,
+            udp6_packet(
+                ROUTER_MAC,
+                [0x33, 0x33, 0, 0, 0, 0xfb],
+                v6("fe80::1"),
+                v6("ff02::fb"),
+                5353,
+                5353,
+                &[0; 12],
+            ),
+        ),
+    ];
+    let (session, _) = import_bytes("proxy-arp", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+    assert!(devices.contains_key("10.10.10.1"));
+    assert!(devices.contains_key("10.10.10.2"));
+    // And the link-local address is not handed to either by a coin toss.
+    assert!(devices.contains_key("fe80::1"));
+}

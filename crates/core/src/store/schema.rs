@@ -182,6 +182,30 @@ CREATE TABLE IF NOT EXISTS host_gateways (
     PRIMARY KEY (host_id, network)
 ) WITHOUT ROWID;
 
+-- Address ranges that are one link: a dual-stack network's IPv4 subnet and
+-- IPv6 prefix are one broadcast domain, and one bubble. `link` is the
+-- range the link is known by. Derived: rebuilt by every analysis run.
+CREATE TABLE IF NOT EXISTS network_links (
+    prefix TEXT PRIMARY KEY,
+    link TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- The device an address was reached through, when it was only ever seen
+-- from beyond a router (see analysis/networks.rs). Derived.
+CREATE TABLE IF NOT EXISTS host_vias (
+    host_id INTEGER PRIMARY KEY,
+    via_host_id INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- The addresses of the machine a live capture ran on, as its operating
+-- system listed them for the interface. They are one device whatever the
+-- traffic says, and it is where the capture was taken from.
+CREATE TABLE IF NOT EXISTS source_addresses (
+    source_id INTEGER NOT NULL,
+    address TEXT NOT NULL,
+    PRIMARY KEY (source_id, address)
+) WITHOUT ROWID;
+
 -- Which captures a conversation was seen in, so a file can be greyed out
 -- or hidden with the traffic only it saw.
 CREATE TABLE IF NOT EXISTS connection_sources (
@@ -307,7 +331,7 @@ pub const APPLICATION_ID: i32 = 0x5044_4E47;
 /// The layout of the tables above (`PRAGMA user_version`). Raised when a
 /// change would make an older purdungeon misread a project; a project from
 /// a newer version is refused with a message rather than opened wrongly.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Bring a project written by an older purdungeon up to the layout above.
 /// Each step takes one version to the next, so a project several versions
@@ -339,6 +363,10 @@ pub fn migrate(conn: &Connection) -> Result<bool, CoreError> {
              DELETE FROM node_positions WHERE layout = 'network';",
         )?;
     }
+    // Version 3 changed no table that holds what the user gave: it reads a
+    // dual-stack device as one device and a link as one network, which the
+    // analysis the caller runs next works out afresh. The tables it fills
+    // are created with the rest.
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(true)
 }
@@ -440,6 +468,9 @@ pub fn clear_data(conn: &Connection) -> Result<(), CoreError> {
          DELETE FROM questions;
          DELETE FROM decisions;
          DELETE FROM host_gateways;
+         DELETE FROM host_vias;
+         DELETE FROM network_links;
+         DELETE FROM source_addresses;
          DELETE FROM connection_sources;
          DELETE FROM host_marks;
          DELETE FROM highlights;

@@ -408,7 +408,7 @@ fn ip_packet(
             dst_port,
             payload,
         } => udp(&mut d, src_port, dst_port, payload, with_sections),
-        Transport::Portless => portless(&mut d, parsed),
+        Transport::Icmpv6 { .. } | Transport::Portless => portless(&mut d, parsed),
     }
     d
 }

@@ -21,8 +21,9 @@ use crate::ingest::evidence::{kind, EvidenceSink, Fact};
 use crate::ingest::frame::{self, Frame, IpFrame, Transport};
 use crate::ingest::identity::{self, DhcpFacts, L2Facts, UdpFacts};
 use crate::ingest::link::{self, LinkDecode, Macs};
+use crate::net::Cidr;
 use crate::oui;
-use crate::protocols::{arp, ip_proto, modbus};
+use crate::protocols::{arp, ip_proto, modbus, ndp};
 use crate::store::{queries, sources};
 use crate::types::{ImportResult, LinkLayerCounts, SkippedPackets};
 use crate::CoreError;
@@ -78,16 +79,38 @@ fn is_pseudo_host(ip: IpAddr) -> bool {
 #[derive(Clone, Copy)]
 enum MacSource {
     Frame,
+    /// A frame to or from a link-local address. Such an address is never
+    /// routed, so the MAC it travels with is the interface's own.
+    LinkLocal,
     Arp,
+    /// IPv6 Neighbor Discovery, which names the MAC behind an address the
+    /// way ARP does.
+    Ndp,
     Dhcp,
     Announcement(&'static str),
 }
 
 impl MacSource {
+    /// How a frame's own MAC vouches for an address: first hand when the
+    /// address cannot have come through a router.
+    fn of_frame(ip: IpAddr) -> Self {
+        let link_local = match ip {
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_unicast_link_local(),
+        };
+        if link_local {
+            Self::LinkLocal
+        } else {
+            Self::Frame
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Frame => "ethernet",
+            Self::LinkLocal => "link-local",
             Self::Arp => "arp",
+            Self::Ndp => "ndp",
             Self::Dhcp => "dhcp",
             Self::Announcement(source) => source,
         }
@@ -96,8 +119,8 @@ impl MacSource {
     fn confidence(self) -> f64 {
         match self {
             Self::Frame => 0.5,
-            Self::Arp => 0.95,
-            Self::Dhcp | Self::Announcement(_) => 0.9,
+            Self::Arp | Self::Ndp => 0.95,
+            Self::LinkLocal | Self::Dhcp | Self::Announcement(_) => 0.9,
         }
     }
 }
@@ -304,6 +327,37 @@ impl Ingester {
             preload_caches(conn, &mut state)?;
         }
         Ok(Self { state })
+    }
+
+    /// Read the hosts and flows of the session again, after something
+    /// outside this ingester changed which rows exist (the analysis joining
+    /// two rows into one device). Only to be called right after a
+    /// checkpoint, when nothing counted is waiting to be written.
+    pub fn reload(&mut self, conn: &rusqlite::Connection) -> Result<(), CoreError> {
+        let state = &mut self.state;
+        state.hosts.clear();
+        state.mac_hosts.clear();
+        state.mac_index.clear();
+        state.frame_mac_index.clear();
+        state.flows.clear();
+        state.host_total = 0;
+        preload_caches(conn, state)?;
+        // What this source already noted of each host's link-layer
+        // protocols, so the next flush adds to it instead of replacing it.
+        let mut stmt =
+            conn.prepare_cached("SELECT host_id, links FROM host_sources WHERE source_id = ?1")?;
+        let seen: HashMap<i64, u8> = stmt
+            .query_map(params![state.source_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for agg in state.hosts.values_mut().chain(state.mac_hosts.values_mut()) {
+            if let Some(&links) = seen.get(&agg.id) {
+                agg.link_seen = links;
+                agg.link_sighted = links;
+            }
+        }
+        Ok(())
     }
 
     /// Decode one capture record and fold it in. `orig_len` is the packet's
@@ -868,7 +922,7 @@ fn ingest_ip(
         Transport::Udp {
             src_port, dst_port, ..
         } => (src_port, dst_port, None),
-        Transport::Portless => (0, 0, None),
+        Transport::Icmpv6 { .. } | Transport::Portless => (0, 0, None),
     };
 
     let is_modbus_request = dst_port == modbus::MODBUS_PORT;
@@ -890,7 +944,7 @@ fn ingest_ip(
         state,
         ip.src,
         macs.src.as_ref(),
-        MacSource::Frame,
+        MacSource::of_frame(ip.src),
         0,
         timestamp,
     )?;
@@ -899,10 +953,15 @@ fn ingest_ip(
         state,
         ip.dst,
         macs.dst.as_ref(),
-        MacSource::Frame,
+        MacSource::of_frame(ip.dst),
         0,
         timestamp,
     )?;
+    if let Transport::Icmpv6 { message } = ip.transport {
+        if let Some(info) = ndp::parse(message) {
+            apply_ndp(conn, state, ip.src, src_host_id, macs.src, &info, timestamp)?;
+        }
+    }
 
     let protocol = ip_proto::name(ip.ip_proto);
     let flow_key = (src_host_id, dst_host_id, src_port, dst_port, ip.ip_proto);
@@ -954,6 +1013,57 @@ fn ingest_ip(
     }
     Ok(())
 }
+
+/// What a Neighbor Discovery message says about the link: the MAC behind
+/// its sender's address, the MAC behind the address it advertises, and, from
+/// a router, which address ranges are on the link at all.
+fn apply_ndp(
+    conn: &rusqlite::Connection,
+    state: &mut IngestState,
+    src: IpAddr,
+    src_host_id: i64,
+    frame_mac: Option<[u8; 6]>,
+    info: &ndp::NdpInfo,
+    timestamp: f64,
+) -> Result<(), CoreError> {
+    // A solicitation sent while an address is still being checked for
+    // duplicates comes from the unspecified address, which is nobody's.
+    if let Some(mac) = info.sender_mac.filter(|_| !src.is_unspecified()) {
+        upsert_host(conn, state, src, Some(&mac), MacSource::Ndp, 0, timestamp)?;
+    }
+    if let Some((target, mac)) = info.advertised {
+        // An advertisement is sent by the interface that holds the address,
+        // so without the option the frame's own MAC is the one.
+        if let Some(mac) = mac.or(frame_mac).filter(|_| !target.is_multicast()) {
+            let target = IpAddr::V6(target);
+            upsert_host(
+                conn,
+                state,
+                target,
+                Some(&mac),
+                MacSource::Ndp,
+                0,
+                timestamp,
+            )?;
+        }
+    }
+    if info.is_router {
+        let fact = Fact::new(kind::CAPABILITIES, "router", 0.9);
+        state.evidence.record(src_host_id, NDP, fact, timestamp);
+    }
+    for &(prefix, length) in &info.on_link {
+        if let Some(network) = Cidr::new(IpAddr::V6(prefix), length) {
+            let fact = Fact::new(kind::SUBNET, network.to_string(), ON_LINK_CONFIDENCE);
+            state.evidence.record(src_host_id, NDP, fact, timestamp);
+        }
+    }
+    Ok(())
+}
+
+/// The evidence source of what Neighbor Discovery said.
+const NDP: &str = "ndp";
+/// A router's own statement of what is on its link.
+const ON_LINK_CONFIDENCE: f64 = 0.95;
 
 /// DHCP facts belong to the client the exchange is about, not to the
 /// packet's sender. Until the exchange names the client's address they wait
@@ -1031,7 +1141,7 @@ fn upsert_pair(
         state,
         src,
         macs.src.as_ref(),
-        MacSource::Frame,
+        MacSource::of_frame(src),
         0,
         timestamp,
     )?;
@@ -1040,7 +1150,7 @@ fn upsert_pair(
         state,
         dst,
         macs.dst.as_ref(),
-        MacSource::Frame,
+        MacSource::of_frame(dst),
         0,
         timestamp,
     )?;
@@ -1191,12 +1301,17 @@ fn upsert_host(
     // address; it must not become evidence or an attribution target.
     if let Some(mac) = mac.filter(|_| !is_pseudo_host(ip)) {
         let index = match source {
-            MacSource::Frame => {
+            // Said by every frame, so only a change is worth recording.
+            MacSource::Frame | MacSource::LinkLocal => {
                 if agg.last_frame_mac == Some(*mac) {
                     return Ok(agg.id);
                 }
                 agg.last_frame_mac = Some(*mac);
-                frame_mac_index
+                if matches!(source, MacSource::Frame) {
+                    frame_mac_index
+                } else {
+                    mac_index
+                }
             }
             _ => mac_index,
         };

@@ -130,20 +130,6 @@
       "link_protocols": ""
     },
     {
-      "ip": "fe80::4001:ff:fe00:1",
-      "mac": "00:a0:45:6d:d3:43",
-      "vendor": "Phoenix Contact",
-      "hostname": null,
-      "link_protocols": ""
-    },
-    {
-      "ip": "fe80::8132:2f4e:e1e2:d82b",
-      "mac": "e4:11:5b:5a:d9:73",
-      "vendor": null,
-      "hostname": null,
-      "link_protocols": ""
-    },
-    {
       "ip": "ff02::2",
       "mac": "33:33:00:00:00:02",
       "vendor": null,

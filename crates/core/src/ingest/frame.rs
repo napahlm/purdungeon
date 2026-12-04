@@ -35,7 +35,11 @@ pub(crate) enum Transport<'a> {
         dst_port: u16,
         payload: &'a [u8],
     },
-    /// ICMP (v4 and v6), IGMP and every other IP protocol: a port-less flow.
+    /// `ICMPv6`: a port-less flow like the rest, kept apart because some of
+    /// its messages (Neighbor Discovery) say who is on the link. `message`
+    /// starts at the type octet.
+    Icmpv6 { message: &'a [u8] },
+    /// ICMP, IGMP and every other IP protocol: a port-less flow.
     Portless,
 }
 
@@ -175,6 +179,9 @@ fn transport<'a>(slice: Option<&TransportSlice<'a>>) -> Transport<'a> {
             src_port: udp.source_port(),
             dst_port: udp.destination_port(),
             payload: udp.payload(),
+        },
+        Some(TransportSlice::Icmpv6(icmp)) => Transport::Icmpv6 {
+            message: icmp.slice(),
         },
         _ => Transport::Portless,
     }

@@ -209,6 +209,13 @@ pub fn start(
         }
     };
     writer.name_source(&options.interface)?;
+    // What the system says this machine's own addresses on the interface
+    // are. Not knowing is no reason not to capture.
+    let own = list_interfaces()
+        .ok()
+        .and_then(|all| all.into_iter().find(|i| i.name == options.interface))
+        .map_or_else(Vec::new, |interface| interface.addresses);
+    writer.set_local_addresses(&own)?;
 
     let status = CaptureStatus {
         seq: 0,

@@ -15,11 +15,23 @@ use rusqlite::Connection;
 use crate::types::ImportStage;
 use crate::CoreError;
 
+/// What an analysis run did that its caller may have to act on.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Report {
+    /// Device rows folded into others because they turned out to be the
+    /// same interface. Anything holding host ids from before the run (a
+    /// live capture's writer) must reread them when this is not zero.
+    pub joined: usize,
+}
+
 pub fn run(
     conn: &Connection,
     on_stage: &(dyn Fn(ImportStage) + Send + Sync),
-) -> Result<(), CoreError> {
+) -> Result<Report, CoreError> {
     on_stage(ImportStage::IdentifyingDevices);
+    // One interface is one device, whatever addresses it goes by. First,
+    // so everything below sees each device once.
+    let joined = identity::join_interfaces(conn)?;
     // What the user already decided holds for whatever arrived since.
     questions::apply_decisions(conn)?;
     identity::resolve(conn)?;
@@ -39,5 +51,5 @@ pub fn run(
     findings::generate(conn)?;
     questions::generate(conn)?;
 
-    Ok(())
+    Ok(Report { joined })
 }

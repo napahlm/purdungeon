@@ -381,7 +381,11 @@ impl Default for Settings {
 /// A network devices sit in, and how purdungeon knows of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NetworkInfo {
+    /// The range the link is known by: its IPv4 subnet when it has one.
     pub cidr: String,
+    /// Other address ranges on the same link, such as the IPv6 prefix of a
+    /// dual-stack network.
+    pub also: Vec<String>,
     /// The user's name for it, when they gave one.
     pub name: Option<String>,
     /// `declared` by the user, `stated` by a file (an inventory's subnet
@@ -430,6 +434,9 @@ pub struct Host {
     /// (see `analysis::networks::gateways`); `external` stands for
     /// everything outside the site.
     pub gateway_to: Vec<String>,
+    /// The device this one is reached through, when it was only ever seen
+    /// from beyond a router: the owner of the MAC its frames carried.
+    pub via: Option<i64>,
     /// What the user set on the device itself.
     pub mark: Option<Mark>,
     /// How the device is drawn, all told (see [`Display::resolve`]).

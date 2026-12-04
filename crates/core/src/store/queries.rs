@@ -63,6 +63,7 @@ fn host_from_row(row: &rusqlite::Row) -> Result<Host, rusqlite::Error> {
         // Filled in by `decorate`, which reads them for all hosts at once.
         networks: Vec::new(),
         gateway_to: Vec::new(),
+        via: None,
         mark: None,
         display: Display::Shown,
     })
@@ -139,6 +140,10 @@ fn decorate(conn: &Connection, hosts: &mut [Host]) -> Result<(), CoreError> {
         conn,
         "SELECT host_id, network FROM host_gateways ORDER BY network",
     )?;
+    let vias: HashMap<i64, i64> = conn
+        .prepare("SELECT host_id, via_host_id FROM host_vias")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     let marks = per_host(conn, "SELECT host_id, display FROM host_marks")?;
     let sources = source_display(
         conn,
@@ -154,6 +159,7 @@ fn decorate(conn: &Connection, hosts: &mut [Host]) -> Result<(), CoreError> {
             }
         }
         host.gateway_to = gateways.remove(&host.id).unwrap_or_default();
+        host.via = vias.get(&host.id).copied();
         host.mark = marks
             .get(&host.id)
             .and_then(|mark| mark.first())

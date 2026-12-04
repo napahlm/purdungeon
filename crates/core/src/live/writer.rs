@@ -119,6 +119,24 @@ impl LiveWriter {
         Ok(())
     }
 
+    /// Tell the session which addresses the capturing machine has on the
+    /// interface, as its operating system lists them. They are one device,
+    /// and that device is where the capture is taken from: known for
+    /// certain, where traffic alone would take a while to show it.
+    pub fn set_local_addresses(&self, addresses: &[String]) -> Result<(), CoreError> {
+        let guard = lock(&self.conn)?;
+        let mut insert = guard.prepare_cached(
+            "INSERT OR IGNORE INTO source_addresses (source_id, address) VALUES (?1, ?2)",
+        )?;
+        for address in addresses {
+            // Written the way hosts are, so the two compare as text.
+            if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+                insert.execute(rusqlite::params![self.source_id, ip.to_string()])?;
+            }
+        }
+        Ok(())
+    }
+
     /// The capture never started: take its source back out of the session.
     pub fn abandon(self) {
         if let Ok(guard) = lock(&self.conn) {
@@ -201,11 +219,18 @@ impl LiveWriter {
 
     /// The analysis runs inside a transaction so a reader never sees the
     /// findings table between its delete and its reinsert.
-    fn run_analysis(&self) -> Result<Duration, CoreError> {
+    fn run_analysis(&mut self) -> Result<Duration, CoreError> {
         let started = Instant::now();
         let mut guard = lock(&self.conn)?;
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        analysis::run(&tx, &|_| {})?;
+        let report = analysis::run(&tx, &|_| {})?;
+        // The analysis found two rows to be one device and folded them. The
+        // ingester's own picture of the hosts and flows names rows that are
+        // gone; everything it had pending was written by the checkpoint
+        // just before, so it can simply be read again.
+        if report.joined > 0 {
+            self.ingester.reload(&tx)?;
+        }
         tx.commit()?;
         Ok(started.elapsed())
     }

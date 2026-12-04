@@ -237,7 +237,14 @@ pub fn build_profiles(conn: &Connection) -> Result<HashMap<i64, HostProfile>, Co
         .collect::<Result<Vec<_>, _>>()?;
     // A range the user declared is inside the site, whatever it looks
     // like: plants do run on public addresses that never reach the Internet.
-    let declared = settings::declared_networks(conn)?;
+    // So is one a router announced as being on its own link, which is how a
+    // device's global IPv6 address is told from something on the Internet.
+    let mut declared = settings::declared_networks(conn)?;
+    declared.extend(
+        super::networks::on_link(conn)?
+            .into_iter()
+            .map(|range| (range, String::new())),
+    );
     for (id, ip, vendor, link_protocols, hostname) in hosts {
         let p = profiles.entry(id).or_default();
         p.declared_inside = ip

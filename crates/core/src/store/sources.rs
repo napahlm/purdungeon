@@ -311,6 +311,10 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
         )?;
     }
     conn.execute("DELETE FROM sources WHERE id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM source_addresses WHERE source_id = ?1",
+        params![id],
+    )?;
     // Answers about the file itself have nothing left to be about.
     conn.execute(
         "DELETE FROM decisions WHERE key IN (?1, ?2)",

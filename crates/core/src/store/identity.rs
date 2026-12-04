@@ -204,6 +204,52 @@ pub fn merge_hosts(conn: &Connection, keep: i64, absorb: i64) -> Result<(), Core
            AND value = (SELECT ip_address FROM hosts WHERE id = ?1)",
         params![keep, kind::ADDRESS],
     )?;
+    fold_twin_connections(conn, keep)
+}
+
+/// After two devices became one, two conversation rows can describe the
+/// same conversation (same ends, ports and protocol). Fold each such pair
+/// into the older row: its packets and events move, its counts add up.
+fn fold_twin_connections(conn: &Connection, host: i64) -> Result<(), CoreError> {
+    let twins: Vec<(i64, i64)> = conn
+        .prepare(
+            "SELECT b.id, MIN(a.id) FROM connections a
+             JOIN connections b
+               ON b.src_host_id = a.src_host_id AND b.dst_host_id = a.dst_host_id
+              AND b.src_port = a.src_port AND b.dst_port = a.dst_port
+              AND b.protocol = a.protocol AND b.id > a.id
+             WHERE a.src_host_id = ?1 OR a.dst_host_id = ?1
+             GROUP BY b.id",
+        )?
+        .query_map(params![host], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (twin, into) in twins {
+        conn.execute(
+            "UPDATE connections SET
+                packet_count = packet_count + t.packet_count,
+                byte_count = byte_count + t.byte_count,
+                first_seen = MIN(connections.first_seen, t.first_seen),
+                last_seen = MAX(connections.last_seen, t.last_seen),
+                app_protocol = COALESCE(connections.app_protocol, t.app_protocol),
+                vlan_id = COALESCE(connections.vlan_id, t.vlan_id)
+             FROM (SELECT * FROM connections WHERE id = ?2) AS t
+             WHERE connections.id = ?1",
+            params![into, twin],
+        )?;
+        for statement in [
+            "UPDATE packets SET connection_id = ?1 WHERE connection_id = ?2",
+            "UPDATE modbus_events SET connection_id = ?1 WHERE connection_id = ?2",
+            "INSERT OR IGNORE INTO connection_sources (connection_id, source_id)
+               SELECT ?1, source_id FROM connection_sources WHERE connection_id = ?2",
+        ] {
+            conn.execute(statement, params![into, twin])?;
+        }
+        conn.execute(
+            "DELETE FROM connection_sources WHERE connection_id = ?1",
+            params![twin],
+        )?;
+        conn.execute("DELETE FROM connections WHERE id = ?1", params![twin])?;
+    }
     Ok(())
 }
 

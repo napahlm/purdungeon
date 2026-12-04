@@ -6,4 +6,5 @@ pub mod ip_proto;
 pub mod lldp;
 pub mod modbus;
 pub mod nbns;
+pub mod ndp;
 pub mod snmp;
