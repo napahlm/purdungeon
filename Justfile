@@ -35,7 +35,7 @@ fetch-corpus:
 
 # Rewrite the golden snapshots after an intended behaviour change, then review the diff.
 golden-update:
-    UPDATE_GOLDEN=1 cargo test -p purdungeon-core --test golden --test links
+    UPDATE_GOLDEN=1 cargo test -p purdungeon-core --test golden --test links --test sources
 
 # Check the fetched corpus against its committed snapshots (release build: the files are large).
 golden-corpus:

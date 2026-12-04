@@ -69,6 +69,10 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
 15. **Has settings of its own, and a panel for the feel of the canvas.** App settings (the project menu, the start screen, or Cmd+, and Ctrl+,) belong to the person and the computer, not to a project: how scrolling is read (worked out from the input, always as a trackpad, or always as a mouse wheel), how fast the view pans and zooms, and whether things animate.
     The physics panel floats on the canvas with a slider for every number of the bubble layout (spacing, gaps, damping, pulls), applied as it is moved, with Shake to watch the layout settle again, a reset for each number and for all, and Copy values to hand a feel you like to whoever maintains the defaults.
     The same panel has an input readout: the last scroll and pinch events exactly as the webview handed them over, and how each was read, to copy out when a trackpad does not behave.
+16. **Shows what scans know, on the device.** A scanned device carries the number of its open ports on a quiet plate beside its label, and a dot on its shoulder when a vulnerability scan rated something on it critical or high.
+    Its panel lists each open port with service, product, version, how sure the scanner was, which tool and file said so, and the output of the scripts run against it; and with the identity, every OS guess with its accuracy, device type, uptime, distance, and when and how it was scanned.
+    What Nessus found is there most severe first, with counts by severity, informational items and compliance checks folded away, and each finding opening to its synopsis, CVEs, CVSS, exploit availability, solution and output.
+    The Findings tab sums it up in a few lines (critical and high vulnerabilities, exploits available, unsupported software), each lighting up its devices; never one line per plugin.
 
 ## What it reads
 
@@ -78,14 +82,16 @@ A file that is not understood says what it looks like and what would be read ins
 | Source | Formats | What it contributes |
 |--------|---------|---------------------|
 | Packet captures | pcap, pcapng; a live interface | Devices, conversations, identity evidence, Modbus detail. The only source of traffic. |
-| nmap | XML (`-oX`), normal (`-oN`, or a saved terminal session), grepable (`-oG`) | Addresses, MACs and vendors, hostnames, open ports with service detection, OS and device type, traced routes, where the scan ran from, and the NSE scripts that describe a device (`s7-info`, `enip-info`, `modbus-discover`, `bacnet-info`, `nbstat`, `smb-os-discovery`, `snmp-sysdescr`, ...). |
-| Nessus | `.nessus` (v2), CSV export | Addresses, MACs, names, OS and device type, open ports, SNMP system details, traced routes, the scanner's address. A finding contributes the port it was found on and nothing else. |
+| nmap | XML (`-oX`), normal (`-oN`, or a saved terminal session), grepable (`-oG`) | Addresses, MACs and vendors, hostnames, open ports with service detection, every OS guess with its accuracy, device type, uptime and distance, traced routes, where the scan ran from, and the output of every NSE script, on the port or the device it ran against (`s7-info`, `enip-info`, `modbus-discover`, `bacnet-info`, `nbstat`, `smb-os-discovery`, `snmp-sysdescr`, ...). |
+| Nessus | `.nessus` (v2), CSV export | Addresses, MACs, names, OS and device type, open ports, SNMP system details, traced routes, the scanner's address, whether it logged in. Every item of the report as a finding on its device: severity, plugin, port, CVEs, CVSS, whether an exploit exists, synopsis, description, solution and the plugin's output; compliance checks with their result. |
 | masscan | XML, JSON, list (`-oL`), grepable | Open ports, and what a banner names. |
 | ARP and neighbour tables | `arp -a` (Windows, macOS, Linux), `arp -n`, `ip neigh`, Cisco `show ip arp`, and other tables with one address and one MAC per line | Address to MAC, first hand, and the machine the table was taken on. |
 | Asset inventories | CSV, semicolon or tab separated, with or without a header row | Names, addresses, MACs, vendor, model, serial, firmware, location, and the role and Purdue level the owner assigns, which outrank what purdungeon would guess. |
 
 The three files `nmap -oA` writes are one scan: whichever arrive, in whatever order, the richest one is kept (XML over normal over grepable) and the others are recognised as the same run.
-The same file dropped twice is one source.
+The same file dropped twice is one source, and so are a `.nessus` report and the CSV export of the same scan.
+Text that has been through a chat or a report still reads: grepable output whose tabs became spaces, normal output indented as a whole.
+A file that an older purdungeon read is read again when it is dropped again, so a project gains what newer versions take from it.
 Text outputs carry the scanner's local time without a zone and are read as UTC; the XML outputs carry real timestamps.
 
 ## Install
@@ -200,8 +206,11 @@ A few decisions worth knowing:
 - **The network is worked out, the levels are a lens.** Each device's network is stored with it (declared by the user, stated by a file, or assumed from the address, in that order), so the default view needs no Purdue mapping at all.
 - **Every fact names its source.** Each capture, live run and imported file is a row in `sources`, and every sighting, piece of evidence, open port and traced hop points at the one that stated it.
   That is what lets the device panel say which tool and file a name came from, and what lets a file be taken out of the session again with everything only it contributed.
-- **Listening is not talking.** Scans write to `services` and `route_hops`, never to `connections`.
+- **Listening is not talking.** Scans write to `services`, `route_hops` and the scan tables, never to `connections`.
   The golden tests pin that importing a scan leaves the conversation count where it was.
+- **A report's text is kept once.** A vulnerability report repeats each plugin's long text for every device it applies to.
+  The reader stays a stream; a plugin's texts are stored once per file (`scan_plugins`), each device's occurrence separately (`scan_findings`) with its output capped at 8 KiB and the real size remembered, and the panel fetches the texts only when a finding is opened.
+  A synthetic report of 500 devices by 100 items (196 MB) imports in a third of a second into a 39 MB project, and a test holds it to that.
 - **A device is an interface, found MAC first.** A MAC ties addresses together only when it was stated first hand: by a scan or an ARP table that asked the segment, or in a capture by ARP, neighbour discovery, DHCP, a link-local source address or an address in a range known to be on the captured link (announced by its router, or the capturing interface's own network).
   The MAC a frame merely arrived with never does, because beyond a router every frame carries the router's MAC.
   A live capture also knows the addresses of the interface it listens on, so the capturing machine is one device from the first packet, and the interface's netmask, so the captured network has its real size instead of an assumed /24.
