@@ -38,7 +38,7 @@ import BubbleEditor from './BubbleEditor.vue'
 
 const containerRef = ref<HTMLDivElement | null>(null)
 const { stage, backLayer, mainLayer, scale, fitToContent, bringIntoView, zoomBy, reducedMotion } =
-  useCanvas(containerRef)
+  useCanvas(containerRef, { fit: () => fitView() })
 
 const topology = useTopologyStore()
 const highlights = useHighlightsStore()

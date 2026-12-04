@@ -1,4 +1,4 @@
-import { TUNING as T } from './tuning'
+import { TUNING as T, type Tuning } from './tuning'
 import { originFor, radiusFor, slotsFor, type Point } from './slots'
 
 /** How a device between networks is tied to one of them: it has an address
@@ -142,6 +142,10 @@ const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
  *  pixels a step counts as rest. */
 const WEDGED_AFTER = 600
 const WEDGED_SPEED = 0.5
+/** Left alone for longer than that and still not at rest, a layout is
+ *  calmed: over this many steps its bodies stop carrying speed over from
+ *  one step to the next. */
+const CALMED_OVER = 300
 /** A body this near its anchor when the layout comes to rest is put on it. */
 const SNAP = 0.5
 /** How far the direction of a device's peers must differ from the average
@@ -997,6 +1001,67 @@ export class BubbleLayout {
     this.stir()
   }
 
+  // ── Tuning ────────────────────────────────────────────────────────────
+
+  /**
+   * The numbers the layout runs by have changed; they were `before`. What
+   * was worked out from the old ones is brought in line: every bubble eases
+   * to the size it has now, and devices keep their places in the wider or
+   * closer rows (a place is an offset from the middle of the bubble, in
+   * slots, with the shift that leaves room for the labels). Everything else
+   * is read at each step, so setting the layout going is enough: the
+   * arrangement stays, and makes whatever room the new numbers ask for.
+   */
+  retune(before: Readonly<Tuning>): void {
+    const scale = T.slotSpacing / before.slotSpacing
+    const reseat = scale !== 1 || T.labelShift !== before.labelShift
+    const across = (x: number) => x * scale
+    const down = (y: number) => (y + before.labelShift) * scale - T.labelShift
+    for (const b of this.bubbles) {
+      b.targetR = b.folded ? T.foldedRadius : radiusFor(b.devices.length)
+      if (reseat) {
+        for (const d of b.devices) {
+          d.ax = across(d.ax)
+          d.ay = down(d.ay)
+        }
+        for (const place of b.before?.places.values() ?? []) {
+          place.x = across(place.x)
+          place.y = down(place.y)
+        }
+      }
+      this.wake(b)
+    }
+    if (scale !== 1) {
+      // A place kept for a device that is away is measured from the middle
+      // of its bubble's rows, where the shift cancels out.
+      for (const kept of this.keptNodes.values()) {
+        if (typeof kept.home !== 'string') continue
+        kept.x *= scale
+        kept.y *= scale
+      }
+    }
+    this.dirty = true
+    this.stir()
+  }
+
+  /**
+   * Warm everything up again: each bubble and each device between bubbles
+   * is arranged by the forces that put it down when it was new, from where
+   * it is now, and anchored where it comes to sit as it cools. For watching
+   * how the numbers in force settle a layout.
+   */
+  shake(): void {
+    for (const b of this.bubbles) {
+      if (b !== this.held) b.heat = 1
+      this.wake(b)
+    }
+    for (const j of this.joints) {
+      if (j !== this.held) j.heat = 1
+    }
+    this.dirty = true
+    this.stir()
+  }
+
   private hold(body: Body): void {
     if (this.held === body) return
     this.release()
@@ -1037,6 +1102,17 @@ export class BubbleLayout {
     if (this.resting) return false
     let motion = 0
     let settling = false
+
+    // By the numbers built in, a layout left alone is at rest within a few
+    // seconds. With more spring in them (less damping, a harder pull home),
+    // bodies pressed against each other can keep one another swinging for
+    // good. So one that is still moving long after it was last disturbed
+    // has the speed its bodies carry from step to step taken away, little
+    // by little. What is left is a creep toward where each belongs, which
+    // has no swing in it and always ends.
+    if (this.restless > WEDGED_AFTER) {
+      this.slow(Math.max(0, 1 - (this.restless - WEDGED_AFTER) / CALMED_OVER))
+    }
 
     for (const b of this.bubbles) {
       if (b.r === b.targetR) continue
@@ -1088,6 +1164,23 @@ export class BubbleLayout {
       this.resting = true
     }
     return !this.resting
+  }
+
+  /** Leave every body this share of its speed. */
+  private slow(keep: number): void {
+    for (const b of this.bubbles) {
+      b.vx *= keep
+      b.vy *= keep
+      if (!b.awake) continue
+      for (const d of b.devices) {
+        d.vx *= keep
+        d.vy *= keep
+      }
+    }
+    for (const j of this.joints) {
+      j.vx *= keep
+      j.vy *= keep
+    }
   }
 
   /** Forces on new bubbles: toward the bubbles they relate to, until they
@@ -1428,9 +1521,13 @@ export class BubbleLayout {
     // The steps stop while a body drawn home is still a fraction of a pixel
     // short of its anchor. Put it there, so that being pushed aside and
     // coming back leaves it exactly where it was.
+    // How near that is follows from the numbers in force: the softer the
+    // pull home and the sooner the layout is told to rest, the further out
+    // the steps stop.
+    const reach = Math.max(SNAP, T.restSpeed / (T.anchorPull * T.damping))
     const home = (body: Body) => {
       if (body.x === body.ax && body.y === body.ay) return
-      if (Math.abs(body.x - body.ax) > SNAP || Math.abs(body.y - body.ay) > SNAP) return
+      if (Math.abs(body.x - body.ax) > reach || Math.abs(body.y - body.ay) > reach) return
       body.x = body.ax
       body.y = body.ay
       body.moved = true

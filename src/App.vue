@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen } from '@tauri-apps/api/event'
 import { useAppStore } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useCaptureStore } from '@/stores/capture'
 import { useTimelineStore } from '@/stores/timeline'
+import { usePreferencesStore } from '@/stores/preferences'
 import { useTauri } from '@/composables/useTauri'
 import { useLiveCapture } from '@/composables/useLiveCapture'
+import { useElementSize } from '@/composables/useElementSize'
 import FileDropZone from '@/components/FileDropZone.vue'
 import AppHeader from '@/components/AppHeader.vue'
 import TopologyCanvas from '@/components/TopologyCanvas.vue'
@@ -26,18 +28,25 @@ import LoadingOverlay from '@/components/LoadingOverlay.vue'
 import ImportCard from '@/components/ImportCard.vue'
 import CaptureView from '@/components/capture/CaptureView.vue'
 import ProjectSettings from '@/components/ProjectSettings.vue'
+import AppSettings from '@/components/settings/AppSettings.vue'
+import PhysicsPanel from '@/components/settings/PhysicsPanel.vue'
 import {
   FINDINGS_PANEL_WIDTH,
   FINDINGS_RAIL_WIDTH,
   DETAIL_PANEL_WIDTH,
   LEGEND_WIDTH,
+  PHYSICS_PANEL_WIDTH,
+  VIEW_CONTROLS_WIDTH,
 } from '@/ui/layout'
 import { pressEscape } from '@/ui/escape'
+import { isMac } from '@/ui/platform'
+import { guardPageZoom } from '@/ui/zoomGuard'
 
 const appStore = useAppStore()
 const topology = useTopologyStore()
 const captureStore = useCaptureStore()
 const timeline = useTimelineStore()
+const preferences = usePreferencesStore()
 const { loadFiles, initialCaptures, updateSettings, refreshProject, refreshView, adoptSettings } =
   useTauri()
 useLiveCapture()
@@ -77,10 +86,12 @@ const outsidePanelOpen = computed(
 
 // Floating controls sit beside the overlaying panels - one shared set of
 // widths (ui/layout.ts) keeps them aligned as panels open and collapse.
-const filterBarLeft = computed(
-  () => (appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH) + 12 + 'px',
+const sidebarWidth = computed(() =>
+  appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH,
 )
-const legendRight = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + 'px')
+const filterBarLeft = computed(() => sidebarWidth.value + 12 + 'px')
+const legendEdge = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12))
+const legendRight = computed(() => legendEdge.value + 'px')
 // The bar that says a highlight is being added to, and the one for a
 // selection of several, sit at the top of the canvas, centred in the strip
 // the sidebar and the legend leave free: clear of the filter bar below.
@@ -89,6 +100,33 @@ const legendRight = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 
 const bannerRight = computed(
   () => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + LEGEND_WIDTH + 12 + 'px',
 )
+
+// The physics panel floats at the bottom right, beside the view controls,
+// and gives way to everything that was there first. How large those are
+// depends on what they hold (a legend of two networks or of twenty, a filter
+// bar of one family or of five), so they are measured, not assumed.
+const canvasArea = ref<HTMLElement | null>(null)
+const legendBox = ref<HTMLElement | null>(null)
+const filterBox = ref<HTMLElement | null>(null)
+const bannerBox = ref<HTMLElement | null>(null)
+const areaSize = useElementSize(canvasArea)
+const legendSize = useElementSize(legendBox)
+const filterSize = useElementSize(filterBox)
+const bannerSize = useElementSize(bannerBox)
+
+const physicsPlace = computed(() => {
+  const right = legendEdge.value + VIEW_CONTROLS_WIDTH + 8
+  // Under the legend, whose column it shares, and under the bars at the
+  // top when they reach lower than the legend does.
+  const top = 12 + Math.max(legendSize.height, bannerSize.height) + 12
+  // Level with the filter bar where the canvas is wide enough for both;
+  // above it where they would meet.
+  const left = areaSize.width - right - PHYSICS_PANEL_WIDTH
+  const filterEnd = sidebarWidth.value + 12 + filterSize.width
+  const meets = filterSize.width > 0 && filterEnd + 12 > left
+  const bottom = meets ? 12 + filterSize.height + 8 : 12
+  return { top: top + 'px', right: right + 'px', bottom: bottom + 'px' }
+})
 
 // The full-screen overlay belongs to a window with nothing loaded yet: it
 // stays up for the whole first batch, and afterwards only to show a batch
@@ -105,7 +143,17 @@ const showImportCard = computed(
 )
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') pressEscape()
+  if (e.key === 'Escape') {
+    pressEscape()
+    return
+  }
+  // The settings of the app, where every app has them: Cmd+, on macOS and
+  // Ctrl+, elsewhere. Not over the project's own settings, which would be
+  // left open behind it with changes nobody saved.
+  if (e.key === ',' && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    e.preventDefault()
+    if (!appStore.showSettings) preferences.settingsOpen = !preferences.settingsOpen
+  }
 }
 
 // Dropping files or folders works anywhere, anytime: on an empty window the
@@ -115,6 +163,7 @@ function onKeydown(e: KeyboardEvent) {
 let unlistenDrop: (() => void) | null = null
 let unlistenOpen: (() => void) | null = null
 let unlistenSaved: (() => void) | null = null
+let stopZoomGuard: (() => void) | null = null
 
 // The view the canvas is in, whether routes are drawn and whether the
 // outside is one node belong to the project: changing any of them is
@@ -142,6 +191,10 @@ watch(
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  stopZoomGuard = guardPageZoom()
+  // Before any project is shown: the first layout is settled by the numbers
+  // the user left, and the canvas reads scrolling the way they chose.
+  await preferences.load()
   const appWindow = getCurrentWebviewWindow()
   unlistenDrop = await appWindow.onDragDropEvent((event) => {
     if (event.payload.type === 'over') {
@@ -178,6 +231,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  stopZoomGuard?.()
   unlistenDrop?.()
   unlistenOpen?.()
   unlistenSaved?.()
@@ -193,7 +247,7 @@ onUnmounted(() => {
     <div v-show="onTopology" class="relative flex min-h-0 flex-1 flex-col">
       <FileDropZone v-if="emptyProject" in-project />
       <template v-else-if="hasSession">
-        <div class="relative flex flex-1 overflow-hidden">
+        <div ref="canvasArea" class="relative flex flex-1 overflow-hidden">
           <Sidebar />
           <TopologyCanvas />
           <Transition name="panel">
@@ -210,19 +264,32 @@ onUnmounted(() => {
           <Transition name="panel">
             <OutsideDetailPanel v-if="outsidePanelOpen" />
           </Transition>
-          <div class="absolute bottom-3 z-10" :style="{ left: filterBarLeft }">
+          <div ref="filterBox" class="absolute bottom-3 z-10" :style="{ left: filterBarLeft }">
             <FilterBar />
           </div>
-          <div class="absolute top-3 z-10" :style="{ right: legendRight }">
+          <div ref="legendBox" class="absolute top-3 z-10" :style="{ right: legendRight }">
             <ViewLegend />
           </div>
           <div
+            ref="bannerBox"
             class="pointer-events-none absolute top-3 z-30 flex flex-col items-center gap-2"
             :style="{ left: filterBarLeft, right: bannerRight }"
           >
             <HighlightBanner />
             <SelectionBar />
           </div>
+          <!-- The room the physics panel may take: it sits at the bottom of
+               it and grows upward, and scrolls inside when that is not
+               enough. Only the panel itself takes the pointer. -->
+          <Transition name="overlay">
+            <div
+              v-if="preferences.physicsPanel"
+              class="pointer-events-none absolute z-10 flex flex-col justify-end"
+              :style="physicsPlace"
+            >
+              <PhysicsPanel />
+            </div>
+          </Transition>
         </div>
         <TimelineBar v-if="hasTraffic" />
         <SearchBar />
@@ -253,6 +320,7 @@ onUnmounted(() => {
     </Transition>
 
     <ProjectSettings v-if="appStore.showSettings && hasSession" />
+    <AppSettings v-if="preferences.settingsOpen" />
     <LoadingOverlay v-if="showOverlay" />
     <Transition name="overlay">
       <ImportCard v-if="showImportCard" />

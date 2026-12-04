@@ -1017,6 +1017,15 @@ export const useTopologyStore = defineStore('topology', () => {
     layoutWake.value++
   }
 
+  /** Let the physics panel work on the bubble layout (bring it in line with
+   *  changed numbers, shake it up), and set the canvas's loop going for
+   *  whatever that stirred. Nothing happens while there is no layout. */
+  function disturbLayout(work: (layout: BubbleLayout) => void): void {
+    if (!layout) return
+    work(layout)
+    layoutWake.value++
+  }
+
   // ── Search ────────────────────────────────────────────────────────────
 
   /**
@@ -1768,6 +1777,7 @@ export const useTopologyStore = defineStore('topology', () => {
     layoutWake,
     advanceLayout,
     settleLayout,
+    disturbLayout,
     flushLayout,
     dragBubble,
     dropBubble,

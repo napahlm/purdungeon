@@ -1,4 +1,4 @@
-import { TUNING } from './tuning'
+import { TUNING, tuningRevision } from './tuning'
 
 export interface Point {
   x: number
@@ -57,6 +57,7 @@ function growLattice(count: number): void {
  * all move with it, so its rows stay rows as it fills up.
  */
 export function originFor(count: number): Point {
+  current()
   if (count <= 0) return origins[0]
   growLattice(count)
   for (let n = origins.length; n <= count; n++) {
@@ -74,6 +75,23 @@ export function originFor(count: number): Point {
 const origins: Point[] = [{ x: 0, y: -TUNING.labelShift }]
 let sumX = 0
 let sumY = 0
+
+// Origins, slots and radii are worked out once per count and kept. They are
+// lengths in pixels, so they hold for the tuning they were worked out with:
+// when that has changed, they are let go and worked out again as asked for.
+// (The lattice itself is in units of a slot, and holds for any.)
+let workedOutFor = tuningRevision()
+
+function current(): void {
+  if (workedOutFor === tuningRevision()) return
+  workedOutFor = tuningRevision()
+  origins.length = 1
+  origins[0] = { x: 0, y: -TUNING.labelShift }
+  sumX = 0
+  sumY = 0
+  slotCache.clear()
+  widest.length = 1
+}
 
 /** How far the outermost of the `count` nearest lattice points is from the
  *  middle of them, in pixels. */
@@ -103,6 +121,7 @@ const SLOT_CACHE_SIZE = 48
 
 export function slotsFor(count: number): Slots {
   if (count <= 0) return { points: [] }
+  current()
   const known = slotCache.get(count)
   if (known) return known
 
@@ -132,6 +151,7 @@ const widest: number[] = [0]
 /** The radius a bubble needs to hold `count` devices with their labels. */
 export function radiusFor(count: number): number {
   if (count <= 0) return TUNING.emptyRadius
+  current()
   for (let n = widest.length; n <= count; n++) {
     widest.push(Math.max(widest[n - 1], reachOf(n)))
   }

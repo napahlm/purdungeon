@@ -146,3 +146,10 @@ code,
 .overlay-leave-to {
   opacity: 0;
 }
+
+/* The app's own "always calm" setting (stores/preferences) does for the page
+   what the system's reduced-motion setting does through the `motion-reduce`
+   classes: nothing pulses. The canvas asks the setting itself. */
+:root[data-motion='calm'] * {
+  animation: none !important;
+}

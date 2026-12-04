@@ -1,4 +1,5 @@
 mod commands;
+mod preferences;
 mod projects;
 
 use std::sync::{Arc, Mutex};
@@ -159,6 +160,9 @@ pub fn run() {
                 capture,
                 lifecycle: tokio::sync::Mutex::new(()),
             });
+            // What belongs to the person rather than to a project, in a
+            // state of its own: it is there whether or not one is open.
+            app.manage(preferences::PreferencesFile::new(app.handle())?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -212,6 +216,8 @@ pub fn run() {
             commands::capture::get_packet_detail,
             commands::capture::save_capture,
             commands::capture::close_session,
+            commands::preferences::get_preferences,
+            commands::preferences::set_preferences,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build purdungeon");
@@ -233,4 +239,43 @@ pub fn run() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    fn window(config: &str) -> Value {
+        let config: Value = serde_json::from_str(config).unwrap();
+        let windows = config["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        windows[0].clone()
+    }
+
+    /// On Windows the webview hands a touchpad pinch to the page only when
+    /// its own zooming is switched on, which the Windows config does. A
+    /// platform config is merged over the base one with arrays replaced
+    /// whole, so it has to restate the window: this keeps the two alike.
+    #[test]
+    fn the_window_on_windows_is_the_same_window_with_pinch_handed_to_the_page() {
+        let base = window(include_str!("../tauri.conf.json"));
+        let mut on_windows = window(include_str!("../tauri.windows.conf.json"));
+        // Read the way Tauri reads it, which refuses a name it does not
+        // know: a misspelt switch would otherwise only show on Windows.
+        let parsed: tauri::utils::config::WindowConfig =
+            serde_json::from_value(on_windows.clone()).unwrap();
+        assert!(parsed.zoom_hotkeys_enabled);
+        let entries = on_windows.as_object_mut().unwrap();
+        assert_eq!(
+            entries.remove("zoomHotkeysEnabled"),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(on_windows, base);
+        // Nowhere else: on macOS and Linux the same switch installs page
+        // zoom shortcuts of Tauri's own.
+        assert!(base.get("zoomHotkeysEnabled").is_none());
+        let on_macos: Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        assert!(on_macos.get("app").is_none());
+    }
 }

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { BubbleLayout, type LayoutInput, type Leg } from './layout'
 import { radiusFor, slotsFor } from './slots'
-import { TUNING as T } from './tuning'
+import { TUNING as T, TUNING_RANGES, resetTuning, setTuning, type TunableKey } from './tuning'
 
 /** Slack allowed on a distance that should hold exactly, in pixels. */
 const HAIR = 0.1
@@ -645,4 +645,291 @@ describe('cost', () => {
     // most a step ever does.
     expect(perStep).toBeLessThan(4)
   })
+})
+
+describe('changing the numbers it runs by', () => {
+  afterEach(() => {
+    resetTuning()
+  })
+
+  /** A value for every number that can be changed. */
+  const ends = (pick: (key: TunableKey) => number) =>
+    Object.fromEntries(
+      (Object.keys(TUNING_RANGES) as TunableKey[]).map((key) => [key, pick(key)]),
+    ) as Record<TunableKey, number>
+
+  /** Change the numbers under a layout, as the physics panel does. */
+  function retune(layout: BubbleLayout, changes: Partial<Record<TunableKey, number>>) {
+    layout.retune(setTuning(changes))
+  }
+
+  it('makes the room the new numbers ask for, and keeps the arrangement', () => {
+    const layout = settled(chain(6, (i) => 3 + i * 3))
+    const revision = layout.revision
+    // Which way each bubble lies from the first: the arrangement.
+    const bearings = () =>
+      layout.bubbles
+        .slice(1)
+        .map((b) => Math.atan2(b.y - layout.bubbles[0].y, b.x - layout.bubbles[0].x))
+    const before = bearings()
+
+    retune(layout, {
+      bubbleGap: 110,
+      rimPad: 80,
+      legRest: 120,
+      jointClearance: 100,
+      minRadius: 110,
+    })
+    expect(layout.resting).toBe(false)
+    layout.settle()
+    expect(layout.resting).toBe(true)
+    // The same checks as ever, by the numbers now in force.
+    expectNoBubbleOverlap(layout)
+    expectDevicesSeated(layout)
+    expectJointsClear(layout)
+    for (const b of layout.bubbles) expect(b.r).toBe(radiusFor(b.devices.length))
+    // Pushed apart, not laid out anew: every bubble is still on its side.
+    bearings().forEach((bearing, i) => {
+      const turned = Math.abs(
+        Math.atan2(Math.sin(bearing - before[i]), Math.cos(bearing - before[i])),
+      )
+      expect(turned, `bubble ${i + 1}`).toBeLessThan(Math.PI / 4)
+    })
+    // And where things came to sit is there to be saved.
+    expect(layout.revision).toBeGreaterThan(revision)
+  })
+
+  it('spreads the devices of a bubble with their slots, each staying in its own place', () => {
+    const layout = settled(session([19, 5]))
+    const b = layout.bubble('b0')!
+    const places = b.devices.map((d) => ({ x: d.x, y: d.y }))
+
+    retune(layout, { slotSpacing: 156 })
+    layout.settle()
+    expect(b.r).toBe(radiusFor(19))
+    b.devices.forEach((d, i) => {
+      expect(d.x).toBeCloseTo(places[i].x * 1.5, 6)
+      expect(d.y).toBeCloseTo((places[i].y + T.labelShift) * 1.5 - T.labelShift, 6)
+    })
+    expectDevicesSeated(layout)
+    expectNoBubbleOverlap(layout)
+    // It is what a layout started by these numbers seats them at.
+    const fresh = settled(session([19, 5])).bubble('b0')!
+    b.devices.forEach((d, i) => {
+      expect(d.x).toBeCloseTo(fresh.devices[i].x, 6)
+      expect(d.y).toBeCloseTo(fresh.devices[i].y, 6)
+    })
+  })
+
+  it('closes the rows up when the slots do, and is as it was when they open again', () => {
+    const layout = settled(session([12]))
+    const b = layout.bubble('b0')!
+    const places = b.devices.map((d) => ({ x: d.x, y: d.y }))
+
+    retune(layout, { slotSpacing: 78 })
+    // Closer slots take the spacing between devices down with them.
+    expect(T.deviceSpacing).toBe(78)
+    layout.settle()
+    expect(b.r).toBe(radiusFor(12))
+    expectDevicesSeated(layout)
+    b.devices.forEach((d, i) => expect(d.x).toBeCloseTo(places[i].x * 0.75, 6))
+
+    // Back to the built-in numbers: back to where everything was.
+    layout.retune(resetTuning())
+    layout.settle()
+    b.devices.forEach((d, i) => {
+      expect(d.x).toBeCloseTo(places[i].x, 6)
+      expect(d.y).toBeCloseTo(places[i].y, 6)
+    })
+    expect(b.r).toBe(radiusFor(12))
+  })
+
+  it('keeps a device placed by hand where it was put, in the rows as they widen', () => {
+    const layout = settled(session([12]))
+    const b = layout.bubble('b0')!
+    // One device was dragged a little off its slot.
+    const dragged = b.devices[3]
+    layout.dragNode(dragged.id, b.x + dragged.x + 9, b.y + dragged.y - 7)
+    layout.release()
+    layout.settle()
+    const place = { x: dragged.x, y: dragged.y }
+
+    retune(layout, { slotSpacing: 156 })
+    layout.settle()
+    expect(dragged.x).toBeCloseTo(place.x * 1.5, 6)
+    expect(dragged.y).toBeCloseTo((place.y + T.labelShift) * 1.5 - T.labelShift, 6)
+    expectDevicesSeated(layout)
+  })
+
+  it('shifts the rows for their labels', () => {
+    const layout = settled(session([7]))
+    const b = layout.bubble('b0')!
+    const places = b.devices.map((d) => ({ x: d.x, y: d.y }))
+    retune(layout, { labelShift: 26 })
+    layout.settle()
+    b.devices.forEach((d, i) => {
+      expect(d.x).toBeCloseTo(places[i].x, 6)
+      expect(d.y).toBeCloseTo(places[i].y - 14, 6)
+    })
+    expectDevicesSeated(layout)
+  })
+
+  it('gives a device that was away the place it had, in the rows as they are now', () => {
+    const all = session([9])
+    const without = { ...all, members: all.members.filter((m) => m.id !== 5) }
+    const layout = settled(all)
+    const b = layout.bubble('b0')!
+    const place = { ...b.devices.find((d) => d.id === 5)! }
+    layout.sync(without)
+    layout.settle()
+
+    retune(layout, { slotSpacing: 130 })
+    layout.settle()
+    layout.sync(all)
+    layout.settle()
+    const back = b.devices.find((d) => d.id === 5)!
+    expect(back.x).toBeCloseTo((place.x * 130) / 104, 6)
+    expect(back.y).toBeCloseTo(((place.y + T.labelShift) * 130) / 104 - T.labelShift, 6)
+    expectDevicesSeated(layout)
+  })
+
+  it('loads a layout saved by changed numbers at rest by the same numbers', () => {
+    setTuning({ slotSpacing: 120, bubbleGap: 70, legRest: 90, damping: 0.8 })
+    const input = chain(7, (i) => 2 + i * 3)
+    const saved = settled(input).snapshot()
+
+    const reopened = new BubbleLayout()
+    reopened.restore(saved)
+    reopened.sync(input)
+    expect(reopened.resting).toBe(true)
+    expect(reopened.snapshot()).toEqual(saved)
+  })
+
+  it('shakes a layout up, which settles again with nothing overlapping', () => {
+    const layout = settled(chain(5, (i) => 4 + i * 2))
+    // One bubble was carried far from the one it shares a router with.
+    const stray = layout.bubble('b3')!
+    const partner = layout.bubble('b2')!
+    layout.dragBubble('b3', stray.x + 2400, stray.y - 1800)
+    layout.release()
+    layout.settle()
+    const far = Math.hypot(stray.x - partner.x, stray.y - partner.y)
+    const revision = layout.revision
+
+    layout.shake()
+    expect(layout.resting).toBe(false)
+    // While it is warm the loop keeps running: there is something to watch.
+    let steps = 0
+    while (layout.step()) steps++
+    expect(steps).toBeGreaterThan(60)
+    expect(steps).toBeLessThan(T.maxSettleSteps)
+    expect(layout.resting).toBe(true)
+    expectNoBubbleOverlap(layout)
+    expectDevicesSeated(layout)
+    expectJointsClear(layout)
+    // Arranged anew: the stray is back among its own.
+    expect(Math.hypot(stray.x - partner.x, stray.y - partner.y)).toBeLessThan(far / 3)
+    expect(layout.revision).toBeGreaterThan(revision)
+    // And cold again: a step does nothing.
+    const after = layout.snapshot()
+    expect(layout.step()).toBe(false)
+    expect(layout.snapshot()).toEqual(after)
+  })
+
+  it('calms a layout that will not come to rest by itself', () => {
+    // The most spring the sliders allow and the firmest pushing apart, in
+    // the tightest room: bubbles pressed together keep each other swinging.
+    setTuning(
+      ends((key) =>
+        TUNING_RANGES[key].step === 1 && key !== 'passes'
+          ? TUNING_RANGES[key].min
+          : TUNING_RANGES[key].max,
+      ),
+    )
+    const layout = new BubbleLayout()
+    layout.sync(chain(20, (i) => 1 + ((i * 11) % 14)))
+    layout.settle()
+    // Bubbles dropped where there is no room for them, one after another.
+    for (const [carried, onto] of [
+      ['b0', 'b1'],
+      ['b2', 'b0'],
+      ['b3', 'b4'],
+    ]) {
+      const moved = layout.bubble(carried)!
+      const other = layout.bubble(onto)!
+      const start = { x: moved.x, y: moved.y }
+      layout.dragBubble(carried, other.x, other.y)
+      for (let i = 0; i < 90; i++) layout.step()
+      layout.dragBubble(carried, start.x + 37, start.y - 21)
+      layout.release()
+      let steps = 0
+      while (layout.step() && steps < 3000) steps++
+      // However long it swings, it is over well inside the steps a layout
+      // is given to settle out of sight.
+      expect(steps, `${carried} onto ${onto}`).toBeLessThan(1000)
+      expect(layout.resting).toBe(true)
+      expectNoBubbleOverlap(layout)
+      expectDevicesSeated(layout)
+      expectJointsClear(layout)
+    }
+  })
+
+  // Every slider at one end, and the ends that pull against each other.
+  const extremes: [string, Partial<Record<TunableKey, number>>][] = [
+    ['every number at its least', ends((key) => TUNING_RANGES[key].min)],
+    ['every number at its most', ends((key) => TUNING_RANGES[key].max)],
+    [
+      'the softest pull, the least damping and the earliest rest',
+      {
+        anchorPull: TUNING_RANGES.anchorPull.min,
+        damping: TUNING_RANGES.damping.min,
+        restSpeed: TUNING_RANGES.restSpeed.max,
+      },
+    ],
+    [
+      'the hardest pulls and the most spring',
+      {
+        anchorPull: TUNING_RANGES.anchorPull.max,
+        relationPull: TUNING_RANGES.relationPull.max,
+        legPull: TUNING_RANGES.legPull.max,
+        damping: TUNING_RANGES.damping.max,
+        heatDecay: TUNING_RANGES.heatDecay.max,
+      },
+    ],
+    [
+      'one pass and tight room',
+      { passes: 1, bubbleGap: TUNING_RANGES.bubbleGap.min, slotSpacing: 72, rimPad: 30 },
+    ],
+  ]
+  for (const [name, numbers] of extremes) {
+    it(`still lays out, rests and returns what was pushed aside with ${name}`, () => {
+      setTuning(numbers)
+      const layout = new BubbleLayout()
+      layout.sync(chain(8, (i) => 2 + i * 4))
+      const steps = layout.settle()
+      expect(layout.resting).toBe(true)
+      expect(steps).toBeLessThan(T.maxSettleSteps)
+      expectNoBubbleOverlap(layout)
+      expectDevicesSeated(layout)
+      expectJointsClear(layout)
+      for (const b of layout.bubbles) {
+        expect(Number.isFinite(b.x) && Number.isFinite(b.y), b.key).toBe(true)
+      }
+
+      // A bubble carried over another and back: the other goes home, to
+      // the very place it had.
+      const moved = layout.bubble('b0')!
+      const other = layout.bubble('b1')!
+      const start = { x: moved.x, y: moved.y }
+      const home = { x: other.x, y: other.y }
+      layout.dragBubble('b0', home.x, home.y)
+      for (let i = 0; i < 120; i++) layout.step()
+      layout.dragBubble('b0', start.x, start.y)
+      layout.release()
+      layout.settle()
+      expect(layout.resting).toBe(true)
+      expect({ x: other.x, y: other.y }).toEqual(home)
+      expectNoBubbleOverlap(layout)
+    })
+  }
 })

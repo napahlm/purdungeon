@@ -7,3 +7,9 @@ export const FINDINGS_RAIL_WIDTH = 44
 export const DETAIL_PANEL_WIDTH = 344
 /** The legend card at the top right of the canvas (`w-60` in ViewLegend). */
 export const LEGEND_WIDTH = 240
+/** The view controls at the bottom right of the canvas (TopologyCanvas): a
+ *  column of buttons 1.75rem wide in a 1 px border, which at the app's root
+ *  size of 14 px is 26.5 px. Rounded up. */
+export const VIEW_CONTROLS_WIDTH = 27
+/** The physics panel that floats on the canvas. */
+export const PHYSICS_PANEL_WIDTH = 320

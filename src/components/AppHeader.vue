@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useAppStore, type AppView } from '@/stores/app'
 import { useTopologyStore } from '@/stores/topology'
 import { useCaptureStore } from '@/stores/capture'
+import { usePreferencesStore } from '@/stores/preferences'
 import { useTauri } from '@/composables/useTauri'
 import { modKeyLabel } from '@/ui/platform'
 import { formatRate } from '@/utils/format'
@@ -12,6 +13,7 @@ import QuestionsPanel from './QuestionsPanel.vue'
 const appStore = useAppStore()
 const topologyStore = useTopologyStore()
 const captureStore = useCaptureStore()
+const preferences = usePreferencesStore()
 const { pickAndLoadFiles, pickAndSaveProjectAs, closeProject } = useTauri()
 
 const showMenu = ref(false)
@@ -80,6 +82,12 @@ async function saveAs() {
 function openSettings() {
   showMenu.value = false
   appStore.showSettings = true
+}
+
+/** The settings of the app itself, which are not the project's. */
+function openAppSettings() {
+  showMenu.value = false
+  preferences.settingsOpen = true
 }
 
 async function close(discard = false) {
@@ -258,6 +266,17 @@ async function close(discard = false) {
           @click="close()"
         >
           Close project
+        </button>
+        <!-- Not the project's: the app's own settings, on this computer.
+             Apart from the rest, and with the shortcut every app opens its
+             settings by. -->
+        <div class="my-1 h-px bg-border" />
+        <button
+          class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-1.5 text-left text-xs text-text-secondary transition-colors hover:bg-bg-secondary hover:text-text-primary"
+          @click="openAppSettings"
+        >
+          App settings…
+          <span class="text-text-muted">{{ modKeyLabel }} ,</span>
         </button>
         <div v-if="problem" class="mt-1 border-t border-border px-3 py-2">
           <p class="text-xs leading-relaxed text-alert">{{ problem }}</p>
