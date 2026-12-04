@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { humanizeError, useTauri } from '@/composables/useTauri'
 import { useAppStore } from '@/stores/app'
+import { usePreferencesStore } from '@/stores/preferences'
 import type { RecentProject } from '@/types/project'
 
 /** `inProject`: an open project with nothing in it yet, rather than the
@@ -9,6 +10,7 @@ import type { RecentProject } from '@/types/project'
 const props = defineProps<{ inProject?: boolean }>()
 
 const appStore = useAppStore()
+const preferences = usePreferencesStore()
 const {
   pickAndLoadFiles,
   loadSampleCaptures,
@@ -173,6 +175,8 @@ const LINK =
           <button :class="LINK" @click="appStore.activeView = 'capture'">
             Capture live traffic
           </button>
+          <span class="mx-1.5 text-border-strong">·</span>
+          <button :class="LINK" @click="preferences.settingsOpen = true">App settings</button>
         </p>
 
         <p

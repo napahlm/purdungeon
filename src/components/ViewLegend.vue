@@ -5,6 +5,7 @@ import { useBubbleEditStore } from '@/stores/bubbleEdit'
 import type { LegendGroup } from '@/types/canvas'
 import type { ViewMode } from '@/types/network'
 import { swatchCss } from '@/ui/swatches'
+import { LEGEND_WIDTH } from '@/ui/layout'
 import BubbleEditor from './BubbleEditor.vue'
 import IconButton from './ui/IconButton.vue'
 
@@ -84,7 +85,8 @@ onUnmounted(() => window.removeEventListener('resize', placeEditor))
 <template>
   <div
     ref="card"
-    class="relative flex w-60 flex-col gap-1.5 rounded-lg border border-border bg-bg-secondary/90 p-1.5 backdrop-blur"
+    class="relative flex flex-col gap-1.5 rounded-lg border border-border bg-bg-secondary/90 p-1.5 backdrop-blur"
+    :style="{ width: `${LEGEND_WIDTH}px` }"
   >
     <!-- View switch: the same devices grouped by network, or by Purdue level -->
     <div class="flex items-center gap-0.5 rounded-lg border border-border bg-bg-primary/60 p-0.5">

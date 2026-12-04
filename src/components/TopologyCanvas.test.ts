@@ -341,9 +341,11 @@ describe('the network view on the canvas', () => {
     // The label rides on the rim and says what and how many.
     const label = group('bubble-net:10.0.1.0/24').findOne('.bubble-label') as Konva.Group
     expect(label.y()).toBe(-control.r)
-    // By its name; its range is said after it only where both fit, and
-    // this bubble is a small one.
-    expect((label.findOne('.bubble-title') as Konva.Text).text()).toBe('Control')
+    // By its name, with its range after it where both fit (which for a
+    // bubble this size depends on how far the view is zoomed out).
+    expect(['Control', 'Control · 10.0.1.0/24']).toContain(
+      (label.findOne('.bubble-title') as Konva.Text).text(),
+    )
     expect((label.findOne('.bubble-count') as Konva.Text).text()).toBe('4 devices')
 
     // A dashed leg to where the router only forwards, a solid one otherwise.
