@@ -341,7 +341,21 @@ export const useTopologyStore = defineStore('topology', () => {
   // a bubble of every address. A choice about the project, like the view. It
   // is the network view's: the Purdue view draws every device in its band.
   const collapseExternal = ref(true)
-  const folded = computed(() => collapseExternal.value && viewMode.value === 'network')
+
+  /** Whether anything shown is on the site at all. A capture of nothing but
+   *  public addresses has no inside to tell the outside from: folded into
+   *  one node it would be a picture of nothing, so there the addresses are
+   *  drawn as they are and there is nothing to fold. */
+  const hasInside = computed(() => {
+    for (const host of hostsById.value.values()) {
+      const home = homeBubble(host)
+      if (host.display !== 'hidden' && home !== null && home !== EXTERNAL_BUBBLE) return true
+    }
+    return false
+  })
+  const folded = computed(
+    () => collapseExternal.value && viewMode.value === 'network' && hasInside.value,
+  )
 
   /** Whether a host is one of the addresses folded into the Outside node,
    *  and so not drawn as a device. */
@@ -385,6 +399,11 @@ export const useTopologyStore = defineStore('topology', () => {
     }
     return list
   })
+
+  /** How many conversations the picture holds: those drawn between devices,
+   *  and those a line to the Outside node stands for. Folding the outside
+   *  changes how they are drawn, not how many there are. */
+  const conversationCount = computed(() => edges.value.length + outsideEdges.value.length)
 
   // The choices the files left open, each with its default already in force.
   const questions = ref<Question[]>([])
@@ -803,7 +822,7 @@ export const useTopologyStore = defineStore('topology', () => {
     const known = bubblesByKey.value
     let changed = input.bubbles.length !== bubbles.value.length
     const next = input.bubbles.map((key, index) => {
-      const fold = foldOf(key, collapseExternal.value)
+      const fold = hasInside.value ? foldOf(key, collapseExternal.value) : null
       const { title, also } = bubbleLabel(key, byCidr, fold)
       let bubble = known.get(key)
       if (!bubble) {
@@ -1359,11 +1378,11 @@ export const useTopologyStore = defineStore('topology', () => {
     // Its panel is about the node, and the node is gone or only now there.
     selectedOutside.value = null
     regroup(true, true)
-    // Opened, the addresses are what was asked to be seen.
-    if (!collapse) {
-      const opened = nodes.value.filter((node) => node.bandKey === EXTERNAL_BUBBLE)
-      if (opened.length > 0) focus(opened.map((node) => node.host.id))
-    }
+    // Opened, a node has become a bubble of every address and the networks
+    // around it give way; folded, that bubble is a node again. Either way
+    // the picture has another shape, and is framed whole again once it has
+    // settled.
+    if (bubblesByKey.value.has(EXTERNAL_BUBBLE)) fitRequest.value++
   }
 
   /** The Purdue view's part of a merge: restack the bands, and give the
@@ -1671,6 +1690,11 @@ export const useTopologyStore = defineStore('topology', () => {
     focusTarget.value = [...hostIds]
   }
 
+  // Counts the times the whole picture was asked to be framed again. The
+  // canvas answers once the layout has come to rest: at the moment of asking
+  // the bubbles are still where they were.
+  const fitRequest = ref(0)
+
   /** Forget the session. The view mode and whether the outside is folded
    *  are choices about the project, not about what is loaded, so they stay. */
   function reset() {
@@ -1705,6 +1729,7 @@ export const useTopologyStore = defineStore('topology', () => {
     hostColor,
     nodes,
     edges,
+    conversationCount,
     bands,
     bubbles,
     shownBubbles,
@@ -1783,5 +1808,6 @@ export const useTopologyStore = defineStore('topology', () => {
     reset,
     focusTarget,
     focus,
+    fitRequest,
   }
 })

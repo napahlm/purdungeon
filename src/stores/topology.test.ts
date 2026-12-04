@@ -621,6 +621,14 @@ describe('the outside as one node', () => {
     const line = outsideLink(store, 4)
     expect(line.carrier.host.id).toBe(4)
     expect(line.conversationCount).toBe(4)
+    // The header counts them with the ones drawn between devices: folding
+    // the outside changes how they are drawn, not how many there are.
+    expect(store.conversationCount).toBe(store.edges.length + 4)
+    const folded = store.conversationCount
+    store.setCollapseExternal(false)
+    expect(store.conversationCount).toBe(store.edges.length)
+    store.setCollapseExternal(true)
+    expect(store.conversationCount).toBe(folded)
     expect(line.edges.map((e) => [e.inside.host.id, e.outside.id])).toEqual([
       [6, 7],
       [5, 7],
@@ -828,6 +836,7 @@ describe('the outside as one node', () => {
     expect(backend.bubbles.get('external')).toEqual([at.x, at.y])
     const kept = nodeOf(store, 5)
     const version = store.layoutVersion
+    const framed = store.fitRequest
 
     store.setCollapseExternal(false)
     store.settleLayout()
@@ -842,14 +851,16 @@ describe('the outside as one node', () => {
     // Every pair has its own link again, and there is no line to a node.
     expect(store.outsideLinks).toEqual([])
     expect(store.links.some((l) => l.key === pairKey(6, 7))).toBe(true)
-    // In place: the devices that were there are the same ones, and the
-    // opened addresses are what is brought into view.
+    // In place: the devices that were there are the same ones. The picture
+    // has another shape now, so it asks to be framed whole again.
     expect(nodeOf(store, 5)).toBe(kept)
     expect(store.layoutVersion).toBe(version)
-    expect(store.focusTarget).toEqual([7, 10])
+    expect(store.fitRequest).toBe(framed + 1)
 
     store.setCollapseExternal(true)
     store.settleLayout()
+    // Folded, the picture is smaller again, and framed again.
+    expect(store.fitRequest).toBe(framed + 2)
     expect(store.nodesByHostId.has(7)).toBe(false)
     expect({ x: store.outside!.x, y: store.outside!.y }).toEqual(at)
     await vi.advanceTimersByTimeAsync(1000)
@@ -871,6 +882,40 @@ describe('the outside as one node', () => {
       )
       expect(bubbleOf(again, 'external')).toMatchObject(at)
     }
+  })
+
+  it('draws the addresses as they are when nothing is on the site', () => {
+    // A capture of nothing but public addresses: there is no inside for an
+    // Outside node to stand beside, so nothing is folded and nothing offers to.
+    const store = useTopologyStore()
+    const hosts = [
+      host(7, '8.8.8.8', { is_external: true, network: null, networks: [] }),
+      host(10, '1.1.1.1', { is_external: true, network: null, networks: [] }),
+      host(9, '224.0.0.251', { role: 'broadcast', network: null, networks: [] }),
+    ]
+    store.buildGraph(hosts, [conn(1, 7, 10), conn(2, 7, 9)], [])
+    expect(store.collapseExternal).toBe(true)
+    expect(store.nodes.map((n) => n.host.id)).toEqual([7, 10])
+    expect(store.outside).toBeNull()
+    expect(store.outsideLinks).toEqual([])
+    expect(store.links.map((l) => l.key)).toEqual([pairKey(7, 10)])
+    expect(store.bubbles.map((b) => [b.key, b.title, b.fold])).toEqual([
+      ['external', 'External', null],
+    ])
+    expect(store.legend[0]).toMatchObject({ label: 'External', count: 2, fold: null })
+    expect(store.conversationCount).toBe(1)
+
+    // The first device on the site gives the outside something to be
+    // outside of, and it folds as the project says.
+    store.mergeGraph(
+      [...copy(hosts), host(1, '10.0.1.10', { role: 'plc' })],
+      [conn(1, 7, 10), conn(2, 7, 9), conn(3, 1, 7)],
+      NETWORKS,
+    )
+    expect(store.nodes.map((n) => n.host.id)).toEqual([1])
+    expect(store.outside).not.toBeNull()
+    expect(store.outsideLinks.map((l) => l.key)).toEqual([outsideKey(1)])
+    expect(store.bubbleCounts.get('external')).toBe(2)
   })
 
   it('is the choice of the project, and of the network view alone', async () => {

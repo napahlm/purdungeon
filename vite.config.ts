@@ -13,6 +13,13 @@ export default defineConfig({
     },
   },
   clearScreen: false,
+  build: {
+    // The bundle is read from the app's own files, never fetched over a
+    // network, so the size at which Vite suggests splitting it for a slow
+    // connection means nothing here. Well above today's size, so that real
+    // bloat still gets a warning.
+    chunkSizeWarningLimit: 1000,
+  },
   test: {
     // Components and stores are tested against a DOM that needs no browser.
     environment: 'happy-dom',

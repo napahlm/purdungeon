@@ -661,10 +661,20 @@ function tick(now: number) {
   else layoutRested()
 }
 
-/** A bubble that changed size has a different width for its label. */
+/** A bubble that changed size has a different width for its label. And a
+ *  picture that changed shape is framed now that it has its shape. */
 function layoutRested() {
   updateBubbles()
+  if (fitOwed) {
+    fitOwed = false
+    fitView()
+  }
 }
+
+// The whole picture was asked to be framed again (the outside opened into a
+// bubble). Not before the layout has made room for it: framed at once, the
+// view would hold the bubbles where they no longer are.
+let fitOwed = false
 
 // ── Emphasis ─────────────────────────────────────────────────────────────
 
@@ -1023,6 +1033,20 @@ watch(
 watch(
   () => topology.layoutWake,
   () => runLayout(),
+)
+
+watch(
+  () => topology.fitRequest,
+  async () => {
+    fitOwed = true
+    // Every watcher of this change has run by the next tick: if none of
+    // them set the layout going, nothing will move and it is framed now.
+    await nextTick()
+    if (fitOwed && frame === 0) {
+      fitOwed = false
+      fitView()
+    }
+  },
 )
 
 // Re-frame when the findings panel opens or collapses, so content settles

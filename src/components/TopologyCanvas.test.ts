@@ -898,6 +898,8 @@ describe('the outside as one node on the canvas', () => {
     await frames(600)
     const kept = group('node-5')
     store.selectNode(1)
+    // Looking somewhere else entirely when it opens.
+    stage().position({ x: -9000, y: -9000 })
 
     store.setCollapseExternal(false)
     await frames(5000)
@@ -910,6 +912,15 @@ describe('the outside as one node on the canvas', () => {
     expect(group('node-5')).toBe(kept)
     const external = store.bubbles.find((b) => b.key === 'external')!
     expect(group('bubble-external').position()).toEqual({ x: external.x, y: external.y })
+    // The networks gave way to the bubble, and the view was framed once
+    // they had: every bubble is inside the window, not where it used to be.
+    for (const id of drawn('bubble-')) {
+      const box = group(id).getClientRect()
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(WIDTH)
+      expect(box.y + box.height).toBeLessThanOrEqual(HEIGHT)
+    }
 
     // Only this bubble's title carries the way back.
     expect(group('bubble-net:10.0.1.0/24').findOne('.bubble-collapse')).toBeUndefined()

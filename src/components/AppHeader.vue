@@ -164,7 +164,9 @@ async function close(discard = false) {
         </span>
         <span class="mx-1.5 text-border-strong">·</span>
         <span class="whitespace-nowrap tabular-nums">
-          <span class="inline-block min-w-[3ch] text-right">{{ topologyStore.edges.length }}</span>
+          <span class="inline-block min-w-[3ch] text-right">{{
+            topologyStore.conversationCount
+          }}</span>
           conversations
         </span>
         <template v-if="linkLayerCount > 0">
