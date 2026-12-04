@@ -176,8 +176,8 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>) {
 
   /** The scale at which a content rect fills the viewport beside the panel
    *  on the left, with a margin around it. */
-  function fitScale(s: Konva.Stage, bounds: Bounds, insetLeft: number): number {
-    const availWidth = Math.max(1, s.width() - insetLeft)
+  function fitScale(s: Konva.Stage, bounds: Bounds, insetLeft: number, insetRight = 0): number {
+    const availWidth = Math.max(1, s.width() - insetLeft - insetRight)
     return Math.min(
       (availWidth - FIT_PAD * 2) / bounds.width,
       (s.height() - FIT_PAD * 2) / bounds.height,
@@ -192,8 +192,9 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>) {
     insetLeft: number,
     newScale: number,
     animate: boolean,
+    insetRight = 0,
   ) {
-    const availWidth = Math.max(1, s.width() - insetLeft)
+    const availWidth = Math.max(1, s.width() - insetLeft - insetRight)
     tweenViewport(
       s,
       newScale,
@@ -208,11 +209,11 @@ export function useCanvas(containerRef: Ref<HTMLDivElement | null>) {
    * reserves space on the left for the findings panel, which overlays the
    * canvas, so content frames into the clear area beside it.
    */
-  function fitToContent(bounds: Bounds, insetLeft = 0, animate = true) {
+  function fitToContent(bounds: Bounds, insetLeft = 0, insetRight = 0, animate = true) {
     const s = stage.value
     if (!s || bounds.width <= 0 || bounds.height <= 0) return
-    const fit = Math.min(fitScale(s, bounds, insetLeft), FIT_MAX_SCALE)
-    centreOn(s, bounds, insetLeft, clampScale(fit), animate)
+    const fit = Math.min(fitScale(s, bounds, insetLeft, insetRight), FIT_MAX_SCALE)
+    centreOn(s, bounds, insetLeft, clampScale(fit), animate, insetRight)
   }
 
   /**

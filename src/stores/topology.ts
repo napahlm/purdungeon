@@ -1172,20 +1172,27 @@ export const useTopologyStore = defineStore('topology', () => {
    * network view one inside a bubble cannot leave it, and one between
    * bubbles goes anywhere. The node then says where it ended up.
    */
-  function moveNode(hostId: number, x: number, y: number) {
+  function moveNode(hostId: number, x: number, y: number): LayoutChanges | null {
     const node = nodesByHostId.value.get(hostId)
-    if (!node) return
+    if (!node) return null
     if (layout) {
+      // A bubble with one device in it has no room to grab beside the
+      // device, so carrying the device carries its bubble.
+      const bubble = node.ties ? undefined : bubblesByKey.value.get(node.bandKey)
+      if (bubble && bubbleCounts.value.get(bubble.key) === 1) {
+        return dragBubble(bubble.key, x - (node.x - bubble.x), y - (node.y - bubble.y))
+      }
       const at = layout.dragNode(hostId, x, y)
-      if (!at) return
+      if (!at) return null
       node.x = at.x
       node.y = at.y
       layoutWake.value++
-      return
+      return null
     }
     const band = bands.value.find((b) => b.key === node.bandKey)
     node.x = x
     node.y = band ? clampToBand(band, y) : y
+    return null
   }
 
   /** Let go of a device: it stays where it was dropped, and that is

@@ -6,7 +6,7 @@ import { useTopologyStore } from '@/stores/topology'
 import { useHighlightsStore } from '@/stores/highlights'
 import { useAppStore } from '@/stores/app'
 import { useTimelineStore } from '@/stores/timeline'
-import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH } from '@/ui/layout'
+import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, LEGEND_WIDTH } from '@/ui/layout'
 import { createNodeGroup, updateNodeGroup, type NodeEmphasis } from '@/canvas/CanvasNode'
 import {
   bandCurve,
@@ -263,8 +263,11 @@ function noteFailure(e: unknown) {
 
 const nodeCallbacks = {
   onDragMove(hostId: number, x: number, y: number) {
-    topology.moveNode(hostId, x, y)
-    repointAround(hostId)
+    // Carrying the only device of a bubble carries the bubble, which moves
+    // more than the one node.
+    const carried = topology.moveNode(hostId, x, y)
+    if (carried) applyChanges(carried)
+    else repointAround(hostId)
     const node = topology.nodesByHostId.get(hostId)
     return node ? { x: node.x, y: node.y } : { x, y }
   },
@@ -717,8 +720,18 @@ function whenVisible(change: () => void) {
   change()
 }
 
+// The legend floats over the top right corner. Where the canvas is wide
+// enough to spare the room, content is framed beside it, not under it.
+const ROOM_BESIDE_LEGEND = 560
+
+function insetRight(): number {
+  const width = containerRef.value?.clientWidth ?? 0
+  const legend = LEGEND_WIDTH + 24
+  return width - insetLeft() - legend >= ROOM_BESIDE_LEGEND ? legend : 0
+}
+
 function fitView() {
-  whenVisible(() => fitToContent(contentBounds(), insetLeft()))
+  whenVisible(() => fitToContent(contentBounds(), insetLeft(), insetRight()))
 }
 
 /** Room left around devices brought into view, so they do not sit at the
