@@ -2,6 +2,7 @@ import Konva from 'konva'
 import type { CanvasNode } from '@/types/canvas'
 import { effectiveRole, type Role } from '@/types/network'
 import { UI, FONTS, MOTION } from '@/ui/tokens'
+import { onPress } from './press'
 
 export const NODE_RADIUS = 14
 const LABEL_GAP = 9
@@ -16,8 +17,8 @@ const LABEL_PAD_Y = 2
  */
 export type NodeEmphasis = 'highlight' | 'match' | 'dim' | 'greyed' | 'none'
 
-const DIM_OPACITY = 0.18
-const GREYED_OPACITY = 0.45
+export const DIM_OPACITY = 0.18
+export const GREYED_OPACITY = 0.45
 
 /** Three letters inside the shape, so a role reads at a glance without the
  *  legend. Empty for a device the analysis could not place. */
@@ -170,7 +171,8 @@ export function createNodeGroup(
     /** Returns where the node ended up, which the store may have held back. */
     onDragMove: (hostId: number, x: number, y: number) => { x: number; y: number }
     onDragEnd: (hostId: number) => void
-    onClick: (hostId: number) => void
+    /** `toggle` when the click adds to the selection or takes out of it. */
+    onClick: (hostId: number, toggle: boolean) => void
   },
 ): Konva.Group {
   const group = new Konva.Group({
@@ -223,10 +225,7 @@ export function createNodeGroup(
     callbacks.onDragEnd(hostId)
   })
 
-  group.on('click tap', (e) => {
-    e.cancelBubble = true
-    callbacks.onClick(hostId)
-  })
+  onPress(group, (toggle) => callbacks.onClick(hostId, toggle))
 
   group.on('mouseenter', () => {
     const stage = group.getStage()
@@ -240,15 +239,12 @@ export function createNodeGroup(
   return group
 }
 
-export function updateNodeGroup(
-  group: Konva.Group,
-  node: CanvasNode,
-  selected: boolean,
-  emphasis: NodeEmphasis = 'none',
-) {
-  group.x(node.x)
-  group.y(node.y)
-
+/**
+ * Show the ring and the halo that say how a device stands: selected, lit
+ * by a search or a finding, or in the highlight that is showing. Shared with
+ * the Outside node, which stands the same ways.
+ */
+export function showStanding(group: Konva.Group, selected: boolean, emphasis: NodeEmphasis) {
   const lit = emphasis === 'highlight' || emphasis === 'match'
   const ring = group.findOne('.node-ring') as Konva.Circle | undefined
   if (ring) {
@@ -272,6 +268,18 @@ export function updateNodeGroup(
     }
   }
   group.findOne('.node-halo')?.visible(emphasis === 'highlight')
+}
+
+export function updateNodeGroup(
+  group: Konva.Group,
+  node: CanvasNode,
+  selected: boolean,
+  emphasis: NodeEmphasis = 'none',
+) {
+  group.x(node.x)
+  group.y(node.y)
+
+  showStanding(group, selected, emphasis)
 
   // Greyed out, a device gives up its colour as well as its weight.
   const greyed = emphasis === 'greyed'

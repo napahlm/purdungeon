@@ -547,6 +547,92 @@ describe('dragging', () => {
   })
 })
 
+describe('a bubble folded into one node', () => {
+  /** One network of `size` devices, a folded bubble `out`, and whatever
+   *  sits between or reaches across. */
+  function withFolded(size: number, joints: Leg[][] = []): LayoutInput {
+    const input = session([size], joints)
+    input.bubbles.push('out')
+    input.folded = ['out']
+    return input
+  }
+
+  it('is one small size, and keeps its distance like any bubble', () => {
+    const layout = settled(withFolded(30))
+    const out = layout.bubble('out')!
+    expect(out.r).toBe(T.foldedRadius)
+    expect(out.devices).toEqual([])
+    expectNoBubbleOverlap(layout)
+  })
+
+  it('sits by the device that leads to it, which may rest right above it', () => {
+    const layout = settled(
+      withFolded(12, [
+        [
+          { bubble: 'b0', kind: 'member' },
+          { bubble: 'out', kind: 'gateway' },
+        ],
+      ]),
+    )
+    expectJointsClear(layout)
+    const joint = layout.joints[0]
+    const out = layout.bubble('out')!
+    expect(Math.hypot(joint.x - out.x, joint.y - out.y)).toBeLessThan(out.r + T.legRest + 20)
+
+    // Above a network's top is where its label is, and a device is kept
+    // out of it. A node carries its label below itself.
+    const above = { x: out.x, y: out.y - out.r - T.jointClearance - 2 }
+    layout.dragNode(joint.id, above.x, above.y)
+    layout.release()
+    layout.settle()
+    expect(joint.x).toBeCloseTo(above.x, 6)
+    expect(joint.y).toBeCloseTo(above.y, 6)
+  })
+
+  it('is put down near the bubble of a device that talks to it', () => {
+    const input = session([8, 8, 8])
+    input.bubbles.push('out')
+    input.folded = ['out']
+    // The first device of the last network.
+    input.reaches = [{ id: 17, bubble: 'out' }]
+    const layout = settled(input)
+    const out = layout.bubble('out')!
+    const gap = (key: string) => {
+      const b = layout.bubble(key)!
+      return Math.hypot(b.x - out.x, b.y - out.y) - b.r - out.r
+    }
+    expect(gap('b2')).toBeLessThan(T.bubbleGap + 30)
+    expect(gap('b2')).toBeLessThan(gap('b0'))
+    expect(gap('b2')).toBeLessThan(gap('b1'))
+  })
+
+  it('opens into a disc of its devices where it sits, and folds back there', () => {
+    const open: LayoutInput = {
+      bubbles: ['out'],
+      members: [1, 2, 3, 4, 5, 6].map((id) => ({ id, bubble: 'out' })),
+      joints: [],
+      links: [],
+    }
+    const layout = settled(open)
+    const out = layout.bubble('out')!
+    const at = { x: out.x, y: out.y }
+    const places = out.devices.map((d) => [d.id, d.x, d.y])
+
+    layout.sync({ bubbles: ['out'], folded: ['out'], members: [], joints: [], links: [] })
+    // It closes over a few steps, not at once.
+    expect(out.r).toBe(radiusFor(6))
+    layout.settle()
+    expect(out.r).toBe(T.foldedRadius)
+    expect({ x: out.x, y: out.y }).toEqual(at)
+
+    layout.sync(open)
+    layout.settle()
+    expect(out.r).toBe(radiusFor(6))
+    expect({ x: out.x, y: out.y }).toEqual(at)
+    expect(out.devices.map((d) => [d.id, d.x, d.y])).toEqual(places)
+  })
+})
+
 describe('cost', () => {
   it('steps 500 devices in 60 bubbles well inside a frame', () => {
     const layout = new BubbleLayout()

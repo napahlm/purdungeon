@@ -1,5 +1,6 @@
-import type { Host } from '@/types/network'
+import type { Host, NetworkInfo } from '@/types/network'
 import { effectiveRole } from '@/types/network'
+import type { Fold } from '@/types/canvas'
 import { compareAddresses } from '@/utils/search'
 import type { Leg } from './layout'
 
@@ -57,12 +58,42 @@ export function compareBubbles(a: string, b: string): number {
   return compareAddresses(addressA, addressB) || Number(prefixA) - Number(prefixB)
 }
 
-/** What a bubble is called: a network by its name and range, or by its
- *  range alone while it has no name. */
-export function bubbleTitle(key: string, names: ReadonlyMap<string, string | null>): string {
-  if (key === EXTERNAL_BUBBLE) return 'External'
-  if (key === NO_ADDRESS_BUBBLE) return 'No address'
+/** Whether the outside is one node or a bubble of every address; null for
+ *  any other bubble, which is always a disc of its devices. */
+export function foldOf(key: string, collapsed: boolean): Fold | null {
+  if (key !== EXTERNAL_BUBBLE) return null
+  return collapsed ? 'folded' : 'open'
+}
+
+/**
+ * What a bubble is called: a network by its name and range, or by its range
+ * alone while it has no name, with the other ranges on the same link to say
+ * more quietly beside it. The outside goes by what it is drawn as.
+ */
+export function bubbleLabel(
+  key: string,
+  networks: ReadonlyMap<string, NetworkInfo>,
+  fold: Fold | null,
+): { title: string; also: string[] } {
+  if (key === EXTERNAL_BUBBLE) {
+    return { title: fold === 'folded' ? 'Outside' : 'External', also: [] }
+  }
+  if (key === NO_ADDRESS_BUBBLE) return { title: 'No address', also: [] }
   const cidr = key.slice(NETWORK_PREFIX.length)
-  const name = names.get(cidr)
-  return name ? `${name} · ${cidr}` : cidr
+  const network = networks.get(cidr)
+  return {
+    title: network?.name ? `${network.name} · ${cidr}` : cidr,
+    also: network?.also ?? [],
+  }
+}
+
+/**
+ * Where the line to the Outside node starts for a conversation between a
+ * device inside the site and an address outside it: at the device the
+ * address was reached through, when that is known and on the canvas: a
+ * network whose router is known shows one line out, not one per device.
+ * Otherwise at the inside device itself, which is all the capture can say.
+ */
+export function carrierOf<T>(outside: Host, inside: T, drawn: ReadonlyMap<number, T>): T {
+  return (outside.via === null ? undefined : drawn.get(outside.via)) ?? inside
 }

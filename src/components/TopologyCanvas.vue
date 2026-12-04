@@ -2,7 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import Konva from 'konva'
 import { useCanvas } from '@/composables/useCanvas'
-import { useTopologyStore } from '@/stores/topology'
+import { pairKey, useTopologyStore, type OutsideSelection } from '@/stores/topology'
 import { useHighlightsStore } from '@/stores/highlights'
 import { useAppStore } from '@/stores/app'
 import { useTimelineStore } from '@/stores/timeline'
@@ -11,6 +11,7 @@ import { createNodeGroup, updateNodeGroup, type NodeEmphasis } from '@/canvas/Ca
 import {
   bandCurve,
   bubbleCurve,
+  outsideCurve,
   badgeOpacity,
   createLinkLine,
   updateLinkLine,
@@ -22,7 +23,17 @@ import {
 import { createRouteLine, updateRouteLine } from '@/canvas/CanvasRoute'
 import { createBubbleGroup, moveBubbleGroup, updateBubbleGroup } from '@/canvas/CanvasBubble'
 import { createLeg, updateLeg } from '@/canvas/CanvasLeg'
-import type { CanvasLeg, CanvasLink, CanvasNode, CanvasRoute, LayoutChanges } from '@/types/canvas'
+import { createOutsideGroup, updateOutsideGroup } from '@/canvas/CanvasOutside'
+import { onPress } from '@/canvas/press'
+import type {
+  CanvasLeg,
+  CanvasLink,
+  CanvasNode,
+  CanvasRoute,
+  DrawnLink,
+  LayoutChanges,
+  OutsideLink,
+} from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
 
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -46,11 +57,15 @@ function showEverything() {
 }
 
 const nodeGroups = new Map<number, Konva.Group>()
+// Links between devices and the lines to the Outside node, by their keys.
 const linkLines = new Map<string, Konva.Line>()
 const linkBadges = new Map<string, Konva.Label>()
 const routeLines = new Map<string, Konva.Line>()
 const bubbleGroups = new Map<string, Konva.Group>()
 const legGroups = new Map<string, Konva.Group>()
+// Everything outside the site, while it is folded into one node. It is a
+// bubble to the layout and drawn among the devices: lines end under it.
+let outsideGroup: Konva.Group | null = null
 
 // Sub-groups keep z-order stable while the diff adds and removes children.
 // Behind everything, the Purdue view's bands or the network view's bubbles;
@@ -108,6 +123,12 @@ let bubbled = false
  *  stacked, so links there run vertically; bubbles lie anywhere. */
 function curveOf(ends: { source: CanvasNode; target: CanvasNode }): number[] {
   return bubbled ? bubbleCurve(ends) : bandCurve(ends)
+}
+
+/** The curve of a line to the Outside node. Its lines are only in view
+ *  while the node is. */
+function outsideCurveOf(link: OutsideLink): number[] {
+  return outsideCurve(link.carrier, topology.outside ?? link.carrier)
 }
 
 function bandBounds() {
@@ -274,19 +295,20 @@ const nodeCallbacks = {
   onDragEnd(hostId: number) {
     topology.dropNode(hostId)
   },
-  onClick(hostId: number) {
+  onClick(hostId: number, toggle: boolean) {
     // While a highlight is being put together, a click puts the device in
-    // it or takes it out.
+    // it or takes it out, whatever keys are held.
     const editing = highlights.editingId
     if (editing !== null) {
       highlights.toggleHost(editing, hostId).catch(noteFailure)
       return
     }
-    topology.selectNode(hostId === topology.selectedNodeId ? null : hostId)
+    if (toggle) topology.toggleNode(hostId)
+    else topology.selectNode(hostId === topology.selectedNodeId ? null : hostId)
   },
 }
 
-function onLinkClick(key: string) {
+function onLinkClick(key: string, toggle: boolean) {
   const editing = highlights.editingId
   if (editing !== null) {
     const link = topology.links.find((l) => l.key === key)
@@ -295,7 +317,44 @@ function onLinkClick(key: string) {
     }
     return
   }
-  topology.selectLink(key === topology.selectedLinkKey ? null : key)
+  if (toggle) topology.toggleLink(key)
+  else topology.selectLink(key === topology.selectedLinkKey ? null : key)
+}
+
+/**
+ * A click on the Outside node (`all`) or on the line of one device to it.
+ * Neither can be part of a selection of several or of a highlight, so a
+ * click that would add to the devices and links selected leaves them be; any
+ * other opens the node's panel, also while a highlight is being added to.
+ */
+function onOutsideClick(what: OutsideSelection, toggle: boolean) {
+  if (toggle && topology.selectionCount > 0) return
+  topology.selectOutside(what === topology.selectedOutside ? null : what)
+}
+
+function onOutsideLinkClick(key: string, toggle: boolean) {
+  const link = topology.outsideLinks.find((l) => l.key === key)
+  if (link) onOutsideClick(link.carrier.host.id, toggle)
+}
+
+const outsideCallbacks = {
+  onDragMove(x: number, y: number) {
+    const outside = topology.outside
+    if (outside) applyChanges(topology.dragBubble(outside.key, x, y))
+  },
+  onDragEnd() {
+    topology.dropBubble()
+  },
+  onClick(toggle: boolean) {
+    onOutsideClick('all', toggle)
+  },
+}
+
+/** A plain click on empty canvas clears the selection. One with a key held
+ *  that adds to it was aimed at something and missed: what was collected so
+ *  far stays. */
+function onEmptyClick(toggle: boolean) {
+  if (!toggle) topology.clearSelection()
 }
 
 const bubbleCallbacks = {
@@ -312,8 +371,9 @@ const bubbleCallbacks = {
     topology.dropBubble()
   },
   // A click on a bubble's disc is a click on empty canvas.
-  onClick() {
-    topology.clearSelection()
+  onClick: onEmptyClick,
+  onCollapse() {
+    topology.setCollapseExternal(true)
   },
 }
 
@@ -332,6 +392,8 @@ function syncGraph() {
 
   const liveBubbles = new Set<string>()
   for (const bubble of topology.shownBubbles) {
+    // Folded, the outside is drawn as a node, below.
+    if (bubble.fold === 'folded') continue
     liveBubbles.add(bubble.key)
     if (!bubbleGroups.has(bubble.key)) {
       const group = createBubbleGroup(bubble, bubbleCallbacks)
@@ -371,22 +433,26 @@ function syncGraph() {
   }
 
   const liveLinks = new Set<string>()
-  for (const link of topology.links) {
+  const drawLink = (link: DrawnLink, points: () => number[], onClick: typeof onLinkClick) => {
     liveLinks.add(link.key)
     if (!linkLines.has(link.key)) {
-      const line = createLinkLine(link, curveOf(link), { onClick: onLinkClick })
+      const line = createLinkLine(link, points(), { onClick })
       linksGroup!.add(line)
       linkLines.set(link.key, line)
     }
     const badge = linkBadges.get(link.key)
     if (link.conversationCount > 1 && !badge) {
-      const created = createLinkBadge(link, curveOf(link))
+      const created = createLinkBadge(link, points())
       badgesGroup!.add(created)
       linkBadges.set(link.key, created)
     } else if (link.conversationCount <= 1 && badge) {
       badge.destroy()
       linkBadges.delete(link.key)
     }
+  }
+  for (const link of topology.links) drawLink(link, () => curveOf(link), onLinkClick)
+  for (const link of topology.outsideLinks) {
+    drawLink(link, () => outsideCurveOf(link), onOutsideLinkClick)
   }
   for (const [key, line] of linkLines) {
     if (!liveLinks.has(key)) {
@@ -445,6 +511,15 @@ function syncGraph() {
     }
   }
 
+  const outside = topology.outside
+  if (outside && !outsideGroup) {
+    outsideGroup = createOutsideGroup(outside, outsideCallbacks)
+    nodesGroup!.add(outsideGroup)
+  } else if (!outside && outsideGroup) {
+    retire(outsideGroup)
+    outsideGroup = null
+  }
+
   renderBands()
   updateStyles()
 }
@@ -460,13 +535,21 @@ function retire(group: Konva.Group) {
 // the layout moves in every frame, and how a link or a leg looks does not
 // change with where it is.
 
-function repointLink(link: CanvasLink) {
-  const line = linkLines.get(link.key)
-  const badge = linkBadges.get(link.key)
+function repoint(key: string, points: () => number[]) {
+  const line = linkLines.get(key)
+  const badge = linkBadges.get(key)
   if (!line && !badge) return
-  const points = curveOf(link)
-  line?.points(points)
-  if (badge) moveLinkBadge(badge, points)
+  const at = points()
+  line?.points(at)
+  if (badge) moveLinkBadge(badge, at)
+}
+
+function repointLink(link: CanvasLink) {
+  repoint(link.key, () => curveOf(link))
+}
+
+function repointOutsideLink(link: OutsideLink) {
+  repoint(link.key, () => outsideCurveOf(link))
 }
 
 function repointRoute(route: CanvasRoute) {
@@ -481,6 +564,8 @@ function repointLeg(leg: CanvasLeg) {
 /** Re-point what hangs off one device that moved. */
 function repointAround(hostId: number) {
   for (const link of topology.linksByHostId.get(hostId) ?? []) repointLink(link)
+  const out = topology.outsideLinkByCarrier.get(hostId)
+  if (out) repointOutsideLink(out)
   for (const route of topology.routesByHostId.get(hostId) ?? []) repointRoute(route)
   for (const leg of topology.legsByHostId.get(hostId) ?? []) repointLeg(leg)
 }
@@ -497,13 +582,23 @@ const repointed = new Set<string>()
 function applyChanges(changes: LayoutChanges) {
   if (changes.bubbles.length === 0 && changes.nodes.length === 0) return
   const linksOf = topology.linksByHostId
+  const outsideLinkOf = topology.outsideLinkByCarrier
   const routesOf = topology.routesByHostId
   const legsOf = topology.legsByHostId
   const legsAt = topology.legsByBubble
   repointed.clear()
   for (const bubble of changes.bubbles) {
-    const group = bubbleGroups.get(bubble.key)
-    if (group) moveBubbleGroup(group, bubble)
+    if (bubble.fold === 'folded') {
+      // The Outside node moved: so does the far end of every line to it.
+      outsideGroup?.position({ x: bubble.x, y: bubble.y })
+      for (const link of topology.outsideLinks) {
+        repointed.add(link.key)
+        repointOutsideLink(link)
+      }
+    } else {
+      const group = bubbleGroups.get(bubble.key)
+      if (group) moveBubbleGroup(group, bubble)
+    }
     for (const leg of legsAt.get(bubble.key) ?? []) repointLeg(leg)
   }
   for (const node of changes.nodes) {
@@ -514,6 +609,8 @@ function applyChanges(changes: LayoutChanges) {
       repointed.add(link.key)
       repointLink(link)
     }
+    const out = outsideLinkOf.get(id)
+    if (out && !repointed.has(out.key)) repointOutsideLink(out)
     for (const route of routesOf.get(id) ?? []) {
       // A route and a link between the same two devices share a key.
       const key = `route ${route.key}`
@@ -580,6 +677,23 @@ function isLit(hostId: number): boolean {
   return emphasis === 'highlight' || emphasis === 'match'
 }
 
+/** Restyle one line and the badge on it. */
+function styleLink(
+  link: DrawnLink,
+  points: number[],
+  selected: boolean,
+  emphasis: LinkEmphasis,
+  carrying: boolean,
+) {
+  const line = linkLines.get(link.key)
+  if (line) updateLinkLine(line, link, points, selected, emphasis, carrying)
+  const badge = linkBadges.get(link.key)
+  if (badge) {
+    updateLinkBadge(badge, link, points)
+    badge.opacity(badgeOpacity(emphasis))
+  }
+}
+
 /**
  * Restyle everything for the highlight, search, finding and selection in
  * force. They compose, the strongest winning where several apply to one
@@ -597,15 +711,48 @@ function updateStyles() {
   const highlighting = highlights.active !== null
   const inHighlight = highlights.activeHostIds
   const linksInHighlight = highlights.activeLinkKeys
+  const selectedNodes = topology.selectedNodeIds
+  const selectedLinks = topology.selectedLinkKeys
+  const outsideLinks = topology.outsideLinks
+
+  // A pair of a highlighted connection may be a device and an address
+  // folded into the Outside node: then the line that carries it is the
+  // connection's.
+  const outsideInHighlight = (link: OutsideLink) =>
+    link.edges.filter((e) => linksInHighlight.has(pairKey(e.inside.host.id, e.outside.id)))
 
   // The two ends of a highlighted connection are part of the picture, also
   // when the devices themselves were not picked.
   const highlightEnds = new Set<number>()
+  let outsideIsEnd = false
   if (highlighting) {
     for (const link of topology.links) {
       if (!linksInHighlight.has(link.key)) continue
       highlightEnds.add(link.source.host.id)
       highlightEnds.add(link.target.host.id)
+    }
+    for (const link of outsideLinks) {
+      for (const edge of outsideInHighlight(link)) {
+        highlightEnds.add(edge.inside.host.id)
+        highlightEnds.add(link.carrier.host.id)
+        outsideIsEnd = true
+      }
+    }
+  }
+
+  // What the one device selected said travels over its links, and to the
+  // outside over the line of whichever device carries it there. Those lines
+  // stand out, and the device they leave the site through is marked. The
+  // same goes for an outside address whose panel is open.
+  const own = topology.selectedNodeId
+  const carrying = new Set<string>()
+  const waysOut = new Set<number>()
+  if (own !== null) {
+    for (const link of topology.linksByHostId.get(own) ?? []) carrying.add(link.key)
+    for (const link of outsideLinks) {
+      if (!link.edges.some((e) => e.inside.host.id === own || e.outside.id === own)) continue
+      carrying.add(link.key)
+      if (link.carrier.host.id !== own) waysOut.add(link.carrier.host.id)
     }
   }
 
@@ -620,6 +767,7 @@ function updateStyles() {
     else if (findingHosts.has(id)) emphasis = 'match'
     else if (highlightEnds.has(id)) emphasis = 'none'
     else if (nodesFocused) emphasis = 'dim'
+    else if (waysOut.has(id)) emphasis = 'match'
     else if (node.dimmed) emphasis = 'greyed'
     emphasisOf.set(id, emphasis)
     if (emphasis === 'highlight' || highlightEnds.has(id)) {
@@ -627,7 +775,7 @@ function updateStyles() {
       else for (const tie of node.ties) if (tie.kind === 'member') bubblesInPicture.add(tie.bubble)
     }
     const group = nodeGroups.get(id)
-    if (group) updateNodeGroup(group, node, id === topology.selectedNodeId, emphasis)
+    if (group) updateNodeGroup(group, node, selectedNodes.has(id), emphasis)
   }
 
   const linksFocused = highlighting || searching || findingConns.size > 0
@@ -638,15 +786,44 @@ function updateStyles() {
     else if (link.edges.some((e) => findingConns.has(e.connection.id))) emphasis = 'lit'
     else if (linksFocused) emphasis = 'faded'
     else if (link.dimmed) emphasis = 'greyed'
-    const points = curveOf(link)
-    const line = linkLines.get(link.key)
-    if (line) updateLinkLine(line, link, points, link.key === topology.selectedLinkKey, emphasis)
-    const badge = linkBadges.get(link.key)
-    if (badge) {
-      updateLinkBadge(badge, link, points)
-      badge.opacity(badgeOpacity(emphasis))
-    }
+    styleLink(link, curveOf(link), selectedLinks.has(link.key), emphasis, carrying.has(link.key))
   }
+
+  for (const link of outsideLinks) {
+    let emphasis: LinkEmphasis = 'none'
+    if (highlighting && outsideInHighlight(link).length > 0) emphasis = 'highlight'
+    else if (searching && matchedLinks.has(link.key)) emphasis = 'lit'
+    else if (link.edges.some((e) => findingConns.has(e.connection.id))) emphasis = 'lit'
+    else if (linksFocused) emphasis = 'faded'
+    else if (link.dimmed) emphasis = 'greyed'
+    const selected = topology.selectedOutside === link.carrier.host.id
+    styleLink(link, outsideCurveOf(link), selected, emphasis, carrying.has(link.key))
+  }
+
+  // The Outside node stands the way a device would for any one of the
+  // addresses folded into it: in the highlight, matched, named by the
+  // finding. It is greyed only when every one of them is.
+  let anyHighlighted = false
+  let anyMatched = false
+  let allGreyed = topology.outsideHosts.length > 0
+  for (const host of topology.outsideHosts) {
+    if (highlighting && inHighlight.has(host.id)) anyHighlighted = true
+    if ((searching && matched.has(host.id)) || findingHosts.has(host.id)) anyMatched = true
+    if (host.display !== 'dimmed') allGreyed = false
+  }
+  let standing: NodeEmphasis = 'none'
+  if (anyHighlighted) standing = 'highlight'
+  else if (anyMatched) standing = 'match'
+  else if (outsideIsEnd) standing = 'none'
+  else if (nodesFocused) standing = 'dim'
+  else if (allGreyed) standing = 'greyed'
+  outsideStanding = {
+    emphasis: standing,
+    // Selected itself, or standing for the address whose panel is open.
+    selected:
+      topology.selectedOutside === 'all' || (own !== null && topology.outsideHostIds.has(own)),
+  }
+  updateOutside()
 
   // A route stays lit only between two devices the highlight, search or
   // finding is about; otherwise it steps back with everything else. With
@@ -687,6 +864,22 @@ function updateBubbles(inPicture: Set<string> | null = pictured) {
     const dimmed = inPicture !== null && !inPicture.has(bubble.key)
     updateBubbleGroup(group, bubble, count, dimmed, labelScale)
   }
+}
+
+// How the Outside node stands, as `updateStyles` last worked it out: its
+// label is laid out again when the view zooms, which changes none of this.
+let outsideStanding: { emphasis: NodeEmphasis; selected: boolean } = {
+  emphasis: 'none',
+  selected: false,
+}
+
+/** Set what the Outside node says and how it stands. */
+function updateOutside() {
+  const outside = topology.outside
+  if (!outside || !outsideGroup) return
+  const count = topology.bubbleCounts.get(outside.key) ?? 0
+  const { emphasis, selected } = outsideStanding
+  updateOutsideGroup(outsideGroup, outside, count, selected, emphasis, labelScale)
 }
 
 // ── Framing ──────────────────────────────────────────────────────────────
@@ -746,12 +939,15 @@ function focusOn(hostIds: number[]) {
     let maxX = -Infinity
     let maxY = -Infinity
     for (const id of hostIds) {
-      const node = topology.nodesByHostId.get(id)
-      if (!node) continue
-      minX = Math.min(minX, node.x)
-      minY = Math.min(minY, node.y)
-      maxX = Math.max(maxX, node.x)
-      maxY = Math.max(maxY, node.y)
+      // An address folded into the Outside node is where that node is.
+      const at =
+        topology.nodesByHostId.get(id) ??
+        (topology.outsideHostIds.has(id) ? topology.outside : null)
+      if (!at) continue
+      minX = Math.min(minX, at.x)
+      minY = Math.min(minY, at.y)
+      maxX = Math.max(maxX, at.x)
+      maxY = Math.max(maxY, at.y)
     }
     if (!Number.isFinite(minX)) return
     bringIntoView(
@@ -800,6 +996,7 @@ watch(
   () => [
     topology.filteredNodes,
     topology.links,
+    topology.outsideLinks,
     topology.routes,
     topology.shownBubbles,
     topology.legs,
@@ -849,6 +1046,7 @@ watch(scale, (s) => {
   if (wanted !== labelScale) {
     labelScale = wanted
     updateBubbles()
+    updateOutside()
   }
   const show = s >= LABEL_MIN_SCALE
   if (show === labelsVisible) return
@@ -860,9 +1058,10 @@ watch(scale, (s) => {
 
 watch(
   () => [
-    topology.selectedNodeId,
+    topology.selectedNodeIds,
+    topology.selectedLinkKeys,
     topology.selectedEdgeId,
-    topology.selectedLinkKey,
+    topology.selectedOutside,
     topology.searchQuery,
     topology.activeFindingKey,
     highlights.active,
@@ -870,11 +1069,10 @@ watch(
   () => updateStyles(),
 )
 
-// Click on empty canvas clears the selection
+// Everything that can be clicked answers its own clicks and keeps them:
+// what reaches the stage is a click on empty canvas.
 watch(stage, (s) => {
-  s?.on('click tap', (e) => {
-    if (e.target === s) topology.clearSelection()
-  })
+  if (s) onPress(s, onEmptyClick)
 })
 </script>
 

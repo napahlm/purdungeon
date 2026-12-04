@@ -15,10 +15,12 @@ import TimelineBar from '@/components/TimelineBar.vue'
 import NodeDetailPanel from '@/components/NodeDetailPanel.vue'
 import EdgeDetailPanel from '@/components/EdgeDetailPanel.vue'
 import LinkDetailPanel from '@/components/LinkDetailPanel.vue'
+import OutsideDetailPanel from '@/components/OutsideDetailPanel.vue'
 import SearchBar from '@/components/SearchBar.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import Sidebar from '@/components/sidebar/Sidebar.vue'
 import HighlightBanner from '@/components/HighlightBanner.vue'
+import SelectionBar from '@/components/SelectionBar.vue'
 import ViewLegend from '@/components/ViewLegend.vue'
 import LoadingOverlay from '@/components/LoadingOverlay.vue'
 import ImportCard from '@/components/ImportCard.vue'
@@ -56,11 +58,21 @@ const onTopology = computed(() => appStore.activeView === 'topology')
 const hasTraffic = computed(() => timeline.fullRange.end > timeline.fullRange.start)
 
 // A detail panel sits on the right; the legend tucks in beside it when open.
+// Several things selected have no panel: the selection bar stands in for it.
 const panelOpen = computed(
   () =>
     topology.selectedNodeId !== null ||
     topology.selectedEdgeId !== null ||
-    topology.selectedLinkKey !== null,
+    topology.selectedLinkKey !== null ||
+    topology.selectedOutside !== null,
+)
+// The Outside node's panel lists addresses and opens theirs over itself:
+// closing that one comes back to the list.
+const outsidePanelOpen = computed(
+  () =>
+    topology.selectedOutside !== null &&
+    topology.selectedNodeId === null &&
+    topology.selectedEdgeId === null,
 )
 
 // Floating controls sit beside the overlaying panels - one shared set of
@@ -69,8 +81,11 @@ const filterBarLeft = computed(
   () => (appStore.findingsCollapsed ? FINDINGS_RAIL_WIDTH : FINDINGS_PANEL_WIDTH) + 12 + 'px',
 )
 const legendRight = computed(() => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + 'px')
-// The bar that says a highlight is being added to sits at the top of the
-// canvas, centred in the strip the sidebar and the legend leave free.
+// The bar that says a highlight is being added to, and the one for a
+// selection of several, sit at the top of the canvas, centred in the strip
+// the sidebar and the legend leave free: clear of the filter bar below.
+// They lie above the sidebar, so that a click there closes the menu the
+// selection bar opens, as a click anywhere else does.
 const bannerRight = computed(
   () => (panelOpen.value ? DETAIL_PANEL_WIDTH + 12 : 12) + LEGEND_WIDTH + 12 + 'px',
 )
@@ -101,16 +116,27 @@ let unlistenDrop: (() => void) | null = null
 let unlistenOpen: (() => void) | null = null
 let unlistenSaved: (() => void) | null = null
 
-// The view the canvas is in and whether routes are drawn belong to the
-// project: changing either is remembered, so it opens the way it was left.
+// The view the canvas is in, whether routes are drawn and whether the
+// outside is one node belong to the project: changing any of them is
+// remembered, so it opens the way it was left.
 watch(
-  () => [topology.viewMode, topology.showRoutes] as const,
-  ([view, showRoutes]) => {
+  () => [topology.viewMode, topology.showRoutes, topology.collapseExternal] as const,
+  ([view, showRoutes, collapseExternal]) => {
     const settings = appStore.project?.settings
-    if (!settings || (settings.view === view && settings.show_routes === showRoutes)) return
-    updateSettings({ ...settings, view, show_routes: showRoutes }).catch((e) =>
-      console.warn('could not store the view', e),
-    )
+    if (
+      !settings ||
+      (settings.view === view &&
+        settings.show_routes === showRoutes &&
+        settings.collapse_external === collapseExternal)
+    ) {
+      return
+    }
+    updateSettings({
+      ...settings,
+      view,
+      show_routes: showRoutes,
+      collapse_external: collapseExternal,
+    }).catch((e) => console.warn('could not store the view', e))
   },
 )
 
@@ -181,6 +207,9 @@ onUnmounted(() => {
               v-if="topology.selectedEdgeId === null && topology.selectedLinkKey !== null"
             />
           </Transition>
+          <Transition name="panel">
+            <OutsideDetailPanel v-if="outsidePanelOpen" />
+          </Transition>
           <div class="absolute bottom-3 z-10" :style="{ left: filterBarLeft }">
             <FilterBar />
           </div>
@@ -188,10 +217,11 @@ onUnmounted(() => {
             <ViewLegend />
           </div>
           <div
-            class="pointer-events-none absolute top-3 z-10 flex justify-center"
+            class="pointer-events-none absolute top-3 z-30 flex flex-col items-center gap-2"
             :style="{ left: filterBarLeft, right: bannerRight }"
           >
             <HighlightBanner />
+            <SelectionBar />
           </div>
         </div>
         <TimelineBar v-if="hasTraffic" />

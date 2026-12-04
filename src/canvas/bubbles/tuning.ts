@@ -22,6 +22,9 @@ export const TUNING = {
   /** A bubble with nothing inside: a network known only through the
    *  devices that sit between it and another. */
   emptyRadius: 56,
+  /** A bubble folded into one node: the room its glyph and the label under
+   *  it take, for everything else to keep clear of. */
+  foldedRadius: 50,
   /** The clear space kept between two bubbles. */
   bubbleGap: 40,
   /** The closest a device between bubbles comes to any rim. */

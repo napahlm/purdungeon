@@ -1,6 +1,7 @@
 import Konva from 'konva'
 import type { CanvasLeg } from '@/types/canvas'
 import { UI } from '@/ui/tokens'
+import { OUTSIDE_RADIUS } from './CanvasOutside'
 
 const LEG_OPACITY = 0.9
 const DIMMED_OPACITY = 0.12
@@ -45,9 +46,11 @@ export function updateLeg(group: Konva.Group, leg: CanvasLeg, dimmed: boolean) {
   const dx = node.x - bubble.x
   const dy = node.y - bubble.y
   const distance = Math.hypot(dx, dy) || 1
-  // The point of the rim that faces the device.
-  const x = bubble.x + (dx / distance) * bubble.r
-  const y = bubble.y + (dy / distance) * bubble.r
+  // The point of the rim that faces the device. Folded into a node, a
+  // bubble's rim is the node's, not that of the room kept around it.
+  const rim = bubble.fold === 'folded' ? OUTSIDE_RADIUS : bubble.r
+  const x = bubble.x + (dx / distance) * rim
+  const y = bubble.y + (dy / distance) * rim
   ;(group.findOne('.leg-line') as Konva.Line).points([node.x, node.y, x, y])
   ;(group.findOne('.leg-port') as Konva.Circle).position({ x, y })
   group.opacity(dimmed ? DIMMED_OPACITY : LEG_OPACITY)

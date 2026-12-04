@@ -80,6 +80,41 @@ describe('highlights', () => {
     expect(backend.highlights[0]).toMatchObject({ host_ids: [5], links: [] })
   })
 
+  it('says how much of several things it holds, and takes them in or out in one write', async () => {
+    const store = useHighlightsStore()
+    const { id } = await store.create('Cell 4', { hostIds: [9, 1], links: [[7, 8]] })
+    const picked = {
+      hostIds: [1, 2],
+      links: [[4, 3]] as [number, number][],
+    }
+    expect(store.holds(id, picked)).toBe('some')
+    expect(store.holds(id, { hostIds: [2], links: [[3, 4]] })).toBe('none')
+    expect(store.holds(id, { hostIds: [1], links: [[8, 7]] })).toBe('all')
+
+    backend.calls = []
+    await store.addAll(id, picked)
+    expect(backend.calls).toEqual(['save_highlight'])
+    // What was in stays where it was; what is new follows, a link by its
+    // lower end first.
+    expect(backend.highlights[0]).toMatchObject({
+      host_ids: [9, 1, 2],
+      links: [
+        [7, 8],
+        [3, 4],
+      ],
+    })
+    expect(store.holds(id, picked)).toBe('all')
+    // Adding what is in already changes nothing.
+    await store.addAll(id, picked)
+    expect(backend.highlights[0].host_ids).toEqual([9, 1, 2])
+
+    backend.calls = []
+    await store.removeAll(id, picked)
+    expect(backend.calls).toEqual(['save_highlight'])
+    expect(backend.highlights[0]).toMatchObject({ host_ids: [9], links: [[7, 8]] })
+    expect(store.holds(id, picked)).toBe('none')
+  })
+
   it('shows one at a time, and showing another ends the editing', async () => {
     const store = useHighlightsStore()
     const first = await store.create('First')

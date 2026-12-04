@@ -44,6 +44,16 @@ const ICONS = {
   pick: [{ d: RING }, { d: 'M8 5.5v5M5.5 8h5' }],
   note: [{ d: 'M3 4.25h10M3 8h10M3 11.75h6' }],
   check: [{ d: 'M3 8.5l3.5 3.5L13 5' }],
+  // Some, not all: a box that is neither ticked nor empty.
+  dash: [{ d: 'M4 8h8' }],
+  // The outside as the canvas draws it: a ring with a meridian and an equator.
+  globe: [{ d: RING }, { d: 'M8 2.25c-3 2.5-3 9 0 11.5c3-2.5 3-9 0-11.5z' }, { d: 'M2.25 8h11.5' }],
+  // Arrows out to the corners, and back in: spread out, and folded into one.
+  expand: [
+    { d: 'M9.75 2.75h3.5v3.5M13.25 2.75L9 7' },
+    { d: 'M6.25 13.25h-3.5v-3.5M2.75 13.25L7 9' },
+  ],
+  collapse: [{ d: 'M12.75 6.5h-3.5V3M9.25 6.5l4-4' }, { d: 'M3.25 9.5h3.5V13M6.75 9.5l-4 4' }],
   close: [{ d: 'M3.5 3.5l9 9M12.5 3.5l-9 9' }],
   chevronLeft: [{ d: 'M10 4L6 8l4 4' }],
   chevronRight: [{ d: 'M6 4l4 4-4 4' }],

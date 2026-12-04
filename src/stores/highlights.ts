@@ -9,6 +9,16 @@ function ordered(a: number, b: number): [number, number] {
   return a < b ? [a, b] : [b, a]
 }
 
+/** Devices and connections named together: one thing from a panel, or
+ *  everything a selection of several holds. */
+export interface Picked {
+  hostIds: number[]
+  links: [number, number][]
+}
+
+/** How much of what was picked a highlight holds. */
+export type Held = 'all' | 'some' | 'none'
+
 /**
  * Saved highlights: named sets of devices and connections the user picked
  * out for a purpose, kept with the project. One of them can be showing (the
@@ -63,10 +73,7 @@ export const useHighlightsStore = defineStore('highlights', () => {
    * Start a highlight. With nothing in it yet it opens for editing, so the
    * next clicks on the canvas fill it; seeded from a selection it just shows.
    */
-  async function create(
-    name: string,
-    seed: { hostIds?: number[]; links?: [number, number][] } = {},
-  ): Promise<Highlight> {
+  async function create(name: string, seed: Partial<Picked> = {}): Promise<Highlight> {
     const created = await useTauri().saveHighlight({
       name: name.trim() || 'Highlight',
       note: '',
@@ -136,6 +143,37 @@ export const useHighlightsStore = defineStore('highlights', () => {
     return find(id).links.some(([x, y]) => x === low && y === high)
   }
 
+  /** Whether a highlight holds all of what was picked, some of it, or none. */
+  function holds(id: number, picked: Picked): Held {
+    let held = 0
+    for (const hostId of picked.hostIds) if (hasHost(id, hostId)) held++
+    for (const [a, b] of picked.links) if (hasLink(id, a, b)) held++
+    if (held === 0) return 'none'
+    return held === picked.hostIds.length + picked.links.length ? 'all' : 'some'
+  }
+
+  /** Put everything picked in a highlight, in one write. What is in already
+   *  stays where it is in it. */
+  async function addAll(id: number, picked: Picked) {
+    const highlight = find(id)
+    const host_ids = [...highlight.host_ids]
+    for (const hostId of picked.hostIds) if (!host_ids.includes(hostId)) host_ids.push(hostId)
+    const links = [...highlight.links]
+    for (const [a, b] of picked.links) if (!hasLink(id, a, b)) links.push(ordered(a, b))
+    await store({ ...highlight, host_ids, links })
+  }
+
+  /** Take everything picked out of a highlight, in one write. */
+  async function removeAll(id: number, picked: Picked) {
+    const highlight = find(id)
+    const gone = new Set(picked.links.map(([a, b]) => pairKey(a, b)))
+    await store({
+      ...highlight,
+      host_ids: highlight.host_ids.filter((hostId) => !picked.hostIds.includes(hostId)),
+      links: highlight.links.filter(([a, b]) => !gone.has(pairKey(a, b))),
+    })
+  }
+
   /** Put a device in a highlight, or take it out if it is in. */
   async function toggleHost(id: number, hostId: number) {
     const highlight = find(id)
@@ -179,6 +217,9 @@ export const useHighlightsStore = defineStore('highlights', () => {
     edit,
     hasHost,
     hasLink,
+    holds,
+    addAll,
+    removeAll,
     toggleHost,
     toggleLink,
     reset,

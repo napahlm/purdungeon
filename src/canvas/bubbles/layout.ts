@@ -15,12 +15,18 @@ export interface Leg {
 export interface LayoutInput {
   /** Every bubble, in the order they are listed and laid out. */
   bubbles: string[]
+  /** Bubbles folded into one node: they hold no devices, keep one small
+   *  size, and carry no label on their rim. */
+  folded?: string[]
   /** Devices that sit inside a bubble, in address order. */
   members: { id: number; bubble: string }[]
   /** Devices that float between the bubbles they are tied to. */
   joints: { id: number; legs: Leg[] }[]
   /** Pairs of devices that talk to each other. */
   links: [number, number][]
+  /** Devices that talk to a folded bubble as a whole, where there is no
+   *  second device to pair them with. */
+  reaches?: { id: number; bubble: string }[]
 }
 
 /** Where things were left: bubbles by key, devices by id. A device inside a
@@ -52,6 +58,8 @@ interface Body {
 
 export interface Bubble extends Body {
   key: string
+  /** Drawn as one node: no devices inside, and no label on the rim. */
+  folded: boolean
   r: number
   /** The radius its devices need; `r` eases toward it. */
   targetR: number
@@ -279,6 +287,7 @@ export class BubbleLayout {
     }
 
     // Bubbles, in the caller's order.
+    const folded = new Set(input.folded)
     const wanted = new Set(input.bubbles)
     for (const b of this.bubbles) {
       if (wanted.has(b.key)) continue
@@ -295,6 +304,7 @@ export class BubbleLayout {
         b = {
           ...newBody(),
           key,
+          folded: false,
           r: 0,
           targetR: 0,
           devices: [],
@@ -334,7 +344,8 @@ export class BubbleLayout {
       const previous = b.devices
       b.devices = seats.get(b)!
       const count = b.devices.length
-      const target = radiusFor(count)
+      b.folded = folded.has(b.key)
+      const target = b.folded ? T.foldedRadius : radiusFor(count)
       // A new bubble is its full size at once; only a change of size eases.
       if (freshBubbles.has(b)) {
         b.r = b.targetR = target
@@ -435,7 +446,9 @@ export class BubbleLayout {
     }
 
     this.setPeers(input.links)
-    if (changed || bubbles.some((b) => b.heat > 0)) this.relate(input.links, place)
+    if (changed || bubbles.some((b) => b.heat > 0)) {
+      this.relate(input.links, input.reaches ?? [], place)
+    }
 
     // Put down what is new: bubbles first, then what goes between and in them.
     if (freshBubbles.size > 0 && this.placeBubbles(freshBubbles)) crowded = true
@@ -475,8 +488,12 @@ export class BubbleLayout {
   }
 
   /** Which bubbles belong near each other: those a device sits between,
-   *  and those whose devices talk. */
-  private relate(links: [number, number][], place: Map<Bubble, number>): void {
+   *  those whose devices talk, and a folded one and whoever talks to it. */
+  private relate(
+    links: [number, number][],
+    reaches: { id: number; bubble: string }[],
+    place: Map<Bubble, number>,
+  ): void {
     const found = new Map<number, Relation>()
     const tie = (a: Bubble, b: Bubble, weight: number, joined: boolean) => {
       const i = place.get(a)!
@@ -500,6 +517,14 @@ export class BubbleLayout {
       const a = this.devices.get(p)
       const b = this.devices.get(q)
       if (a && b && a.bubble !== b.bubble) tie(a.bubble, b.bubble, LINK_WEIGHT, false)
+    }
+    for (const reach of reaches) {
+      const target = this.byKey.get(reach.bubble)
+      if (!target) continue
+      // A device between bubbles brings each of its bubbles near.
+      const device = this.devices.get(reach.id)
+      const homes = device ? [device.bubble] : (this.jointsById.get(reach.id)?.ties ?? [])
+      for (const b of homes) tie(b, target, LINK_WEIGHT, false)
     }
     this.relations = [...found.values()]
     this.related = new Map()
@@ -902,9 +927,10 @@ export class BubbleLayout {
    * Whether a device between bubbles at this point would sit in the space
    * above a bubble's top where the bubble's label is, so that the two
    * labels ran into each other. The nearest point out of that space is
-   * left in `cx`, `cy`.
+   * left in `cx`, `cy`. A folded bubble has no label there.
    */
   private overLabel(b: Bubble, r: number, x: number, y: number): boolean {
+    if (b.folded) return false
     const dx = x - b.x
     const top = b.y - r
     const floor = top - T.labelRise

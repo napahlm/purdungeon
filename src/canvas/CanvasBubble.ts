@@ -1,6 +1,7 @@
 import Konva from 'konva'
 import type { CanvasBubble } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
+import { onPress } from './press'
 
 const LABEL_PAD_X = 8
 const LABEL_PAD_Y = 3
@@ -11,6 +12,11 @@ const DIMMED_OPACITY = 0.3
 /** A title is cut short rather than run wider than its bubble, but never
  *  shorter than this. */
 const MIN_TITLE_WIDTH = 110
+/** The other ranges of a network are said only where the bubble has at
+ *  least this much room left for them beside its title. */
+const MIN_ALSO_WIDTH = 60
+/** What the control in the title of the bubble of outside addresses says. */
+const COLLAPSE = 'Collapse'
 
 function countText(count: number): string {
   return `${count} ${count === 1 ? 'device' : 'devices'}`
@@ -22,6 +28,9 @@ function countText(count: number): string {
  * The group sits at the bubble's centre and is dragged as a whole, by the
  * disc or by the label. Its devices are drawn by the layer above, so links
  * pass over the disc and under the devices.
+ *
+ * The bubble of outside addresses also carries, at the end of its label, the
+ * way back to drawing them as one node.
  */
 export function createBubbleGroup(
   bubble: CanvasBubble,
@@ -29,7 +38,9 @@ export function createBubbleGroup(
     onDragStart: (key: string) => void
     onDragMove: (key: string, x: number, y: number) => void
     onDragEnd: (key: string) => void
-    onClick: () => void
+    /** `toggle` when the click was one that adds to a selection. */
+    onClick: (toggle: boolean) => void
+    onCollapse: () => void
   },
 ): Konva.Group {
   const group = new Konva.Group({
@@ -52,27 +63,31 @@ export function createBubbleGroup(
     }),
   )
 
+  const text = { fontFamily: FONTS.sans, wrap: 'none', ellipsis: true, perfectDrawEnabled: false }
   const label = new Konva.Group({ y: -bubble.r, name: 'bubble-label' })
   label.add(
     // The plate interrupts the rim behind the text.
     new Konva.Rect({ fill: UI.bgPrimary, cornerRadius: 4, name: 'bubble-plate' }),
     new Konva.Text({
+      ...text,
       fontSize: 11,
-      fontFamily: FONTS.sans,
       fill: UI.textSecondary,
-      wrap: 'none',
-      ellipsis: true,
       name: 'bubble-title',
       listening: false,
-      perfectDrawEnabled: false,
     }),
     new Konva.Text({
+      ...text,
       fontSize: 10,
-      fontFamily: FONTS.sans,
+      fill: UI.textMuted,
+      name: 'bubble-also',
+      listening: false,
+    }),
+    new Konva.Text({
+      ...text,
+      fontSize: 10,
       fill: UI.textMuted,
       name: 'bubble-count',
       listening: false,
-      perfectDrawEnabled: false,
     }),
   )
   group.add(label)
@@ -93,10 +108,7 @@ export function createBubbleGroup(
     cursor('grab')
     callbacks.onDragEnd(key)
   })
-  group.on('click tap', (e) => {
-    e.cancelBubble = true
-    callbacks.onClick()
-  })
+  onPress(group, callbacks.onClick)
   group.on('mouseenter', () => {
     cursor('grab')
     disc().stroke(UI.textMuted)
@@ -105,6 +117,27 @@ export function createBubbleGroup(
     cursor('default')
     disc().stroke(UI.border)
   })
+
+  if (bubble.fold === 'open') {
+    const collapse = new Konva.Text({
+      ...text,
+      text: COLLAPSE,
+      fontSize: 10,
+      fill: UI.accent,
+      name: 'bubble-collapse',
+    })
+    // A press on it is its own, not a press on the bubble behind it.
+    onPress(collapse, callbacks.onCollapse)
+    collapse.on('mouseenter', () => {
+      cursor('pointer')
+      collapse.fill(UI.textPrimary)
+    })
+    collapse.on('mouseleave', () => {
+      cursor('grab')
+      collapse.fill(UI.accent)
+    })
+    label.add(collapse)
+  }
   return group
 }
 
@@ -134,28 +167,54 @@ export function updateBubbleGroup(
   group.opacity(dimmed ? DIMMED_OPACITY : 1)
 
   // Laying the label out measures text, so only when what it shows changed.
-  const shown = `${bubble.title}|${count}|${Math.round(bubble.r)}|${labelScale}`
+  const also = bubble.also.join(' · ')
+  const shown = `${bubble.title}|${also}|${count}|${Math.round(bubble.r)}|${labelScale}`
   if (group.getAttr('shown') === shown) return
   group.setAttr('shown', shown)
 
   const label = group.findOne('.bubble-label') as Konva.Group
   const plate = label.findOne('.bubble-plate') as Konva.Rect
   const title = label.findOne('.bubble-title') as Konva.Text
+  const quiet = label.findOne('.bubble-also') as Konva.Text
   const tally = label.findOne('.bubble-count') as Konva.Text
+  const collapse = label.findOne('.bubble-collapse') as Konva.Text | undefined
   label.scale({ x: labelScale, y: labelScale })
 
   tally.text(countText(count))
   title.text(bubble.title)
+  // What always shows after the name: the count, and the way to collapse.
+  const fixed = [tally, ...(collapse ? [collapse] : [])]
+  let taken = 0
+  for (const part of fixed) taken += LABEL_GAP + part.width()
   // As wide as its text, up to the room the bubble has for it: past that
   // the name is cut short with an ellipsis.
-  const natural = Math.ceil(title.measureSize(bubble.title).width) + 1
-  const room = (bubble.r * 2) / labelScale - tally.width() - LABEL_GAP - 40
-  title.width(Math.min(natural, Math.max(MIN_TITLE_WIDTH, room)))
+  const natural = (part: Konva.Text, said: string) => Math.ceil(part.measureSize(said).width) + 1
+  const room = (bubble.r * 2) / labelScale - taken - 40
+  title.width(Math.min(natural(title, bubble.title), Math.max(MIN_TITLE_WIDTH, room)))
+  // The other ranges take what room the name leaves, or go unsaid here: the
+  // legend has them in full.
+  const left = room - title.width() - LABEL_GAP
+  const parts = [title]
+  quiet.visible(also !== '' && left >= MIN_ALSO_WIDTH)
+  if (quiet.visible()) {
+    quiet.text(also)
+    quiet.width(Math.min(natural(quiet, also), left))
+    parts.push(quiet)
+  }
+  parts.push(...fixed)
 
-  const width = title.width() + LABEL_GAP + tally.width()
-  const height = Math.max(title.height(), tally.height())
-  title.position({ x: -width / 2, y: -title.height() / 2 })
-  tally.position({ x: width / 2 - tally.width(), y: -tally.height() / 2 + 0.5 })
+  let width = -LABEL_GAP
+  let height = 0
+  for (const part of parts) {
+    width += LABEL_GAP + part.width()
+    height = Math.max(height, part.height())
+  }
+  let x = -width / 2
+  for (const part of parts) {
+    // The smaller type sits half a pixel low to share the name's baseline.
+    part.position({ x, y: -part.height() / 2 + (part === title ? 0 : 0.5) })
+    x += part.width() + LABEL_GAP
+  }
   plate.setAttrs({
     x: -width / 2 - LABEL_PAD_X,
     y: -height / 2 - LABEL_PAD_Y,

@@ -17,6 +17,8 @@ import type {
   CanvasRoute,
   CanvasBubble,
   CanvasLeg,
+  OutsideEdge,
+  OutsideLink,
   BandLayout,
   LegendGroup,
   LayoutChanges,
@@ -34,7 +36,15 @@ import {
   type SavedPosition,
 } from '@/canvas/bands'
 import { BubbleLayout, type LayoutInput } from '@/canvas/bubbles/layout'
-import { bubbleTitle, compareBubbles, hostLegs } from '@/canvas/bubbles/membership'
+import {
+  EXTERNAL_BUBBLE,
+  bubbleLabel,
+  carrierOf,
+  compareBubbles,
+  foldOf,
+  homeBubble,
+  hostLegs,
+} from '@/canvas/bubbles/membership'
 import { UI } from '@/ui/tokens'
 import { parseCidr, ipInCidr, compareAddresses, TRANSPORT_TOKENS } from '@/utils/search'
 import { shortAddress } from '@/utils/format'
@@ -86,6 +96,22 @@ export function pairKey(a: number, b: number): string {
   return a < b ? `${a}-${b}` : `${b}-${a}`
 }
 
+/** The two devices a link's key names, lower id first. */
+export function pairEnds(key: string): [number, number] {
+  const [a, b] = key.split('-')
+  return [Number(a), Number(b)]
+}
+
+/** The key of the line from a device to the Outside node. */
+export function outsideKey(carrierId: number): string {
+  return `${carrierId}>outside`
+}
+
+/** What is selected of the outside while it is one node: the node itself
+ *  (`all`), or the line of one device that carries traffic there, by that
+ *  device's id. */
+export type OutsideSelection = 'all' | number
+
 function addAdjacency(adjacency: Map<number, number[]>, a: number, b: number): void {
   const list = adjacency.get(a)
   if (list) list.push(b)
@@ -125,6 +151,33 @@ function sameList<T extends object>(rows: T[], known: T[]): boolean {
   return rows.length === known.length && rows.every((row, i) => sameRecord(row, known[i]))
 }
 
+function sameItems(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+/** How much a group of conversations carried, and the protocol family most
+ *  of it was in: what a line's width and colour are drawn from. */
+function volume(edges: { connection: Connection; family: ProtoFamily }[]): {
+  bytes: number
+  family: ProtoFamily
+} {
+  const bytesByFamily = new Map<ProtoFamily, number>()
+  let bytes = 0
+  for (const e of edges) {
+    bytes += e.connection.byte_count
+    bytesByFamily.set(e.family, (bytesByFamily.get(e.family) ?? 0) + e.connection.byte_count)
+  }
+  let family = edges[0].family
+  let max = -1
+  for (const [candidate, carried] of bytesByFamily) {
+    if (carried > max) {
+      max = carried
+      family = candidate
+    }
+  }
+  return { bytes, family }
+}
+
 /** Collapse every conversation between a host pair into one link. */
 function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
   const groups = new Map<string, CanvasEdge[]>()
@@ -137,26 +190,15 @@ function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
 
   const links: CanvasLink[] = []
   for (const [key, edges] of groups) {
-    const bytesByFamily = new Map<ProtoFamily, number>()
-    let totalBytes = 0
     let crossZone = false
     let allDimmed = true
     for (const e of edges) {
-      totalBytes += e.connection.byte_count
-      bytesByFamily.set(e.family, (bytesByFamily.get(e.family) ?? 0) + e.connection.byte_count)
       if (e.crossZone) crossZone = true
       if (e.connection.display !== 'dimmed') allDimmed = false
     }
     // Dominant protocol family by volume drives the link colour, unless the
     // pair crosses a zone - a security signal that always wins.
-    let dominantFamily = edges[0].family
-    let max = -1
-    for (const [family, bytes] of bytesByFamily) {
-      if (bytes > max) {
-        max = bytes
-        dominantFamily = family
-      }
-    }
+    const { bytes, family } = volume(edges)
     const { source, target } = edges[0]
     links.push({
       key,
@@ -164,11 +206,47 @@ function buildLinks(edgeList: CanvasEdge[]): CanvasLink[] {
       target,
       edges,
       crossZone,
-      dominantFamily,
+      dominantFamily: family,
       conversationCount: edges.length,
-      color: crossZone ? UI.alert : PROTO_COLORS[dominantFamily],
-      width: linkWidth(totalBytes),
+      color: crossZone ? UI.alert : PROTO_COLORS[family],
+      width: linkWidth(bytes),
       dimmed: allDimmed || source.dimmed || target.dimmed,
+    })
+  }
+  return links
+}
+
+/**
+ * Collapse every conversation with the outside into one line per device
+ * that carries it there. A greyed-out address does not grey the line: only
+ * the carrier does, or every conversation on it being greyed, by its files,
+ * its address or its device.
+ */
+function buildOutsideLinks(edgeList: OutsideEdge[]): OutsideLink[] {
+  const groups = new Map<number, OutsideEdge[]>()
+  for (const e of edgeList) {
+    const arr = groups.get(e.carrier.host.id)
+    if (arr) arr.push(e)
+    else groups.set(e.carrier.host.id, [e])
+  }
+
+  const links: OutsideLink[] = []
+  for (const [carrierId, edges] of groups) {
+    const allDimmed = edges.every(
+      (e) => e.connection.display === 'dimmed' || e.outside.display === 'dimmed' || e.inside.dimmed,
+    )
+    const { bytes, family } = volume(edges)
+    const { carrier } = edges[0]
+    links.push({
+      key: outsideKey(carrierId),
+      carrier,
+      edges,
+      crossZone: false,
+      dominantFamily: family,
+      conversationCount: edges.length,
+      color: PROTO_COLORS[family],
+      width: linkWidth(bytes),
+      dimmed: allDimmed || carrier.dimmed,
     })
   }
   return links
@@ -221,10 +299,32 @@ export const useTopologyStore = defineStore('topology', () => {
   const hostsById = shallowRef(new Map<number, Host>())
   const connectionsById = shallowRef(new Map<number, Connection>())
   const layoutVersion = ref(0)
-  const selectedNodeId = ref<number | null>(null)
-  const selectedEdgeId = ref<number | null>(null)
-  const selectedLinkKey = ref<string | null>(null)
   const searchQuery = ref('')
+
+  // ── Selection ─────────────────────────────────────────────────────────
+
+  // The devices and links selected on the canvas. One of either is a
+  // selection of one thing, which has a detail panel; more are a selection
+  // of several, which has the selection bar instead. Replaced, never changed
+  // in place.
+  const selectedNodeIds = ref(new Set<number>())
+  const selectedLinkKeys = ref(new Set<string>())
+  // A single conversation, opened from a panel's list or by a finding.
+  const selectedEdgeId = ref<number | null>(null)
+  // The Outside node, or one of the lines to it. Never part of a selection
+  // of several: there is nothing of it to put in a highlight.
+  const selectedOutside = ref<OutsideSelection | null>(null)
+
+  const selectionCount = computed(() => selectedNodeIds.value.size + selectedLinkKeys.value.size)
+  const selectedSeveral = computed(() => selectionCount.value > 1)
+
+  function only<T>(set: Set<T>): T | null {
+    return selectionCount.value === 1 && set.size === 1 ? set.values().next().value! : null
+  }
+  /** The one device selected, when nothing else is: the device panel's. */
+  const selectedNodeId = computed(() => only(selectedNodeIds.value))
+  /** The one link selected, when nothing else is: the link panel's. */
+  const selectedLinkKey = computed(() => only(selectedLinkKeys.value))
 
   // Filters: empty sets mean "show everything"
   const hiddenFamilies = ref(new Set<ProtoFamily>())
@@ -236,6 +336,55 @@ export const useTopologyStore = defineStore('topology', () => {
   // not traffic: drawn in a style of their own and toggled on their own.
   const routeLinks = shallowRef<RouteLink[]>([])
   const showRoutes = ref(true)
+
+  // Whether everything outside the site is drawn as one node rather than as
+  // a bubble of every address. A choice about the project, like the view. It
+  // is the network view's: the Purdue view draws every device in its band.
+  const collapseExternal = ref(true)
+  const folded = computed(() => collapseExternal.value && viewMode.value === 'network')
+
+  /** Whether a host is one of the addresses folded into the Outside node,
+   *  and so not drawn as a device. */
+  function inOutside(host: Host): boolean {
+    return folded.value && host.display !== 'hidden' && homeBubble(host) === EXTERNAL_BUBBLE
+  }
+
+  /** The addresses the Outside node stands for: outside the site, and not
+   *  hidden. None while the outside is not folded. */
+  const outsideHosts = computed<Host[]>(() => {
+    if (!folded.value) return []
+    const list: Host[] = []
+    for (const host of hostsById.value.values()) if (inOutside(host)) list.push(host)
+    return list
+  })
+  const outsideHostIds = computed(() => new Set(outsideHosts.value.map((host) => host.id)))
+
+  /**
+   * The conversations between the devices on the canvas and the addresses
+   * folded into the Outside node. One between two outside addresses is not
+   * among them: it says nothing about the site.
+   */
+  const outsideEdges = computed<OutsideEdge[]>(() => {
+    if (outsideHosts.value.length === 0) return []
+    const outside = new Map(outsideHosts.value.map((host) => [host.id, host]))
+    const drawn = nodesByHostId.value
+    const list: OutsideEdge[] = []
+    for (const connection of connectionsById.value.values()) {
+      if (connection.display === 'hidden') continue
+      const source = drawn.get(connection.src_host_id)
+      const inside = source ?? drawn.get(connection.dst_host_id)
+      const address = outside.get(source ? connection.dst_host_id : connection.src_host_id)
+      if (!inside || !address) continue
+      list.push({
+        connection,
+        inside,
+        outside: address,
+        carrier: carrierOf(address, inside, drawn),
+        family: protoFamily(connection.app_protocol),
+      })
+    }
+    return list
+  })
 
   // The choices the files left open, each with its default already in force.
   const questions = ref<Question[]>([])
@@ -306,6 +455,17 @@ export const useTopologyStore = defineStore('topology', () => {
     return nodes.value.filter((n) => shownInLegend(n, hidden))
   })
 
+  /** Whether the protocol filter and the time window leave a conversation
+   *  showing; null while neither is on. */
+  const trafficFilter = computed(() => {
+    const families = hiddenFamilies.value
+    const range = timelineStore.filtering ? timelineStore.filterRange : null
+    if (families.size === 0 && !range) return null
+    return (e: { connection: Connection; family: ProtoFamily }) =>
+      !families.has(e.family) &&
+      (!range || (e.connection.last_seen >= range.start && e.connection.first_seen <= range.end))
+  })
+
   const filteredEdges = computed(() => {
     let result = edges.value
     const hidden = hiddenBands.value
@@ -314,18 +474,27 @@ export const useTopologyStore = defineStore('topology', () => {
         (e) => shownInLegend(e.source, hidden) && shownInLegend(e.target, hidden),
       )
     }
-    if (hiddenFamilies.value.size > 0) {
-      result = result.filter((e) => !hiddenFamilies.value.has(e.family))
-    }
+    if (trafficFilter.value) result = result.filter(trafficFilter.value)
     if (crossZoneOnly.value) {
       result = result.filter((e) => e.crossZone)
     }
-    if (timelineStore.filtering) {
-      const { start, end } = timelineStore.filterRange
+    return result
+  })
+
+  /** The conversations with the outside that the filters leave showing:
+   *  what the lines to the Outside node count. */
+  const filteredOutsideEdges = computed(() => {
+    let result = outsideEdges.value
+    const hidden = hiddenBands.value
+    // Switched off in the legend, the Outside node takes its lines with it.
+    // And nothing here crosses a zone: the network view maps no levels.
+    if (hidden.has(EXTERNAL_BUBBLE) || crossZoneOnly.value) return []
+    if (hidden.size > 0) {
       result = result.filter(
-        (e) => e.connection.last_seen >= start && e.connection.first_seen <= end,
+        (e) => shownInLegend(e.inside, hidden) && shownInLegend(e.carrier, hidden),
       )
     }
+    if (trafficFilter.value) result = result.filter(trafficFilter.value)
     return result
   })
 
@@ -336,19 +505,32 @@ export const useTopologyStore = defineStore('topology', () => {
       ids.add(edge.source.host.id)
       ids.add(edge.target.host.id)
     }
+    for (const edge of outsideEdges.value) {
+      ids.add(edge.inside.host.id)
+      ids.add(edge.outside.id)
+    }
     return ids
   })
+
+  /** Whether a filter is on that takes devices away with their traffic. */
+  function filteringTraffic(): boolean {
+    return timelineStore.filtering || crossZoneOnly.value || hiddenFamilies.value.size > 0
+  }
 
   const filteredNodes = computed(() => {
     // A family filter removes edges, so without this a node whose every edge
     // is hidden would float unconnected - hide it along with its traffic.
-    if (!timelineStore.filtering && !crossZoneOnly.value && hiddenFamilies.value.size === 0) {
-      return visibleNodes.value
-    }
+    if (!filteringTraffic()) return visibleNodes.value
     const activeHostIds = new Set<number>()
     for (const edge of filteredEdges.value) {
       activeHostIds.add(edge.source.host.id)
       activeHostIds.add(edge.target.host.id)
+    }
+    // A device that carries others' traffic outside is where their line
+    // starts, so it stays while they talk, whatever it said itself.
+    for (const edge of filteredOutsideEdges.value) {
+      activeHostIds.add(edge.inside.host.id)
+      activeHostIds.add(edge.carrier.host.id)
     }
     // Hiding a protocol family hides its traffic, not the devices that never
     // had any (a scanned-only device, one heard only in ARP). A time window
@@ -427,10 +609,34 @@ export const useTopologyStore = defineStore('topology', () => {
     () => links.value.find((l) => l.key === selectedLinkKey.value) ?? null,
   )
 
+  /** One line per device that carries traffic outside, to the Outside node. */
+  const outsideLinks = computed<OutsideLink[]>(() => buildOutsideLinks(filteredOutsideEdges.value))
+
+  /** The line to the Outside node by the device it starts at, so a move
+   *  redraws only its own. */
+  const outsideLinkByCarrier = computed(
+    () => new Map(outsideLinks.value.map((link) => [link.carrier.host.id, link])),
+  )
+
+  /** The outside addresses in view, by the rule devices follow: a time
+   *  window keeps those that talked in it, a protocol filter also those
+   *  that never talked to the site at all. */
+  const outsideInView = computed<Host[]>(() => {
+    if (hiddenBands.value.has(EXTERNAL_BUBBLE)) return []
+    if (!filteringTraffic()) return outsideHosts.value
+    const active = new Set<number>()
+    for (const edge of filteredOutsideEdges.value) active.add(edge.outside.id)
+    const keepIdle = !timelineStore.filtering && !crossZoneOnly.value
+    return outsideHosts.value.filter(
+      (host) => active.has(host.id) || (keepIdle && !hostsWithTraffic.value.has(host.id)),
+    )
+  })
+
   /** Protocol families present in the capture, for the filter bar. */
   const presentFamilies = computed<ProtoFamily[]>(() => {
     const found = new Set<ProtoFamily>()
     for (const e of edges.value) found.add(e.family)
+    for (const e of outsideEdges.value) found.add(e.family)
     return (['modbus', 'ot', 'it', 'other'] as ProtoFamily[]).filter((f) => found.has(f))
   })
 
@@ -447,8 +653,13 @@ export const useTopologyStore = defineStore('topology', () => {
       : bubbles.value.filter((b) => !hiddenBands.value.has(b.key)),
   )
 
+  /** The Outside node, while the outside is folded into one and showing. It
+   *  is the bubble the outside addresses would be in, drawn as a node. */
+  const outside = computed(() => shownBubbles.value.find((b) => b.fold === 'folded') ?? null)
+
   /** Devices in view per bubble, for its label. One between networks counts
-   *  in every network it has an address in. */
+   *  in every network it has an address in. The Outside node counts the
+   *  addresses it stands for. */
   const bubbleCounts = computed(() => {
     const counts = new Map<string, number>()
     const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -456,6 +667,7 @@ export const useTopologyStore = defineStore('topology', () => {
       if (!node.ties) count(node.bandKey)
       else for (const tie of node.ties) if (tie.kind === 'member') count(tie.bubble)
     }
+    if (folded.value) counts.set(EXTERNAL_BUBBLE, outsideInView.value.length)
     return counts
   })
 
@@ -469,6 +681,9 @@ export const useTopologyStore = defineStore('topology', () => {
       for (const tie of node.ties) {
         const bubble = bubblesByKey.value.get(tie.bubble)
         if (!bubble || hidden.has(tie.bubble)) continue
+        // The line that carries a device's traffic to the Outside node says
+        // where it leads as well: one line there, not two.
+        if (bubble.fold === 'folded' && outsideLinkByCarrier.value.has(node.host.id)) continue
         list.push({ key: `${node.host.id}>${tie.bubble}`, node, bubble, kind: tie.kind })
       }
     }
@@ -501,10 +716,19 @@ export const useTopologyStore = defineStore('topology', () => {
       ? bubbles.value.map((b) => ({
           key: b.key,
           label: b.title,
+          also: b.also,
           color: UI.textSecondary,
           count: hiddenBands.value.has(b.key) ? null : (bubbleCounts.value.get(b.key) ?? 0),
+          fold: b.fold,
         }))
-      : bands.value.map((b) => ({ key: b.key, label: b.label, color: b.color, count: null })),
+      : bands.value.map((b) => ({
+          key: b.key,
+          label: b.label,
+          also: [],
+          color: b.color,
+          count: null,
+          fold: null,
+        })),
   )
 
   // The layout itself is plain, unobserved state: it changes sixty times a
@@ -549,11 +773,23 @@ export const useTopologyStore = defineStore('topology', () => {
     for (const link of routeLinks.value) {
       pairs.set(pairKey(link.from_host_id, link.to_host_id), [link.from_host_id, link.to_host_id])
     }
+
+    // Folded, the outside is a bubble with nothing in it, and the devices
+    // that carry traffic there are what it belongs near.
+    const foldedKeys: string[] = []
+    const carriers = new Set<number>()
+    if (outsideHosts.value.length > 0) {
+      keys.add(EXTERNAL_BUBBLE)
+      foldedKeys.push(EXTERNAL_BUBBLE)
+      for (const edge of outsideEdges.value) carriers.add(edge.carrier.host.id)
+    }
     return {
       bubbles: [...keys].sort(compareBubbles),
+      folded: foldedKeys,
       members: members.map((node) => ({ id: node.host.id, bubble: node.bandKey })),
       joints,
       links: [...pairs.values()],
+      reaches: [...carriers].map((id) => ({ id, bubble: EXTERNAL_BUBBLE })),
     }
   }
 
@@ -563,17 +799,20 @@ export const useTopologyStore = defineStore('topology', () => {
     const input = layoutInput()
     layout.sync(input)
 
-    const names = new Map(networks.value.map((n) => [n.cidr, n.name]))
+    const byCidr = new Map(networks.value.map((n) => [n.cidr, n]))
     const known = bubblesByKey.value
     let changed = input.bubbles.length !== bubbles.value.length
     const next = input.bubbles.map((key, index) => {
-      const title = bubbleTitle(key, names)
+      const fold = foldOf(key, collapseExternal.value)
+      const { title, also } = bubbleLabel(key, byCidr, fold)
       let bubble = known.get(key)
       if (!bubble) {
-        bubble = { key, title, x: 0, y: 0, r: 0 }
+        bubble = { key, title, also, fold, x: 0, y: 0, r: 0 }
         changed = true
-      } else if (bubble.title !== title) {
+      } else if (bubble.title !== title || bubble.fold !== fold || !sameItems(bubble.also, also)) {
         bubble.title = title
+        bubble.also = also
+        bubble.fold = fold
         changed = true
       }
       if (bubbles.value[index] !== bubble) changed = true
@@ -763,42 +1002,55 @@ export const useTopologyStore = defineStore('topology', () => {
     const cidr = parseCidr(raw)
     const transport = TRANSPORT_TOKENS.has(q) ? q.toUpperCase() : null
 
-    // Host matches (skipped for a pure transport query, which is about traffic)
-    for (const node of nodes.value) {
-      const h = node.host
-      let hit = false
+    // Host matches (skipped for a pure transport query, which is about
+    // traffic). An address folded into the Outside node matches like any
+    // device: the node lights up for it.
+    const matches = (h: Host): boolean => {
       if (cidr) {
-        hit =
+        return (
           (h.ip_address !== null && ipInCidr(h.ip_address, cidr)) ||
           h.addresses.some((a) => ipInCidr(a, cidr))
-      } else if (!transport) {
-        hit =
-          (h.ip_address ?? '').toLowerCase().includes(q) ||
-          (h.hostname ?? '').toLowerCase().includes(q) ||
-          h.mac_address.toLowerCase().includes(q) ||
-          effectiveRole(h).toLowerCase().includes(q) ||
-          (h.vendor ?? '').toLowerCase().includes(q) ||
-          h.protocols.toLowerCase().includes(q) ||
-          h.services.toLowerCase().includes(q) ||
-          h.addresses.some((a) => a.toLowerCase().includes(q))
+        )
       }
-      if (hit) nodeIds.add(h.id)
+      if (transport) return false
+      return (
+        (h.ip_address ?? '').toLowerCase().includes(q) ||
+        (h.hostname ?? '').toLowerCase().includes(q) ||
+        h.mac_address.toLowerCase().includes(q) ||
+        effectiveRole(h).toLowerCase().includes(q) ||
+        (h.vendor ?? '').toLowerCase().includes(q) ||
+        h.protocols.toLowerCase().includes(q) ||
+        h.services.toLowerCase().includes(q) ||
+        h.addresses.some((a) => a.toLowerCase().includes(q))
+      )
     }
+    for (const node of nodes.value) if (matches(node.host)) nodeIds.add(node.host.id)
+    for (const host of outsideHosts.value) if (matches(host)) nodeIds.add(host.id)
 
     // Protocol / transport matches highlight the link and both its endpoints
     if (!cidr) {
+      const said = (e: { connection: Connection; family: ProtoFamily }) =>
+        transport
+          ? e.connection.protocol.toUpperCase() === transport
+          : e.family === q ||
+            e.connection.app_protocol?.toLowerCase() === q ||
+            e.connection.protocol.toLowerCase() === q
       for (const link of links.value) {
-        const hit = link.edges.some((e) =>
-          transport
-            ? e.connection.protocol.toUpperCase() === transport
-            : e.family === q ||
-              e.connection.app_protocol?.toLowerCase() === q ||
-              e.connection.protocol.toLowerCase() === q,
-        )
-        if (hit) {
+        if (link.edges.some(said)) {
           linkKeys.add(link.key)
           nodeIds.add(link.source.host.id)
           nodeIds.add(link.target.host.id)
+        }
+      }
+      // A line to the Outside node stands for many pairs: it lights up with
+      // the device it starts at, and the pairs that said it with it.
+      for (const link of outsideLinks.value) {
+        for (const edge of link.edges) {
+          if (!said(edge)) continue
+          linkKeys.add(link.key)
+          nodeIds.add(link.carrier.host.id)
+          nodeIds.add(edge.inside.host.id)
+          nodeIds.add(edge.outside.id)
         }
       }
     }
@@ -807,6 +1059,11 @@ export const useTopologyStore = defineStore('topology', () => {
     if (linkKeys.size === 0) {
       for (const link of links.value) {
         if (nodeIds.has(link.source.host.id) && nodeIds.has(link.target.host.id)) {
+          linkKeys.add(link.key)
+        }
+      }
+      for (const link of outsideLinks.value) {
+        if (link.edges.some((e) => nodeIds.has(e.inside.host.id) && nodeIds.has(e.outside.id))) {
           linkKeys.add(link.key)
         }
       }
@@ -821,9 +1078,10 @@ export const useTopologyStore = defineStore('topology', () => {
   // ── Building the graph ────────────────────────────────────────────────
 
   /** The band or bubble a host is drawn in; null for one that is not drawn:
-   *  broadcast noise, and anything hidden. */
+   *  broadcast noise, anything hidden, and an address folded into the
+   *  Outside node. */
   function groupOf(host: Host): string | null {
-    return host.display === 'hidden' ? null : grouping.value.bandKey(host)
+    return host.display === 'hidden' || inOutside(host) ? null : grouping.value.bandKey(host)
   }
 
   /** Set everything about a node that follows from its host and the view. */
@@ -1020,7 +1278,7 @@ export const useTopologyStore = defineStore('topology', () => {
     if (!connectionsSame) connectionsById.value = new Map(connections.map((c) => [c.id, c]))
     if (!hostsSame) hostsById.value = new Map(hosts.map((h) => [h.id, h]))
 
-    if (nodes.value.length === 0) {
+    if (nodes.value.length === 0 && bubbles.value.length === 0) {
       // Nothing is on the canvas, so there is nothing to fold into: the
       // first devices of a live session, or the first shown again after
       // everything was hidden. Lay out what there is and fit the view once,
@@ -1028,16 +1286,24 @@ export const useTopologyStore = defineStore('topology', () => {
       layoutGraph(parkedPositions(), [], true)
       return
     }
+    regroup(!hostsSame, !hostsSame || !connectionsSame)
+  }
 
+  /**
+   * Bring the nodes and edges in line with the hosts and conversations
+   * held, in place: what `mergeGraph` does with a newer snapshot, and what
+   * folding or unfolding the outside does with the same one.
+   */
+  function regroup(hostsChanged: boolean, edgesChanged: boolean) {
     let nodeMap = nodesByHostId.value
     let all = nodes.value
     const added: CanvasNode[] = []
     const moved: CanvasNode[] = []
-    if (!hostsSame) {
+    if (hostsChanged) {
       const previous = nodeMap
       nodeMap = new Map()
       all = []
-      for (const host of hosts) {
+      for (const host of hostsById.value.values()) {
         const bandKey = groupOf(host)
         if (!bandKey) continue
         let node = previous.get(host.id)
@@ -1061,22 +1327,42 @@ export const useTopologyStore = defineStore('topology', () => {
 
     let nextEdges = edges.value
     const adjacency = new Map<number, number[]>()
-    if (!hostsSame || !connectionsSame) {
+    if (edgesChanged) {
       const previousEdges = new Map(edges.value.map((e) => [e.connection.id, e]))
-      nextEdges = buildEdges(connections, nodeMap, previousEdges, adjacency)
+      nextEdges = buildEdges(connectionsById.value.values(), nodeMap, previousEdges, adjacency)
     }
 
-    if (!hostsSame) {
+    if (hostsChanged) {
       nodes.value = all
       nodesByHostId.value = nodeMap
+      pruneSelection()
     }
     edges.value = nextEdges
 
     if (viewMode.value === 'network') {
       syncBubbles()
       if (layout && !layout.resting) layoutWake.value++
-    } else if (!hostsSame) {
+    } else if (hostsChanged) {
       placeInBands(all, added, moved, adjacency)
+    }
+  }
+
+  /**
+   * Draw everything outside the site as one node, or as a bubble of every
+   * address. The devices and the arrangement stay as they are: the bubble
+   * opens where the node was, and the node sits where the bubble was.
+   */
+  function setCollapseExternal(collapse: boolean) {
+    if (collapseExternal.value === collapse) return
+    collapseExternal.value = collapse
+    if (viewMode.value !== 'network') return
+    // Its panel is about the node, and the node is gone or only now there.
+    selectedOutside.value = null
+    regroup(true, true)
+    // Opened, the addresses are what was asked to be seen.
+    if (!collapse) {
+      const opened = nodes.value.filter((node) => node.bandKey === EXTERNAL_BUBBLE)
+      if (opened.length > 0) focus(opened.map((node) => node.host.id))
     }
   }
 
@@ -1250,6 +1536,8 @@ export const useTopologyStore = defineStore('topology', () => {
     viewMode.value = mode
     hiddenBands.value = new Set()
     crossZoneOnly.value = false
+    // The Outside node is the network view's.
+    selectedOutside.value = null
     layoutGraph(positions, bubblePositions)
   }
 
@@ -1268,33 +1556,108 @@ export const useTopologyStore = defineStore('topology', () => {
     hiddenBands.value = s
   }
 
+  /** Select one device and nothing else, or with `null` let the devices go. */
   function selectNode(hostId: number | null) {
-    selectedNodeId.value = hostId
+    selectedNodeIds.value = new Set(hostId === null ? [] : [hostId])
     if (hostId !== null) {
+      selectedLinkKeys.value = new Set()
       selectedEdgeId.value = null
-      selectedLinkKey.value = null
+      selectedOutside.value = null
     }
   }
 
   /** Select a single conversation. The parent link stays selected so closing
-   *  the conversation panel returns to its list. */
+   *  the conversation panel returns to its list; so does the Outside node. */
   function selectEdge(edgeId: number | null) {
     selectedEdgeId.value = edgeId
-    if (edgeId !== null) selectedNodeId.value = null
+    if (edgeId === null) return
+    selectedNodeIds.value = new Set()
+    // One link is the list it was opened from; several are not.
+    if (selectedLinkKeys.value.size > 1) selectedLinkKeys.value = new Set()
   }
 
+  /** Select one link and nothing else, or with `null` let the links go. */
   function selectLink(key: string | null) {
-    selectedLinkKey.value = key
+    selectedLinkKeys.value = new Set(key === null ? [] : [key])
     if (key !== null) {
-      selectedNodeId.value = null
+      selectedNodeIds.value = new Set()
+      selectedEdgeId.value = null
+      selectedOutside.value = null
+    }
+  }
+
+  /** Let go of the selected devices that are not on the canvas. */
+  function dropUndrawn() {
+    const drawn = nodesByHostId.value
+    const ids = [...selectedNodeIds.value]
+    if (ids.some((id) => !drawn.has(id))) {
+      selectedNodeIds.value = new Set(ids.filter((id) => drawn.has(id)))
+    }
+  }
+
+  /**
+   * A toggle builds on the devices and links selected on the canvas.
+   * Whatever else a panel was open on is let go first: a conversation, the
+   * Outside node, a device that is not drawn.
+   */
+  function beginToggle() {
+    selectedEdgeId.value = null
+    selectedOutside.value = null
+    dropUndrawn()
+  }
+
+  /** Add a device to the selection, or take it out if it is in. */
+  function toggleNode(hostId: number) {
+    beginToggle()
+    const next = new Set(selectedNodeIds.value)
+    if (!next.delete(hostId)) next.add(hostId)
+    selectedNodeIds.value = next
+  }
+
+  /** Add a link to the selection, or take it out if it is in. */
+  function toggleLink(key: string) {
+    beginToggle()
+    const next = new Set(selectedLinkKeys.value)
+    if (!next.delete(key)) next.add(key)
+    selectedLinkKeys.value = next
+  }
+
+  /** Select the Outside node (`all`) or the line of one device to it, and
+   *  nothing else; `null` lets it go. */
+  function selectOutside(what: OutsideSelection | null) {
+    selectedOutside.value = what
+    if (what !== null) {
+      selectedNodeIds.value = new Set()
+      selectedLinkKeys.value = new Set()
       selectedEdgeId.value = null
     }
   }
 
-  function clearSelection() {
-    selectedNodeId.value = null
+  /** Open the device panel of an address from the Outside node's list. The
+   *  node stays selected, so closing that panel returns to the list. */
+  function openOutsideAddress(hostId: number) {
+    selectedNodeIds.value = new Set([hostId])
+    selectedLinkKeys.value = new Set()
     selectedEdgeId.value = null
-    selectedLinkKey.value = null
+  }
+
+  /** A device that left the canvas leaves a selection of several with it,
+   *  and so does a link that ended at it. One thing selected stays: its
+   *  panel can still say what it was. */
+  function pruneSelection() {
+    if (!selectedSeveral.value) return
+    dropUndrawn()
+    const drawn = nodesByHostId.value
+    const ends = (key: string) => pairEnds(key).every((id) => drawn.has(id))
+    const keys = [...selectedLinkKeys.value]
+    if (!keys.every(ends)) selectedLinkKeys.value = new Set(keys.filter(ends))
+  }
+
+  function clearSelection() {
+    selectedNodeIds.value = new Set()
+    selectedLinkKeys.value = new Set()
+    selectedEdgeId.value = null
+    selectedOutside.value = null
     activeFindingKey.value = null
   }
 
@@ -1308,8 +1671,8 @@ export const useTopologyStore = defineStore('topology', () => {
     focusTarget.value = [...hostIds]
   }
 
-  /** Forget the session. The view mode is a choice about the project, not
-   *  about what is loaded, so it stays. */
+  /** Forget the session. The view mode and whether the outside is folded
+   *  are choices about the project, not about what is loaded, so they stay. */
   function reset() {
     dropLayout()
     parked.clear()
@@ -1320,9 +1683,10 @@ export const useTopologyStore = defineStore('topology', () => {
     nodesByHostId.value = new Map()
     hostsById.value = new Map()
     connectionsById.value = new Map()
-    selectedNodeId.value = null
+    selectedNodeIds.value = new Set()
+    selectedLinkKeys.value = new Set()
     selectedEdgeId.value = null
-    selectedLinkKey.value = null
+    selectedOutside.value = null
     searchQuery.value = ''
     hiddenFamilies.value = new Set()
     hiddenBands.value = new Set()
@@ -1345,6 +1709,15 @@ export const useTopologyStore = defineStore('topology', () => {
     bubbles,
     shownBubbles,
     bubbleCounts,
+    collapseExternal,
+    setCollapseExternal,
+    outside,
+    outsideHosts,
+    outsideHostIds,
+    outsideInView,
+    filteredOutsideEdges,
+    outsideLinks,
+    outsideLinkByCarrier,
     legs,
     legsByHostId,
     legsByBubble,
@@ -1359,9 +1732,14 @@ export const useTopologyStore = defineStore('topology', () => {
     flushLayout,
     dragBubble,
     dropBubble,
+    selectedNodeIds,
+    selectedLinkKeys,
     selectedNodeId,
     selectedEdgeId,
     selectedLinkKey,
+    selectedOutside,
+    selectionCount,
+    selectedSeveral,
     searchQuery,
     hiddenFamilies,
     hiddenBands,
@@ -1397,6 +1775,10 @@ export const useTopologyStore = defineStore('topology', () => {
     selectNode,
     selectEdge,
     selectLink,
+    toggleNode,
+    toggleLink,
+    selectOutside,
+    openOutsideAddress,
     clearSelection,
     reset,
     focusTarget,

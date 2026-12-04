@@ -1,6 +1,7 @@
 import Konva from 'konva'
-import type { CanvasLink, CanvasNode } from '@/types/canvas'
+import type { CanvasNode, DrawnLink } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
+import { onPress } from './press'
 
 const BASE_OPACITY = 0.72
 const CROSS_ZONE_OPACITY = 0.92
@@ -55,8 +56,21 @@ export function bandCurve(link: Ends): number[] {
  */
 export function bubbleCurve(link: Ends): number[] {
   const forward = link.source.host.id < link.target.host.id
-  const from = forward ? link.source : link.target
-  const to = forward ? link.target : link.source
+  return bowed(forward ? link.source : link.target, forward ? link.target : link.source)
+}
+
+/** The curve of the line from a device to the Outside node: the same slight
+ *  bow, measured from the device. It ends at the node's centre, under it. */
+export function outsideCurve(carrier: Point, outside: Point): number[] {
+  return bowed(carrier, outside)
+}
+
+interface Point {
+  x: number
+  y: number
+}
+
+function bowed(from: Point, to: Point): number[] {
   const dx = to.x - from.x
   const dy = to.y - from.y
   const length = Math.hypot(dx, dy) || 1
@@ -83,15 +97,17 @@ function curveMidpoint(p: number[]): { x: number; y: number } {
   }
 }
 
-function baseOpacity(link: CanvasLink): number {
+function baseOpacity(link: DrawnLink): number {
   return link.crossZone ? CROSS_ZONE_OPACITY : BASE_OPACITY
 }
 
 /** Selection, hover and emphasis are stored on the shape, so each can be
  *  restyled without the others' caller having to know about it. */
-function applyLinkStyle(line: Konva.Line, link: CanvasLink) {
+function applyLinkStyle(line: Konva.Line, link: DrawnLink) {
   const selected = line.getAttr('selected') === true
-  const hovered = line.getAttr('hovered') === true
+  // A link that carries what the one selected device said stands out the
+  // way one under the pointer does: in its own colour, at full strength.
+  const raised = line.getAttr('hovered') === true || line.getAttr('carrying') === true
   const emphasis = (line.getAttr('emphasis') as LinkEmphasis | undefined) ?? 'none'
   const highlighted = emphasis === 'highlight'
 
@@ -100,10 +116,10 @@ function applyLinkStyle(line: Konva.Line, link: CanvasLink) {
   else if (highlighted) stroke = UI.accent
   else if (emphasis === 'greyed') stroke = UI.textMuted
   line.stroke(stroke)
-  line.strokeWidth(selected || hovered || highlighted ? link.width + EMPHASIS_WIDTH : link.width)
+  line.strokeWidth(selected || raised || highlighted ? link.width + EMPHASIS_WIDTH : link.width)
 
   let opacity = baseOpacity(link)
-  if (selected || hovered || highlighted || emphasis === 'lit') opacity = 1
+  if (selected || raised || highlighted || emphasis === 'lit') opacity = 1
   else if (emphasis === 'faded') opacity = FADED_OPACITY
   else if (emphasis === 'greyed') opacity = GREYED_OPACITY
   line.opacity(opacity)
@@ -116,9 +132,12 @@ export function badgeOpacity(emphasis: LinkEmphasis): number {
 }
 
 export function createLinkLine(
-  link: CanvasLink,
+  link: DrawnLink,
   points: number[],
-  callbacks?: { onClick?: (key: string) => void },
+  callbacks?: {
+    /** `toggle` when the click adds to the selection or takes out of it. */
+    onClick?: (key: string, toggle: boolean) => void
+  },
 ): Konva.Line {
   const line = new Konva.Line({
     points,
@@ -138,22 +157,19 @@ export function createLinkLine(
 
   if (callbacks?.onClick) {
     const cb = callbacks.onClick
-    line.on('click tap', (e) => {
-      e.cancelBubble = true
-      cb(link.key)
-    })
+    onPress(line, (toggle) => cb(link.key, toggle))
     line.on('mouseenter', () => {
       const stage = line.getStage()
       if (stage) stage.container().style.cursor = 'pointer'
       line.setAttr('hovered', true)
-      applyLinkStyle(line, line.getAttr('link') as CanvasLink)
+      applyLinkStyle(line, line.getAttr('link') as DrawnLink)
       line.getLayer()?.batchDraw()
     })
     line.on('mouseleave', () => {
       const stage = line.getStage()
       if (stage) stage.container().style.cursor = 'default'
       line.setAttr('hovered', false)
-      applyLinkStyle(line, line.getAttr('link') as CanvasLink)
+      applyLinkStyle(line, line.getAttr('link') as DrawnLink)
       line.getLayer()?.batchDraw()
     })
   }
@@ -163,26 +179,28 @@ export function createLinkLine(
 
 /**
  * Re-point and restyle a link. `emphasis` is what a highlight, a search, an
- * active finding or a greyed-out device wants; `undefined` keeps whatever
- * was set last, so a drag mid-search does not undo the fading.
+ * active finding or a greyed-out device wants; `carrying` says that the one
+ * selected device talks over it.
  */
 export function updateLinkLine(
   line: Konva.Line,
-  link: CanvasLink,
+  link: DrawnLink,
   points: number[],
   selected: boolean,
-  emphasis?: LinkEmphasis,
+  emphasis: LinkEmphasis,
+  carrying: boolean,
 ) {
   line.points(points)
   line.setAttr('link', link)
   line.setAttr('selected', selected)
-  if (emphasis !== undefined) line.setAttr('emphasis', emphasis)
+  line.setAttr('emphasis', emphasis)
+  line.setAttr('carrying', carrying)
   applyLinkStyle(line, link)
 }
 
 /** A small pill at the link midpoint showing how many conversations it carries.
  *  Only created for links with more than one conversation. */
-export function createLinkBadge(link: CanvasLink, points: number[]): Konva.Label {
+export function createLinkBadge(link: DrawnLink, points: number[]): Konva.Label {
   const label = new Konva.Label({ id: `badge-${link.key}`, listening: false })
   label.add(
     new Konva.Tag({
@@ -205,7 +223,7 @@ export function createLinkBadge(link: CanvasLink, points: number[]): Konva.Label
   return label
 }
 
-export function updateLinkBadge(label: Konva.Label, link: CanvasLink, points: number[]) {
+export function updateLinkBadge(label: Konva.Label, link: DrawnLink, points: number[]) {
   // A stitched capture can change how many conversations a pair carries.
   const text = label.getText() as Konva.Text | undefined
   if (text && text.text() !== String(link.conversationCount)) {

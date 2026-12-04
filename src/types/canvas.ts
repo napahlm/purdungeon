@@ -56,6 +56,48 @@ export interface CanvasLink {
 }
 
 /**
+ * A conversation between a device on the canvas and an address outside the
+ * site, while the outside is folded into one node.
+ */
+export interface OutsideEdge {
+  connection: Connection
+  /** The device inside the site that took part. */
+  inside: CanvasNode
+  /** The address outside it, which is not drawn. */
+  outside: Host
+  /** The device the line to the Outside node starts at: the way out the
+   *  address was seen through when that is known, else the inside device. */
+  carrier: CanvasNode
+  family: ProtoFamily
+}
+
+/**
+ * Everything that went between the site and the outside through one device:
+ * one line from it to the Outside node, however many addresses and
+ * conversations it stands for.
+ */
+export interface OutsideLink {
+  key: string // outsideKey(carrier.host.id)
+  carrier: CanvasNode
+  edges: OutsideEdge[]
+  color: string
+  width: number
+  /** Never: the network view, where the outside is folded, maps no levels. */
+  crossZone: false
+  dominantFamily: ProtoFamily
+  conversationCount: number
+  /** Greyed out: the carrier is, or every conversation in it. */
+  dimmed: boolean
+}
+
+/** What it takes to draw a line that stands for conversations, whichever
+ *  kind it is. */
+export type DrawnLink = Pick<
+  CanvasLink,
+  'key' | 'color' | 'width' | 'crossZone' | 'conversationCount'
+>
+
+/**
  * Two devices that are neighbours on a route a scan traced. Drawn apart from
  * links, in a style of its own: it says how the network is laid out, not
  * that the two ever talked.
@@ -99,10 +141,19 @@ export interface CanvasBubble {
   key: string
   /** The network's name and range, as written. */
   title: string
+  /** Other ranges on the same link (a dual-stack network's IPv6 prefix),
+   *  said more quietly beside the title. */
+  also: string[]
+  /** Whether it is drawn as one node standing for everything in it
+   *  (`folded`) or as a disc of devices that could be (`open`). Only the
+   *  outside can be either; null for a network, which is always a disc. */
+  fold: Fold | null
   x: number
   y: number
   r: number
 }
+
+export type Fold = 'folded' | 'open'
 
 /** The line from a device between networks to the rim of one of them. */
 export interface CanvasLeg {
@@ -118,10 +169,15 @@ export interface CanvasLeg {
 export interface LegendGroup {
   key: string
   label: string
+  /** Other ranges of a network, for the line's tooltip. */
+  also: string[]
   color: string
   /** Devices in view in a bubble; null for a band, which says so on the
    *  canvas, and for a bubble that is switched off. */
   count: number | null
+  /** For the outside, whether it is folded into one node or open as a
+   *  bubble: the line carries the switch between the two. Null otherwise. */
+  fold: Fold | null
 }
 
 /** What a step of the bubble layout moved, for the canvas to redraw. */

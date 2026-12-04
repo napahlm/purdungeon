@@ -278,6 +278,7 @@ export function useTauri() {
     const topologyStore = useTopologyStore()
     topologyStore.viewMode = settings.view
     topologyStore.showRoutes = settings.show_routes
+    topologyStore.collapseExternal = settings.collapse_external
   }
 
   /** Show a project the backend has just opened, in place of whatever the

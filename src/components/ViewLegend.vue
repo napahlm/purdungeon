@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useTopologyStore } from '@/stores/topology'
+import type { LegendGroup } from '@/types/canvas'
 import type { ViewMode } from '@/types/network'
+import IconButton from './ui/IconButton.vue'
 
 const topology = useTopologyStore()
 
@@ -9,6 +11,13 @@ const VIEWS: { id: ViewMode; label: string; title: string }[] = [
   { id: 'network', label: 'Network', title: 'Group devices by the network they sit in' },
   { id: 'purdue', label: 'Purdue levels', title: 'Group devices by their Purdue level' },
 ]
+
+/** What clicking a line does, and for a network with more than one range
+ *  (IPv4 and IPv6 on the same link) the ranges its label leaves out. */
+function rowTitle(group: LegendGroup): string {
+  const action = `${topology.hiddenBands.has(group.key) ? 'Show' : 'Hide'} ${group.label}`
+  return group.also.length > 0 ? `${action}\nAlso ${group.also.join(', ')}` : action
+}
 </script>
 
 <template>
@@ -42,33 +51,58 @@ const VIEWS: { id: ViewMode; label: string; title: string }[] = [
       v-if="topology.legend.length"
       class="-m-1 flex max-h-[40vh] flex-col gap-0.5 overflow-y-auto p-1"
     >
-      <button
+      <div
         v-for="group in topology.legend"
         :key="group.key"
-        class="flex shrink-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-bg-elevated"
+        class="group relative flex shrink-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-bg-elevated has-[:focus-visible]:bg-bg-elevated"
         :class="topology.hiddenBands.has(group.key) ? 'text-text-muted' : 'text-text-secondary'"
-        :title="`${topology.hiddenBands.has(group.key) ? 'Show' : 'Hide'} ${group.label}`"
-        @click="topology.toggleBand(group.key)"
       >
+        <!-- The whole line hides its group or shows it again. The button
+             lies under the line's text rather than around it, so the switch
+             the outside's line carries is not a button inside a button. -->
+        <button
+          type="button"
+          class="absolute inset-0 h-full w-full rounded-md"
+          :aria-pressed="!topology.hiddenBands.has(group.key)"
+          :aria-label="`Show ${group.label}`"
+          :title="rowTitle(group)"
+          @click="topology.toggleBand(group.key)"
+        />
         <span
-          class="inline-block h-2 w-2 shrink-0 rounded-full transition-opacity"
+          class="pointer-events-none relative inline-block h-2 w-2 shrink-0 rounded-full transition-opacity"
           :style="{
             backgroundColor: group.color,
             opacity: topology.hiddenBands.has(group.key) ? 0.25 : 1,
           }"
         />
         <span
-          class="min-w-0 flex-1 truncate"
+          class="pointer-events-none relative min-w-0 flex-1 truncate"
           :class="{ 'line-through opacity-60': topology.hiddenBands.has(group.key) }"
         >
           {{ group.label }}
         </span>
+        <!-- The outside is one node or a bubble of every address: the
+             switch between the two. -->
+        <IconButton
+          v-if="group.fold"
+          class="relative -my-1"
+          :icon="group.fold === 'folded' ? 'expand' : 'collapse'"
+          :label="
+            group.fold === 'folded'
+              ? 'Show every outside address, in a bubble of their own'
+              : 'Collapse the outside addresses into one node'
+          "
+          @click="topology.setCollapseExternal(group.fold === 'open')"
+        />
         <!-- How many devices a bubble has in view. The bands say so on the
              canvas, beside their names. -->
-        <span v-if="group.count !== null" class="shrink-0 text-text-muted tabular-nums">
+        <span
+          v-if="group.count !== null"
+          class="pointer-events-none relative shrink-0 text-text-muted tabular-nums"
+        >
           {{ group.count }}
         </span>
-      </button>
+      </div>
     </div>
   </div>
 </template>

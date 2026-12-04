@@ -42,7 +42,10 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }))
 
-import { useTopologyStore, pairKey } from './topology'
+import { useTopologyStore, outsideKey, pairKey } from './topology'
+import { useTimelineStore } from './timeline'
+import { useTauri } from '@/composables/useTauri'
+import { PROJECT } from '@/components/sidebar/fixtures'
 
 function host(id: number, ip: string | null, extra: Partial<Host> = {}): Host {
   const network = ip ? `${ip.split('.').slice(0, 3).join('.')}.0/24` : null
@@ -128,11 +131,57 @@ function site(): { hosts: Host[]; connections: Connection[] } {
 /** What crosses the IPC boundary is fresh objects every time. */
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
+/** The small site with every outside address drawn as a device, in the
+ *  External bubble: the picture before the outside was folded into one node,
+ *  and the one most of these tests are about. */
 function open() {
   const store = useTopologyStore()
+  store.collapseExternal = false
   const { hosts, connections } = site()
   store.buildGraph(hosts, connections, NETWORKS)
   return store
+}
+
+/**
+ * A site that talks to the outside: the small site, with a second outside
+ * address and more said to both. `via` is the device the outside addresses
+ * were reached through, as far as the capture knows.
+ */
+function talkative(via: number | null = null): { hosts: Host[]; connections: Connection[] } {
+  const { hosts, connections } = site()
+  hosts[6] = { ...hosts[6], via }
+  hosts.push(host(10, '1.1.1.1', { is_external: true, network: null, networks: [], via }))
+  connections.push(
+    conn(6, 5, 7, {
+      app_protocol: 'tls',
+      dst_port: 443,
+      byte_count: 4000,
+      first_seen: 20,
+      last_seen: 30,
+    }),
+    conn(7, 5, 10, {
+      app_protocol: 'dns',
+      dst_port: 53,
+      byte_count: 200,
+      first_seen: 40,
+      last_seen: 50,
+    }),
+    conn(8, 10, 1, { byte_count: 9000, first_seen: 60, last_seen: 70 }),
+  )
+  return { hosts, connections }
+}
+
+/** Open a session as a project does by default: the outside as one node. */
+function openFolded(session = talkative()) {
+  const store = useTopologyStore()
+  store.buildGraph(session.hosts, session.connections, NETWORKS)
+  return store
+}
+
+function outsideLink(store: ReturnType<typeof useTopologyStore>, carrierId: number) {
+  const link = store.outsideLinks.find((l) => l.key === outsideKey(carrierId))
+  if (!link) throw new Error(`no line to the outside from ${carrierId}`)
+  return link
 }
 
 function bubbleOf(store: ReturnType<typeof useTopologyStore>, key: string) {
@@ -273,6 +322,7 @@ describe('remembering the arrangement', () => {
 
     setActivePinia(createPinia())
     const store = useTopologyStore()
+    store.collapseExternal = false
     const { hosts, connections } = site()
     store.buildGraph(
       hosts,
@@ -533,5 +583,436 @@ describe('the Purdue view', () => {
     await store.setViewMode('network')
     expect(store.layoutVersion).toBe(version + 2)
     expect(store.nodes.map((n) => [n.host.id, n.x, n.y])).toEqual(where)
+  })
+})
+
+describe('the outside as one node', () => {
+  it('draws no outside address as a device: one Outside node stands for them all', () => {
+    const store = openFolded()
+    expect(store.nodes.map((n) => n.host.id)).toEqual([1, 2, 3, 4, 5, 6, 8])
+    // It is the bubble the addresses would be in, folded: the same key, so
+    // the same saved place.
+    expect(store.bubbles.map((b) => [b.key, b.title, b.fold])).toEqual([
+      ['external', 'Outside', 'folded'],
+      ['net:10.0.1.0/24', 'Control · 10.0.1.0/24', null],
+      ['net:10.0.2.0/24', '10.0.2.0/24', null],
+      ['no-address', 'No address', null],
+    ])
+    const outside = store.outside!
+    expect(outside.key).toBe('external')
+    expect(outside.r).toBe(TUNING.foldedRadius)
+    expect(store.outsideHosts.map((h) => h.id)).toEqual([7, 10])
+    expect(store.bubbleCounts.get('external')).toBe(2)
+    expect(store.legend[0]).toMatchObject({ label: 'Outside', count: 2, fold: 'folded' })
+    // It keeps clear of the networks like a small bubble.
+    for (const bubble of store.bubbles) {
+      if (bubble === outside) continue
+      expect(Math.hypot(bubble.x - outside.x, bubble.y - outside.y)).toBeGreaterThanOrEqual(
+        bubble.r + outside.r + TUNING.bubbleGap - 0.1,
+      )
+    }
+    // The detail panels still resolve an address that is not drawn.
+    expect(store.hostsById.get(7)?.ip_address).toBe('8.8.8.8')
+  })
+
+  it('draws one line when the way out is known, however many talk to however many', () => {
+    const store = openFolded(talkative(4))
+    expect(store.outsideLinks.map((l) => l.key)).toEqual([outsideKey(4)])
+    const line = outsideLink(store, 4)
+    expect(line.carrier.host.id).toBe(4)
+    expect(line.conversationCount).toBe(4)
+    expect(line.edges.map((e) => [e.inside.host.id, e.outside.id])).toEqual([
+      [6, 7],
+      [5, 7],
+      [5, 10],
+      [1, 10],
+    ])
+    // Most of what it carries is Modbus, by bytes.
+    expect(line.dominantFamily).toBe('modbus')
+    // No pair of devices has a link of its own to an outside address.
+    expect(store.links.map((l) => l.key).sort()).toEqual(
+      [pairKey(5, 1), pairKey(5, 2), pairKey(5, 3)].sort(),
+    )
+    // That line is the router's way out: its dashed leg would be a second one.
+    expect(store.legs.map((leg) => leg.bubble.key)).toEqual(['net:10.0.1.0/24', 'net:10.0.2.0/24'])
+    // The node sits by the router that leads to it.
+    const router = nodeOf(store, 4)
+    const outside = store.outside!
+    expect(Math.hypot(router.x - outside.x, router.y - outside.y)).toBeLessThan(
+      outside.r + TUNING.legRest + 40,
+    )
+  })
+
+  it('gives each device that talks outside a line of its own when no way out is known', () => {
+    const store = openFolded(talkative(null))
+    expect(store.outsideLinks.map((l) => [l.key, l.conversationCount]).sort()).toEqual([
+      [outsideKey(1), 1],
+      [outsideKey(5), 2],
+      [outsideKey(6), 1],
+    ])
+    // The router is still known to lead outside, and nothing says so but its leg.
+    expect(store.legs.map((leg) => [leg.bubble.key, leg.kind])).toContainEqual([
+      'external',
+      'gateway',
+    ])
+  })
+
+  it('draws a line per way out when there are two', () => {
+    const session = talkative(4)
+    session.hosts.push(host(11, '10.0.2.1', { role: 'network-gear', gateway_to: ['external'] }))
+    session.hosts[9] = { ...session.hosts[9], via: 11 }
+    const store = openFolded(session)
+    expect(store.outsideLinks.map((l) => [l.key, l.conversationCount]).sort()).toEqual([
+      [outsideKey(11), 2],
+      [outsideKey(4), 2],
+    ])
+  })
+
+  it('starts the line at the device itself when the way out is not on the canvas', () => {
+    const session = talkative(4)
+    session.hosts[3] = { ...session.hosts[3], display: 'hidden' }
+    const store = openFolded(session)
+    expect(store.nodesByHostId.has(4)).toBe(false)
+    expect(store.outsideLinks.map((l) => l.key).sort()).toEqual(
+      [outsideKey(1), outsideKey(5), outsideKey(6)].sort(),
+    )
+  })
+
+  it('leaves out what two outside addresses said to each other', () => {
+    const session = talkative(4)
+    session.connections.push(conn(20, 7, 10, { byte_count: 1_000_000 }))
+    const store = openFolded(session)
+    expect(outsideLink(store, 4).conversationCount).toBe(4)
+    expect(store.links.some((l) => l.key === pairKey(7, 10))).toBe(false)
+    expect(store.connectionsById.has(20)).toBe(true)
+  })
+
+  it('counts what the time window leaves, and keeps the way out while others talk through it', () => {
+    const store = openFolded(talkative(4))
+    const timeline = useTimelineStore()
+    timeline.setFullRange(0, 100)
+    const full = outsideLink(store, 4)
+
+    timeline.setFilterRange(0, 35)
+    const early = outsideLink(store, 4)
+    expect(early.edges.map((e) => e.connection.id)).toEqual([4, 6])
+    expect(early.width).toBeLessThan(full.width)
+    // Web traffic was most of it in that window.
+    expect(early.dominantFamily).toBe('it')
+    // Only one of the two addresses was talked to then.
+    expect(store.bubbleCounts.get('external')).toBe(1)
+    expect(store.outsideInView.map((h) => h.id)).toEqual([7])
+    // The router said nothing itself, and is where the line starts.
+    expect(store.filteredNodes.map((n) => n.host.id)).toContain(4)
+
+    timeline.setFilterRange(80, 100)
+    expect(store.outsideLinks).toEqual([])
+    expect(store.bubbleCounts.get('external')).toBe(0)
+    // The node stays, as an empty bubble would.
+    expect(store.outside).not.toBeNull()
+
+    timeline.resetFilter()
+    expect(outsideLink(store, 4).conversationCount).toBe(4)
+  })
+
+  it('counts what the protocol filter leaves', () => {
+    const store = openFolded(talkative(4))
+    expect(store.presentFamilies).toEqual(['modbus', 'it'])
+    const full = outsideLink(store, 4)
+
+    store.toggleFamily('modbus')
+    const web = outsideLink(store, 4)
+    expect(web.edges.map((e) => e.connection.id)).toEqual([6, 7])
+    expect(web.dominantFamily).toBe('it')
+    expect(web.width).toBeLessThan(full.width)
+    expect(store.bubbleCounts.get('external')).toBe(2)
+    // A device whose only traffic was the kind hidden goes with it.
+    expect(store.filteredNodes.map((n) => n.host.id)).not.toContain(6)
+
+    store.toggleFamily('it')
+    expect(store.outsideLinks).toEqual([])
+    expect(store.bubbleCounts.get('external')).toBe(0)
+  })
+
+  it('leaves a hidden address out, and lets a greyed one count without greying the line', () => {
+    const session = talkative(4)
+    session.hosts[9] = { ...session.hosts[9], mark: 'hidden', display: 'hidden' }
+    const store = openFolded(session)
+    expect(store.outsideHosts.map((h) => h.id)).toEqual([7])
+    expect(outsideLink(store, 4).edges.map((e) => e.connection.id)).toEqual([4, 6])
+
+    session.hosts[9] = { ...session.hosts[9], mark: 'dimmed', display: 'dimmed' }
+    store.mergeGraph(copy(session.hosts), copy(session.connections), copy(NETWORKS))
+    expect(store.bubbleCounts.get('external')).toBe(2)
+    expect(outsideLink(store, 4).conversationCount).toBe(4)
+    expect(outsideLink(store, 4).dimmed).toBe(false)
+
+    // Greyed only when all of it is.
+    session.hosts[6] = { ...session.hosts[6], mark: 'dimmed', display: 'dimmed' }
+    store.mergeGraph(copy(session.hosts), copy(session.connections), copy(NETWORKS))
+    expect(outsideLink(store, 4).dimmed).toBe(true)
+  })
+
+  it('matches a search on an address or on what was said to it', () => {
+    const store = openFolded(talkative(4))
+    store.searchQuery = '8.8.8'
+    expect([...store.matchedNodeIds]).toEqual([7])
+    expect(store.matchedLinkKeys.size).toBe(0)
+
+    // A protocol lights the line that carried it, the device it starts at
+    // and the pair that spoke it.
+    store.searchQuery = 'dns'
+    expect([...store.matchedLinkKeys]).toEqual([outsideKey(4)])
+    expect([...store.matchedNodeIds].sort((a, b) => a - b)).toEqual([4, 5, 10])
+
+    // A subnet that holds both ends of a conversation lights its line too.
+    store.searchQuery = '0.0.0.0/0'
+    expect(store.matchedLinkKeys.has(outsideKey(4))).toBe(true)
+  })
+
+  it('goes from the canvas with its lines when it is switched off in the legend', () => {
+    const store = openFolded(talkative(null))
+    store.toggleBand('external')
+    expect(store.outside).toBeNull()
+    expect(store.outsideLinks).toEqual([])
+    expect(store.legs.some((leg) => leg.bubble.key === 'external')).toBe(false)
+    expect(store.legend[0]).toMatchObject({ label: 'Outside', count: null })
+    // Its devices are no less there for it.
+    expect(store.filteredNodes.map((n) => n.host.id)).toContain(6)
+
+    store.toggleBand('external')
+    expect(store.outside).not.toBeNull()
+    expect(store.outsideLinks.length).toBe(3)
+  })
+
+  it('takes a new outside address in by counting it, and creates nothing', () => {
+    const session = talkative(4)
+    const store = openFolded(session)
+    const before = {
+      nodes: new Map(store.nodesByHostId),
+      bubbles: store.bubbles,
+      at: { x: store.outside!.x, y: store.outside!.y },
+      wake: store.layoutWake,
+      version: store.layoutVersion,
+      width: outsideLink(store, 4).width,
+    }
+
+    session.hosts.push(
+      host(12, '9.9.9.9', { is_external: true, network: null, networks: [], via: 4 }),
+    )
+    session.connections.push(conn(9, 6, 12, { byte_count: 2_000_000 }))
+    store.mergeGraph(copy(session.hosts), copy(session.connections), copy(NETWORKS))
+
+    expect(store.bubbleCounts.get('external')).toBe(3)
+    expect(outsideLink(store, 4).conversationCount).toBe(5)
+    expect(outsideLink(store, 4).width).toBeGreaterThan(before.width)
+    expect(store.outsideLinks.length).toBe(1)
+    // No device, no bubble, and nothing moved or was laid out again.
+    expect(store.nodesByHostId.size).toBe(before.nodes.size)
+    for (const [id, node] of before.nodes) expect(store.nodesByHostId.get(id)).toBe(node)
+    expect(store.bubbles).toBe(before.bubbles)
+    expect({ x: store.outside!.x, y: store.outside!.y }).toEqual(before.at)
+    expect(store.layoutWake).toBe(before.wake)
+    expect(store.layoutVersion).toBe(before.version)
+    expect(store.advanceLayout().moving).toBe(false)
+  })
+
+  it('opens into the External bubble where it sat, and folds back there', async () => {
+    const store = openFolded(talkative(4))
+    // Somewhere with room to open, so that nothing has to give way.
+    store.dragBubble('external', store.outside!.x - 3000, store.outside!.y - 2000)
+    store.dropBubble()
+    store.settleLayout()
+    await vi.advanceTimersByTimeAsync(1000)
+    const at = { x: store.outside!.x, y: store.outside!.y }
+    expect(backend.bubbles.get('external')).toEqual([at.x, at.y])
+    const kept = nodeOf(store, 5)
+    const version = store.layoutVersion
+
+    store.setCollapseExternal(false)
+    store.settleLayout()
+    expect(store.outside).toBeNull()
+    const external = bubbleOf(store, 'external')
+    expect(external).toMatchObject({ title: 'External', fold: 'open', ...at })
+    expect(external.r).toBeGreaterThan(TUNING.foldedRadius)
+    for (const id of [7, 10]) {
+      const address = nodeOf(store, id)
+      expect(Math.hypot(address.x - external.x, address.y - external.y)).toBeLessThan(external.r)
+    }
+    // Every pair has its own link again, and there is no line to a node.
+    expect(store.outsideLinks).toEqual([])
+    expect(store.links.some((l) => l.key === pairKey(6, 7))).toBe(true)
+    // In place: the devices that were there are the same ones, and the
+    // opened addresses are what is brought into view.
+    expect(nodeOf(store, 5)).toBe(kept)
+    expect(store.layoutVersion).toBe(version)
+    expect(store.focusTarget).toEqual([7, 10])
+
+    store.setCollapseExternal(true)
+    store.settleLayout()
+    expect(store.nodesByHostId.has(7)).toBe(false)
+    expect({ x: store.outside!.x, y: store.outside!.y }).toEqual(at)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(backend.bubbles.get('external')).toEqual([at.x, at.y])
+
+    // A project opened either way finds it at that place.
+    for (const collapse of [true, false]) {
+      setActivePinia(createPinia())
+      const again = useTopologyStore()
+      again.collapseExternal = collapse
+      const session = talkative(4)
+      again.buildGraph(
+        session.hosts,
+        session.connections,
+        NETWORKS,
+        [...backend.nodes.network].map(([id, [x, y]]) => [id, x, y]),
+        [],
+        [...backend.bubbles].map(([key, [x, y]]) => [key, x, y]),
+      )
+      expect(bubbleOf(again, 'external')).toMatchObject(at)
+    }
+  })
+
+  it('is the choice of the project, and of the network view alone', async () => {
+    const store = useTopologyStore()
+    useTauri().adoptSettings({ ...PROJECT.settings, collapse_external: false })
+    expect(store.collapseExternal).toBe(false)
+    useTauri().adoptSettings(PROJECT.settings)
+    expect(store.collapseExternal).toBe(true)
+
+    // The Purdue view draws every device in its band, folded or not.
+    await store.setViewMode('purdue')
+    const { hosts, connections } = talkative(4)
+    store.buildGraph(hosts, connections, NETWORKS)
+    expect(store.nodesByHostId.has(7)).toBe(true)
+    expect(store.outsideHosts).toEqual([])
+    expect(store.outsideLinks).toEqual([])
+    expect(store.links.some((l) => l.key === pairKey(6, 7))).toBe(true)
+    expect(store.legend.every((g) => g.fold === null)).toBe(true)
+  })
+
+  it('says the other ranges of a network beside its name', () => {
+    const store = useTopologyStore()
+    const { hosts, connections } = site()
+    const networks: NetworkInfo[] = [{ ...NETWORKS[0], also: ['fd00:1::/64'] }, NETWORKS[1]]
+    store.buildGraph(hosts, connections, networks)
+    expect(bubbleOf(store, 'net:10.0.1.0/24').also).toEqual(['fd00:1::/64'])
+    expect(store.legend[1]).toMatchObject({
+      label: 'Control · 10.0.1.0/24',
+      also: ['fd00:1::/64'],
+    })
+    // A range learnt later is taken in place.
+    const before = bubbleOf(store, 'net:10.0.2.0/24')
+    store.mergeGraph(copy(hosts), copy(connections), [
+      networks[0],
+      { ...NETWORKS[1], also: ['fd00:2::/64'] },
+    ])
+    expect(bubbleOf(store, 'net:10.0.2.0/24')).toBe(before)
+    expect(before.also).toEqual(['fd00:2::/64'])
+  })
+})
+
+describe('selecting', () => {
+  it('selects one thing at a time with a plain click, as it always did', () => {
+    const store = open()
+    store.selectNode(1)
+    expect(store.selectedNodeId).toBe(1)
+    store.selectLink(pairKey(5, 1))
+    expect(store.selectedNodeId).toBeNull()
+    expect(store.selectedLinkKey).toBe(pairKey(5, 1))
+    expect(store.selectedSeveral).toBe(false)
+    // A conversation opened from the link keeps the link under it.
+    store.selectEdge(1)
+    expect(store.selectedLinkKey).toBe(pairKey(5, 1))
+    store.selectEdge(null)
+    store.selectLink(null)
+    expect(store.selectionCount).toBe(0)
+  })
+
+  it('adds to the selection and takes out of it with a toggle', () => {
+    const store = open()
+    store.selectNode(1)
+    store.toggleNode(2)
+    // Several: no one of them has the panel.
+    expect(store.selectedSeveral).toBe(true)
+    expect(store.selectedNodeId).toBeNull()
+    expect([...store.selectedNodeIds]).toEqual([1, 2])
+
+    store.toggleLink(pairKey(5, 1))
+    expect(store.selectionCount).toBe(3)
+    expect(store.selectedLinkKey).toBeNull()
+
+    // Down to one again, it is selected as one always was.
+    store.toggleNode(1)
+    store.toggleNode(2)
+    expect(store.selectedSeveral).toBe(false)
+    expect(store.selectedLinkKey).toBe(pairKey(5, 1))
+    store.toggleLink(pairKey(5, 1))
+    expect(store.selectionCount).toBe(0)
+
+    // A plain selection takes the place of several.
+    store.toggleNode(1)
+    store.toggleNode(2)
+    store.selectNode(3)
+    expect([...store.selectedNodeIds]).toEqual([3])
+    store.toggleNode(1)
+    store.clearSelection()
+    expect(store.selectionCount).toBe(0)
+  })
+
+  it('lets go of a conversation, the Outside node and a device not drawn when toggling', () => {
+    const store = openFolded(talkative(4))
+    store.selectLink(pairKey(5, 1))
+    store.selectEdge(1)
+    store.toggleNode(2)
+    expect(store.selectedEdgeId).toBeNull()
+    expect(store.selectionCount).toBe(2)
+
+    // The Outside node is selected alone or not at all.
+    store.selectOutside('all')
+    expect(store.selectionCount).toBe(0)
+    store.toggleNode(1)
+    expect(store.selectedOutside).toBeNull()
+    expect(store.selectedNodeId).toBe(1)
+
+    // An address opened from the node's list is not on the canvas.
+    store.selectOutside(4)
+    store.openOutsideAddress(7)
+    expect(store.selectedNodeId).toBe(7)
+    expect(store.selectedOutside).toBe(4)
+    store.toggleNode(2)
+    expect([...store.selectedNodeIds]).toEqual([2])
+  })
+
+  it('returns from an address to the list of the Outside node it was opened from', () => {
+    const store = openFolded(talkative(4))
+    store.selectOutside('all')
+    store.openOutsideAddress(10)
+    store.selectEdge(7)
+    expect(store.selectedNodeId).toBeNull()
+    store.selectEdge(null)
+    expect(store.selectedOutside).toBe('all')
+    // Any other selection lets the node go.
+    store.selectNode(5)
+    expect(store.selectedOutside).toBeNull()
+  })
+
+  it('drops from several what leaves the canvas, with the links that ended at it', () => {
+    const store = open()
+    const { hosts, connections } = site()
+    store.toggleNode(1)
+    store.toggleNode(2)
+    store.toggleLink(pairKey(5, 1))
+    hosts[0] = { ...hosts[0], mark: 'hidden', display: 'hidden' }
+    store.mergeGraph(copy(hosts), copy(connections), copy(NETWORKS))
+    expect([...store.selectedNodeIds]).toEqual([2])
+    expect(store.selectedLinkKeys.size).toBe(0)
+    // What is left is one thing, selected as one.
+    expect(store.selectedNodeId).toBe(2)
+
+    // One thing selected stays when it is hidden: its panel is open on it.
+    hosts[1] = { ...hosts[1], mark: 'hidden', display: 'hidden' }
+    store.mergeGraph(copy(hosts), copy(connections), copy(NETWORKS))
+    expect(store.selectedNodeId).toBe(2)
   })
 })

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
-// Escape only moves what the stores hold; nothing here should reach the backend.
+// Escape only moves what the stores hold. The canvas's own delayed save of
+// where things sit is all that may reach the backend.
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (command: string) => {
+    if (command === 'save_bubble_positions' || command === 'save_node_positions') return null
     throw new Error(`unexpected command ${command}`)
   },
 }))
@@ -12,6 +14,7 @@ import { useAppStore } from '@/stores/app'
 import { useCaptureStore } from '@/stores/capture'
 import { useHighlightsStore } from '@/stores/highlights'
 import { useTopologyStore } from '@/stores/topology'
+import { host } from '@/components/sidebar/fixtures'
 import { pressEscape } from './escape'
 
 describe('Escape', () => {
@@ -54,6 +57,39 @@ describe('Escape', () => {
 
     pressEscape()
     expect(topology.selectedLinkKey).toBeNull()
+  })
+
+  it('clears a selection of several last of all, in one step', () => {
+    const highlights = useHighlightsStore()
+    const topology = useTopologyStore()
+    topology.buildGraph([host(4), host(5)], [], [])
+    topology.toggleNode(4)
+    topology.toggleNode(5)
+    topology.toggleLink('4-5')
+    highlights.edit(1)
+
+    pressEscape()
+    expect(highlights.editingId).toBeNull()
+    pressEscape()
+    expect(highlights.activeId).toBeNull()
+    // Neither of those touched what is selected.
+    expect(topology.selectionCount).toBe(3)
+
+    pressEscape()
+    expect(topology.selectionCount).toBe(0)
+    expect(topology.selectedSeveral).toBe(false)
+  })
+
+  it('lets go of the Outside node like any other selection', () => {
+    const highlights = useHighlightsStore()
+    const topology = useTopologyStore()
+    topology.selectOutside('all')
+    highlights.show(1)
+
+    pressEscape()
+    expect(topology.selectedOutside).toBe('all')
+    pressEscape()
+    expect(topology.selectedOutside).toBeNull()
   })
 
   it('clears the selection and the finding, as it always did, when no highlight is up', () => {
