@@ -9,9 +9,6 @@ import { useTimelineStore } from '@/stores/timeline'
 import { FINDINGS_PANEL_WIDTH, FINDINGS_RAIL_WIDTH, LEGEND_WIDTH } from '@/ui/layout'
 import { createNodeGroup, updateNodeGroup, type NodeEmphasis } from '@/canvas/CanvasNode'
 import {
-  bandCurve,
-  bubbleCurve,
-  outsideCurve,
   badgeOpacity,
   createLinkLine,
   updateLinkLine,
@@ -25,6 +22,7 @@ import { createBubbleGroup, moveBubbleGroup, updateBubbleGroup } from '@/canvas/
 import { createLeg, updateLeg } from '@/canvas/CanvasLeg'
 import { createOutsideGroup, updateOutsideGroup } from '@/canvas/CanvasOutside'
 import { onPress } from '@/canvas/press'
+import { bowedCurve, changedBows, computeBows, type BowLink, type BowObstacle } from '@/canvas/bows'
 import type {
   CanvasLeg,
   CanvasLink,
@@ -115,20 +113,101 @@ let labelScale = 1
 const BAND_OVERHANG = 2400
 const BAND_LABEL_INSET = 130
 
-// Which of the two the scene shows, noted when it is reconciled: asking the
-// store for every link of every frame would cost more than drawing them.
-let bubbled = false
+// ── How far lines bow ────────────────────────────────────────────────────
 
-/** The curve a link or a route takes between its two devices: bands are
- *  stacked, so links there run vertically; bubbles lie anywhere. */
-function curveOf(ends: { source: CanvasNode; target: CanvasNode }): number[] {
-  return bubbled ? bubbleCurve(ends) : bandCurve(ends)
+// A line between two devices is straight unless a device sits in its way or
+// other lines leave one of its devices on top of it (`canvas/bows.ts`). What
+// is in a line's way changes when any device moves, not only its own, so the
+// bows are worked out for the whole picture whenever it has moved, and the
+// lines whose bow changed are drawn again.
+let bows: Map<string, number> = new Map()
+// What each key is the line of. A route and a link between the same two
+// devices share a key, and a bow.
+const bowLinks = new Map<string, CanvasLink>()
+const bowOutside = new Map<string, OutsideLink>()
+const bowRoutes = new Map<string, CanvasRoute>()
+
+/** The id the Outside node goes by among the devices lines keep clear of. */
+const OUTSIDE_ID = -1
+/** How far a line that is not its own keeps from the Outside node's centre:
+ *  its globe and the name under it. */
+const OUTSIDE_CLEARANCE = 46
+
+/** The two devices of a link or a route, lower id first: its line bows the
+ *  same way whichever conversation it was built from. */
+function endsOf(ends: { source: CanvasNode; target: CanvasNode }): [CanvasNode, CanvasNode] {
+  return ends.source.host.id < ends.target.host.id
+    ? [ends.source, ends.target]
+    : [ends.target, ends.source]
+}
+
+/** Work the bows out anew. Returns the keys of the lines whose bow changed
+ *  by enough to see. */
+function refreshBows(): string[] {
+  const lines: BowLink[] = []
+  bowLinks.clear()
+  bowOutside.clear()
+  bowRoutes.clear()
+  const between = (key: string, pair: { source: CanvasNode; target: CanvasNode }) => {
+    const [from, to] = endsOf(pair)
+    lines.push({
+      key,
+      a: { id: from.host.id, x: from.x, y: from.y },
+      b: { id: to.host.id, x: to.x, y: to.y },
+    })
+  }
+  for (const link of topology.links) {
+    bowLinks.set(link.key, link)
+    between(link.key, link)
+  }
+  for (const route of topology.routes) {
+    if (!bowLinks.has(route.key)) between(route.key, route)
+    bowRoutes.set(route.key, route)
+  }
+  const obstacles: BowObstacle[] = []
+  for (const node of topology.filteredNodes) {
+    obstacles.push({ id: node.host.id, x: node.x, y: node.y })
+  }
+  const outside = topology.outside
+  if (outside) {
+    obstacles.push({ id: OUTSIDE_ID, x: outside.x, y: outside.y, r: OUTSIDE_CLEARANCE })
+    for (const link of topology.outsideLinks) {
+      bowOutside.set(link.key, link)
+      lines.push({
+        key: link.key,
+        a: { id: link.carrier.host.id, x: link.carrier.x, y: link.carrier.y },
+        b: { id: OUTSIDE_ID, x: outside.x, y: outside.y },
+      })
+    }
+  }
+  const next = computeBows(lines, obstacles, bows)
+  const changed = changedBows(bows, next)
+  bows = next
+  return changed
+}
+
+/** Draw again every line whose bow changed, wherever its own devices are. */
+function settleBows() {
+  for (const key of refreshBows()) {
+    const link = bowLinks.get(key)
+    if (link) repointLink(link)
+    const out = bowOutside.get(key)
+    if (out) repointOutsideLink(out)
+    const route = bowRoutes.get(key)
+    if (route) repointRoute(route)
+  }
+}
+
+/** The curve a link or a route takes between its two devices. */
+function curveOf(ends: { key: string; source: CanvasNode; target: CanvasNode }): number[] {
+  const [from, to] = endsOf(ends)
+  return bowedCurve(from, to, bows.get(ends.key) ?? 0)
 }
 
 /** The curve of a line to the Outside node. Its lines are only in view
  *  while the node is. */
 function outsideCurveOf(link: OutsideLink): number[] {
-  return outsideCurve(link.carrier, topology.outside ?? link.carrier)
+  return bowedCurve(link.carrier, topology.outside ?? link.carrier, bows.get(link.key) ?? 0)
 }
 
 function bandBounds() {
@@ -287,8 +366,13 @@ const nodeCallbacks = {
     // Carrying the only device of a bubble carries the bubble, which moves
     // more than the one node.
     const carried = topology.moveNode(hostId, x, y)
-    if (carried) applyChanges(carried)
-    else repointAround(hostId)
+    if (carried) {
+      applyChanges(carried)
+    } else {
+      // Carried across other lines, it is in their way while it is there.
+      settleBows()
+      repointAround(hostId)
+    }
     const node = topology.nodesByHostId.get(hostId)
     return node ? { x: node.x, y: node.y } : { x, y }
   },
@@ -388,7 +472,6 @@ function syncGraph() {
   const back = backLayer.value
   if (!main || !back) return
   ensureGroups(main, back)
-  bubbled = topology.viewMode === 'network'
 
   const liveBubbles = new Set<string>()
   for (const bubble of topology.shownBubbles) {
@@ -432,6 +515,8 @@ function syncGraph() {
     }
   }
 
+  // The lines are drawn by their bows, and those are of this picture.
+  refreshBows()
   const liveLinks = new Set<string>()
   const drawLink = (link: DrawnLink, points: () => number[], onClick: typeof onLinkClick) => {
     liveLinks.add(link.key)
@@ -579,7 +664,7 @@ const repointed = new Set<string>()
  * devices it names, and the links, routes and legs that end at them. Konva
  * redraws once per frame however many of them there are.
  */
-function applyChanges(changes: LayoutChanges) {
+function applyChanges(changes: LayoutChanges, settle = true) {
   if (changes.bubbles.length === 0 && changes.nodes.length === 0) return
   const linksOf = topology.linksByHostId
   const outsideLinkOf = topology.outsideLinkByCarrier
@@ -620,6 +705,8 @@ function applyChanges(changes: LayoutChanges) {
     }
     for (const leg of legsOf.get(id) ?? []) repointLeg(leg)
   }
+  // A device that moved may have moved into another line's way, or out of it.
+  if (settle) settleBows()
 }
 
 // ── The bubble layout's loop ─────────────────────────────────────────────
@@ -654,9 +741,11 @@ function tick(now: number) {
   while (moving && owed >= STEP_MS) {
     owed -= STEP_MS
     const changes = topology.advanceLayout()
-    applyChanges(changes)
+    // The bows are worked out once for the frame, below, not once a step.
+    applyChanges(changes, false)
     moving = changes.moving
   }
+  settleBows()
   if (moving) frame = requestAnimationFrame(tick)
   else layoutRested()
 }

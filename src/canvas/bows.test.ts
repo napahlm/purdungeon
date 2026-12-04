@@ -147,6 +147,34 @@ describe('how far a link bows', () => {
     expect([...backwards].sort()).toEqual([...forwards].sort())
   })
 
+  it('keeps as far as it can from what it passes when nothing clears them all', () => {
+    // A long line straight across a grid of devices: every bow within its
+    // limit runs close to one of them.
+    const grid: BowObstacle[] = []
+    for (let row = 0; row < 5; row++) {
+      for (let column = 0; column < 5; column++) {
+        grid.push(device(row * 5 + column + 1, column * 104, row * 104))
+      }
+    }
+    const across = link(grid[0], grid[24])
+    const bow = computeBows([across], grid).get(across.key)!
+    const length = Math.hypot(grid[24].x, grid[24].y)
+    const room = (tried: number) =>
+      Math.min(
+        ...grid.slice(1, 24).flatMap((passed) => {
+          const t = (passed.x + passed.y + BOWS.labelDrop) / (2 * (length / Math.SQRT2))
+          if (t <= BOWS.ends || t >= 1 - BOWS.ends) return []
+          const distance = (passed.y + BOWS.labelDrop - passed.x) / Math.SQRT2
+          return [Math.abs(offsetAt(tried, t) - distance)]
+        }),
+      )
+    // No worse than the straight line, and no worse than any other bow tried.
+    expect(room(bow)).toBeGreaterThanOrEqual(room(0) - 1e-6)
+    for (const other of [-100, -60, -30, 30, 60, 100]) {
+      expect(room(bow)).toBeGreaterThanOrEqual(room(other) - 1e-6)
+    }
+  })
+
   it('never bows by more than its limit', () => {
     const a = device(1, 0, 0)
     const b = device(2, 120, 0)

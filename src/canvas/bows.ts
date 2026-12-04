@@ -90,34 +90,80 @@ function gridOf(obstacles: readonly BowObstacle[]): Map<string, BowObstacle[]> {
 /** A stretch of bows that would run a line through a device. */
 type Span = [from: number, to: number]
 
-/** The bow nearest to `wanted` that is in none of the spans. `previous`, when
- *  there is one, is the bow the line has now: of the two ways around a span
- *  the one on its side is kept unless the other is clearly shorter. */
-function nearestFree(spans: Span[], wanted: number, previous: number | undefined): number {
-  if (spans.length === 0) return wanted
-  spans.sort((p, q) => p[0] - q[0])
-  // Spans that touch are one stretch to get around.
-  const merged: Span[] = []
-  for (const span of spans) {
-    const last = merged[merged.length - 1]
-    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1])
-    else merged.push([span[0], span[1]])
+/** A device near a line: how far along the line it is, as the share of the
+ *  bow the curve is off the straight line there, how far off the line it
+ *  sits, and how far the line keeps from it. */
+interface Near {
+  shape: number
+  distance: number
+  clear: number
+}
+
+/** How many bows are tried when none clears every device. */
+const TRIES = 32
+
+/**
+ * The bow for a line: the one nearest to `wanted`, within `limit` either
+ * way, that runs through none of the devices near it. `previous`, when there
+ * is one, is the bow the line has now: of the ways around a device the one it
+ * already takes is kept unless another is clearly shorter. Where no bow
+ * within the limit clears everything (a long line across a crowded bubble),
+ * the one that keeps furthest from what it passes.
+ */
+function bowFor(near: Near[], wanted: number, limit: number, previous: number | undefined): number {
+  if (near.length === 0) return wanted
+  const spans: Span[] = near
+    .map((n): Span => [(n.distance - n.clear) / n.shape, (n.distance + n.clear) / n.shape])
+    .sort((p, q) => p[0] - q[0])
+  // Spans that touch are one stretch to get around. What is left between
+  // them, within the limit, is where the line may run.
+  const free: Span[] = []
+  let from = -limit
+  for (const [low, high] of spans) {
+    if (low > from) free.push([from, Math.min(low, limit)])
+    from = Math.max(from, high)
+    if (from >= limit) break
   }
-  const around = merged.find((span) => wanted > span[0] && wanted < span[1])
-  if (!around) return wanted
-  const [low, high] = around
-  const toLow = wanted - low
-  const toHigh = high - wanted
-  if (previous !== undefined) {
-    // Which way around it goes now: by where its bow lies in the stretch,
-    // since the stretch has moved with the device since it was chosen.
-    const onHigh = previous >= (low + high) / 2
-    if (onHigh && toHigh <= toLow * (1 + BOWS.stay)) return high
-    if (!onHigh && toLow <= toHigh * (1 + BOWS.stay)) return low
+  if (from < limit) free.push([from, limit])
+  const open = free.filter(([low, high]) => low <= high)
+
+  if (open.length > 0) {
+    const reach = ([low, high]: Span) => Math.max(low, Math.min(high, wanted))
+    const cost = (bow: number) => Math.abs(bow - wanted)
+    let best = reach(open[0])
+    for (const gap of open) if (cost(reach(gap)) < cost(best)) best = reach(gap)
+    if (previous === undefined) return best
+    // The way it goes now, if that is not clearly the longer one.
+    let kept = reach(open[0])
+    for (const gap of open) {
+      if (Math.abs(reach(gap) - previous) < Math.abs(kept - previous)) kept = reach(gap)
+    }
+    return cost(kept) <= cost(best) * (1 + BOWS.stay) + 1e-9 ? kept : best
   }
-  // Equally far both ways, the lower bow: for a line drawn from left to
-  // right that is the side above it.
-  return toLow <= toHigh ? low : high
+
+  // Nothing clears them all: keep as far from the nearest as can be.
+  const room = (bow: number) => {
+    let least = Infinity
+    for (const n of near) {
+      least = Math.min(least, Math.abs(n.shape * bow - n.distance) - n.clear)
+    }
+    return least
+  }
+  let best = Math.max(-limit, Math.min(limit, wanted))
+  let bestRoom = room(best)
+  for (let i = 0; i <= TRIES; i++) {
+    const bow = -limit + (2 * limit * i) / TRIES
+    const has = room(bow)
+    if (has > bestRoom + 1e-9) {
+      best = bow
+      bestRoom = has
+    }
+  }
+  // As long as the one it has is about as good, it stays.
+  if (previous !== undefined && Math.abs(previous) <= limit && room(previous) >= bestRoom - 2) {
+    return previous
+  }
+  return best
 }
 
 /**
@@ -191,7 +237,7 @@ export function computeBows(
     // Every device near the line rules out the bows that would run through
     // it: the line's offset at the device is 3t(1-t) times the bow.
     const reach = BOWS.clearance + limit
-    const spans: Span[] = []
+    const near: Near[] = []
     const minX = cellOf(Math.min(a.x, b.x) - reach)
     const maxX = cellOf(Math.max(a.x, b.x) + reach)
     const minY = cellOf(Math.min(a.y, b.y) - reach)
@@ -209,13 +255,11 @@ export function computeBows(
           const distance = rx * nx + ry * ny
           const clear = obstacle.r ?? BOWS.clearance
           if (Math.abs(distance) >= clear + limit) continue
-          const shape = 3 * t * (1 - t)
-          spans.push([(distance - clear) / shape, (distance + clear) / shape])
+          near.push({ shape: 3 * t * (1 - t), distance, clear })
         }
       }
     }
-    const free = nearestFree(spans, wanted, previous?.get(link.key))
-    bows.set(link.key, Math.max(-limit, Math.min(limit, free)))
+    bows.set(link.key, bowFor(near, wanted, limit, previous?.get(link.key)))
   }
   return bows
 }

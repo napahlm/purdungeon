@@ -36,6 +36,7 @@ import { findingKey, useTopologyStore, outsideKey, pairKey } from '@/stores/topo
 import { useHighlightsStore } from '@/stores/highlights'
 import { useTimelineStore } from '@/stores/timeline'
 import { OUTSIDE_RADIUS } from '@/canvas/CanvasOutside'
+import { BOWS, bowedCurve, computeBows } from '@/canvas/bows'
 
 /**
  * There is no canvas to draw on here, and what Konva draws is not what is
@@ -590,6 +591,121 @@ describe('how devices and links stand', () => {
     expect(at.x).toBeLessThan(WIDTH)
     expect(at.y).toBeGreaterThan(0)
     expect(at.y).toBeLessThan(HEIGHT)
+  })
+})
+
+describe('how lines run between devices', () => {
+  /** What the canvas should have drawn for every link, worked out from where
+   *  the store says the devices are. */
+  function expected(store: ReturnType<typeof useTopologyStore>): Map<string, number[]> {
+    const ordered = store.links.map((l) => {
+      const [from, to] =
+        l.source.host.id < l.target.host.id ? [l.source, l.target] : [l.target, l.source]
+      return { key: l.key, from, to }
+    })
+    const bows = computeBows(
+      ordered.map(({ key, from, to }) => ({
+        key,
+        a: { id: from.host.id, x: from.x, y: from.y },
+        b: { id: to.host.id, x: to.x, y: to.y },
+      })),
+      store.filteredNodes.map((n) => ({ id: n.host.id, x: n.x, y: n.y })),
+    )
+    return new Map(
+      ordered.map(({ key, from, to }) => [key, bowedCurve(from, to, bows.get(key) ?? 0)]),
+    )
+  }
+
+  /** How far off the straight line between its ends a curve's first control
+   *  point is: nothing for a straight line. */
+  function bowOf(points: number[]): number {
+    const [x0, y0, x1, y1, , , x3, y3] = points
+    const length = Math.hypot(x3 - x0, y3 - y0)
+    return ((x1 - x0) * -(y3 - y0) + (y1 - y0) * (x3 - x0)) / length
+  }
+
+  /** The point of a curve at `t` along it. */
+  function at(points: number[], t: number): { x: number; y: number } {
+    const [x0, y0, x1, y1, x2, y2, x3, y3] = points
+    const u = 1 - t
+    return {
+      x: u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
+      y: u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3,
+    }
+  }
+
+  it('draws every link by what is in its way, and one with nothing in its way straight', async () => {
+    const store = await show()
+    await frames(600)
+    const lines = expected(store)
+    expect(lines.size).toBe(3)
+    for (const [key, points] of lines) {
+      const drawn = link(key).points()
+      drawn.forEach((value, i) => expect(value).toBeCloseTo(points[i], 6))
+    }
+    // Nothing sits between the workstation and the address it talks to.
+    expect(bowOf(link(pairKey(6, 7)).points())).toBeCloseTo(0, 6)
+  })
+
+  it('bows a link around a device that is moved into its way, though the link is not its own', async () => {
+    // Three devices of one network, two of them talking.
+    const store = await show('network', {
+      hosts: [host(1, '10.0.1.10'), host(2, '10.0.1.11'), host(3, '10.0.1.12')],
+      connections: [conn(1, 1, 2)],
+    })
+    await frames(600)
+    const key = pairKey(1, 2)
+    const line = link(key)
+    const from = store.nodesByHostId.get(1)!
+    const to = store.nodesByHostId.get(2)!
+
+    // The third is carried onto the middle of their link. Between two
+    // devices of a bubble is inside the bubble, so it can be put there.
+    const carried = group('node-3')
+    const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }
+    carried.position(middle)
+    carried.fire('dragmove')
+    const where = carried.position()
+    expect(Math.hypot(where.x - middle.x, where.y - middle.y)).toBeLessThan(1)
+
+    // The link was redrawn although neither of its devices moved: bowed, and
+    // clear of the device where it passes it.
+    const bowed = line.points()
+    expect(Math.abs(bowOf(bowed))).toBeGreaterThan(1)
+    const passing = at(bowed, 0.5)
+    expect(
+      Math.hypot(passing.x - where.x, passing.y - (where.y + BOWS.labelDrop)),
+    ).toBeGreaterThanOrEqual(BOWS.clearance - 0.5)
+
+    // Dropped there, the layout makes room, and every line is what the
+    // picture it comes to rest in asks for.
+    carried.fire('dragend')
+    await frames(5000)
+    for (const [linkKey, points] of expected(store)) {
+      const drawn = link(linkKey).points()
+      drawn.forEach((value, i) => expect(value).toBeCloseTo(points[i], 6))
+    }
+  })
+
+  it('draws the links of the Purdue view by the same rule', async () => {
+    const store = await show('purdue')
+    await frames(600)
+    for (const [key, points] of expected(store)) {
+      const drawn = link(key).points()
+      drawn.forEach((value, i) => expect(value).toBeCloseTo(points[i], 6))
+    }
+  })
+
+  it('draws the line to the Outside node straight when nothing is in its way', async () => {
+    const store = await showFolded()
+    await frames(600)
+    const line = link(outsideKey(4))
+    const router = store.nodesByHostId.get(4)!
+    const outside = store.outside!
+    const points = line.points()
+    expect([points[0], points[1]]).toEqual([router.x, router.y])
+    expect([points[6], points[7]]).toEqual([outside.x, outside.y])
+    expect(bowOf(points)).toBeCloseTo(0, 6)
   })
 })
 

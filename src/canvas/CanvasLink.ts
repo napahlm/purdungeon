@@ -1,5 +1,5 @@
 import Konva from 'konva'
-import type { CanvasNode, DrawnLink } from '@/types/canvas'
+import type { DrawnLink } from '@/types/canvas'
 import { UI, FONTS } from '@/ui/tokens'
 import { onPress } from './press'
 
@@ -9,11 +9,6 @@ const FADED_OPACITY = 0.06
 const GREYED_OPACITY = 0.28
 const EMPHASIS_WIDTH = 1.5
 
-/** How far a link between bubbles bows off the straight line, as a share
- *  of its length and at most. */
-const BOW = 0.1
-const BOW_MAX = 34
-
 /**
  * How a link stands against the rest, strongest first: it is in the
  * highlight that is showing, it is lit by the search or the finding being
@@ -21,73 +16,6 @@ const BOW_MAX = 34
  * none of these.
  */
 export type LinkEmphasis = 'highlight' | 'lit' | 'faded' | 'greyed' | 'none'
-
-interface Ends {
-  source: CanvasNode
-  target: CanvasNode
-}
-
-/**
- * Control points of the cubic curve that draws a link in the Purdue view. A
- * link between bands leaves and enters its devices vertically, so the links
- * fanning into one device converge there instead of crossing each other; a
- * link inside a band arcs over the band, clear of the devices and labels
- * between its endpoints.
- */
-export function bandCurve(link: Ends): number[] {
-  const { x: x0, y: y0 } = link.source
-  const { x: x1, y: y1 } = link.target
-  if (link.source.bandKey === link.target.bandKey) {
-    const dx = x1 - x0
-    const lift = Math.min(64, Math.max(28, Math.abs(dx) * 0.22))
-    return [x0, y0, x0 + dx * 0.25, y0 - lift, x0 + dx * 0.75, y1 - lift, x1, y1]
-  }
-  const ym = (y0 + y1) / 2
-  return [x0, y0, x0, ym, x1, ym, x1, y1]
-}
-
-/**
- * Control points of the curve that draws a link in the network view, where
- * devices sit anywhere: nearly straight, with a slight bow. Devices in a
- * bubble sit in rows, and a straight link between the ends of a row would
- * run through the device in the middle and read as two links; the bow
- * carries it past. It is measured from the lower device id, so a pair's
- * link bows the same way whichever conversation it was built from.
- */
-export function bubbleCurve(link: Ends): number[] {
-  const forward = link.source.host.id < link.target.host.id
-  return bowed(forward ? link.source : link.target, forward ? link.target : link.source)
-}
-
-/** The curve of the line from a device to the Outside node: the same slight
- *  bow, measured from the device. It ends at the node's centre, under it. */
-export function outsideCurve(carrier: Point, outside: Point): number[] {
-  return bowed(carrier, outside)
-}
-
-interface Point {
-  x: number
-  y: number
-}
-
-function bowed(from: Point, to: Point): number[] {
-  const dx = to.x - from.x
-  const dy = to.y - from.y
-  const length = Math.hypot(dx, dy) || 1
-  const bow = Math.min(BOW_MAX, length * BOW)
-  const ox = (-dy / length) * bow
-  const oy = (dx / length) * bow
-  return [
-    from.x,
-    from.y,
-    from.x + dx / 3 + ox,
-    from.y + dy / 3 + oy,
-    from.x + (dx * 2) / 3 + ox,
-    from.y + (dy * 2) / 3 + oy,
-    to.x,
-    to.y,
-  ]
-}
 
 /** The point halfway along the curve (t = 0.5), where the badge sits. */
 function curveMidpoint(p: number[]): { x: number; y: number } {
