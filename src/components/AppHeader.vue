@@ -110,10 +110,13 @@ async function close(discard = false) {
           @click="appStore.activeView = view.id"
         >
           {{ view.label }}
+          <!-- Always there, so the tab keeps its width when a capture
+               starts and stops; only its colour comes and goes. -->
           <span
-            v-if="view.id === 'capture' && captureStore.running"
+            v-if="view.id === 'capture'"
             class="inline-block h-1.5 w-1.5 rounded-full bg-alert"
-            title="Capturing"
+            :class="captureStore.running ? '' : 'invisible'"
+            :title="captureStore.running ? 'Capturing' : undefined"
           />
         </button>
       </div>
@@ -150,24 +153,44 @@ async function close(discard = false) {
         >
           {{ fileCount }}
         </button>
-        <template v-if="captureStore.running">
-          <span class="mx-1.5 text-border-strong">·</span>
-          <span class="tabular-nums text-text-secondary">{{ formatRate(liveRate) }}</span>
-        </template>
+        <!-- The numbers below change while a capture runs. Each sits in a
+             box of fixed width with tabular figures, so a count going from
+             99 to 100 moves nothing beside it; the rate comes last, so its
+             coming and going with the capture shifts nothing either. -->
         <span class="mx-1.5 text-border-strong">·</span>
-        {{ topologyStore.nodes.length }} devices
+        <span class="whitespace-nowrap tabular-nums">
+          <span class="inline-block min-w-[3ch] text-right">{{ topologyStore.nodes.length }}</span>
+          devices
+        </span>
         <span class="mx-1.5 text-border-strong">·</span>
-        {{ topologyStore.edges.length }} conversations
+        <span class="whitespace-nowrap tabular-nums">
+          <span class="inline-block min-w-[3ch] text-right">{{ topologyStore.edges.length }}</span>
+          conversations
+        </span>
         <template v-if="linkLayerCount > 0">
           <span class="mx-1.5 text-border-strong">·</span>
-          <span :title="linkLayerTitle" class="cursor-help">
-            {{ linkLayerCount.toLocaleString() }} link-layer frames
+          <span :title="linkLayerTitle" class="cursor-help whitespace-nowrap tabular-nums">
+            <span class="inline-block min-w-[3ch] text-right">{{
+              linkLayerCount.toLocaleString()
+            }}</span>
+            link-layer frames
           </span>
         </template>
         <template v-if="skippedTotal > 0">
           <span class="mx-1.5 text-border-strong">·</span>
-          <span :title="skippedTitle" class="cursor-help underline decoration-dotted">
+          <span
+            :title="skippedTitle"
+            class="cursor-help whitespace-nowrap tabular-nums underline decoration-dotted"
+          >
             {{ skippedTotal.toLocaleString() }} frames not decoded
+          </span>
+        </template>
+        <template v-if="captureStore.running">
+          <span class="mx-1.5 text-border-strong">·</span>
+          <span
+            class="inline-block min-w-[11ch] whitespace-nowrap tabular-nums text-text-secondary"
+          >
+            {{ formatRate(liveRate) }}
           </span>
         </template>
       </span>

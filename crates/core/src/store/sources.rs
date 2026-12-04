@@ -293,6 +293,17 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
     if matches!(kind.as_str(), "capture" | "live") {
         remove_traffic(conn, id)?;
     }
+    // Devices this source vouched a MAC for: if nothing else does once it
+    // is gone, the MAC goes with it.
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS vouched_macs (host_id INTEGER PRIMARY KEY);
+         DELETE FROM vouched_macs;",
+    )?;
+    conn.execute(
+        "INSERT INTO vouched_macs
+         SELECT DISTINCT host_id FROM evidence WHERE kind = 'mac' AND source_id = ?1",
+        params![id],
+    )?;
     for table in ["evidence", "services", "route_hops", "host_sources"] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE source_id = ?1"),
@@ -327,10 +338,13 @@ pub fn remove(conn: &Connection, id: i64) -> Result<(), CoreError> {
             last_seen = (SELECT MAX(last_seen) FROM host_sources WHERE host_id = hosts.id)
            WHERE id IN (SELECT host_id FROM host_sources);
          -- A MAC only the removed source vouched for goes with it. A device
-         -- known only by its MAC is its MAC, and keeps it.
+         -- known only by its MAC is its MAC, and keeps it; so does one whose
+         -- MAC was never a matter of evidence (a multicast address).
          UPDATE hosts SET mac_address = '', vendor = NULL
            WHERE ip_address IS NOT NULL AND mac_address != ''
-             AND id NOT IN (SELECT host_id FROM evidence WHERE kind = 'mac');",
+             AND id IN (SELECT host_id FROM vouched_macs)
+             AND id NOT IN (SELECT host_id FROM evidence WHERE kind = 'mac');
+         DELETE FROM vouched_macs;",
     )?;
     recount_link_protocols(conn, &sighted)
 }

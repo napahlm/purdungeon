@@ -88,6 +88,55 @@ fn streaming_with_deferred_attribution_equals_one_shot() {
     );
 }
 
+/// A capture started over an open project joins it: the same devices and
+/// conversations, counted on, with the run as one more source of the
+/// project. Taking the run out again leaves the project as the file made it.
+#[test]
+fn a_live_run_joins_the_project_that_is_open() {
+    let frames = mixed_capture();
+    let (session, from_file) = import_bytes("live-joins", &write_pcap(&frames)).unwrap();
+    let hosts_before: Vec<i64> = session.hosts().unwrap().iter().map(|h| h.id).collect();
+    let connections_before = session.connections().unwrap();
+    let before = session_fingerprint(&session);
+
+    // The same traffic again, a while later, from the interface. A frame
+    // without a timestamp stays without one.
+    let later: Vec<(f64, Vec<u8>)> = frames
+        .iter()
+        .map(|(ts, data)| (if *ts > 0.0 { ts + 600.0 } else { *ts }, data.clone()))
+        .collect();
+    let mut writer: LiveWriter = session.live_writer(f64::INFINITY).unwrap();
+    for batch in owned(&later).chunks(5) {
+        writer
+            .commit_batch(Linktype::ETHERNET, batch, clock_after(batch))
+            .unwrap();
+    }
+    let live = writer.finish().unwrap();
+    assert_eq!(live.packet_count, from_file.packet_count);
+
+    // No device and no conversation was made twice.
+    let hosts_after: Vec<i64> = session.hosts().unwrap().iter().map(|h| h.id).collect();
+    assert_eq!(hosts_after, hosts_before);
+    let connections_after = session.connections().unwrap();
+    assert_eq!(connections_after.len(), connections_before.len());
+    for (was, is) in connections_before.iter().zip(&connections_after) {
+        assert_eq!(is.id, was.id);
+        assert_eq!(is.packet_count, was.packet_count * 2);
+        assert_eq!(is.first_seen, was.first_seen);
+    }
+
+    // The run is a source of the project like the file, with its own
+    // frame accounting once it has stopped.
+    let sources = session.sources().unwrap();
+    let kinds: Vec<&str> = sources.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["capture", "live"]);
+    let counted = sources[1].frames.expect("a finished run keeps its counts");
+    assert_eq!(counted.packet_count, live.packet_count);
+
+    session.remove_source(sources[1].id, &|_| {}).unwrap();
+    assert_eq!(session_fingerprint(&session), before);
+}
+
 /// Two batches with a checkpoint between them must add up to one import:
 /// flow counts, host ranges and evidence counts are deltas that restart.
 #[test]
