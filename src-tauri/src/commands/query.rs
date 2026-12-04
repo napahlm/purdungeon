@@ -4,7 +4,7 @@
 
 use purdungeon_core::types::{
     Connection, Finding, HistogramBucket, Host, HostDetail, ModbusConversation, ModbusHostActivity,
-    Question, RouteLink, SourceInfo,
+    NetworkInfo, Question, RouteLink, SourceInfo, ViewMode,
 };
 use purdungeon_core::{CoreError, Session};
 use tauri::State;
@@ -34,21 +34,33 @@ pub async fn get_traffic_histogram(
     state.with_session(|s| s.traffic_histogram(buckets))
 }
 
+/// Where the user put a device, in the view (`network` or `purdue`) they
+/// put it there in.
 #[tauri::command]
 pub async fn save_node_position(
     host_id: i64,
+    layout: ViewMode,
     x: f64,
     y: f64,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    state.with_session(|s| s.save_node_position(host_id, x, y))
+    state.with_session(|s| s.save_node_position(host_id, layout, x, y))?;
+    state.changed();
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn get_node_positions(
+    layout: ViewMode,
     state: State<'_, AppState>,
 ) -> Result<Vec<(i64, f64, f64)>, CoreError> {
-    state.with_session(Session::node_positions)
+    state.with_session(|s| s.node_positions(layout))
+}
+
+/// The networks devices sit in, in address order.
+#[tauri::command]
+pub async fn get_networks(state: State<'_, AppState>) -> Result<Vec<NetworkInfo>, CoreError> {
+    state.with_session(Session::networks)
 }
 
 #[tauri::command]
@@ -86,7 +98,9 @@ pub async fn set_role_override(
     role: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    state.with_session(|s| s.set_role_override(host_id, role.as_deref()))
+    state.with_session(|s| s.set_role_override(host_id, role.as_deref()))?;
+    state.changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -95,7 +109,9 @@ pub async fn set_level_override(
     level: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<(), CoreError> {
-    state.with_session(|s| s.set_level_override(host_id, level))
+    state.with_session(|s| s.set_level_override(host_id, level))?;
+    state.changed();
+    Ok(())
 }
 
 /// Every file and live run stitched into the session, in order.
@@ -143,5 +159,7 @@ pub async fn answer_question(
         session.answer_question(&key, &choice)
     })
     .await
-    .map_err(|e| CoreError::Internal(format!("task join: {e}")))?
+    .map_err(|e| CoreError::Internal(format!("task join: {e}")))??;
+    state.changed();
+    Ok(())
 }

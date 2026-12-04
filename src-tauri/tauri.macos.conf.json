@@ -3,6 +3,15 @@
     "fileAssociations": [
       {
         "ext": [
+          "purdungeon"
+        ],
+        "name": "purdungeon project",
+        "description": "purdungeon project",
+        "role": "Editor",
+        "mimeType": "application/x-purdungeon"
+      },
+      {
+        "ext": [
           "pcap",
           "pcapng",
           "cap"

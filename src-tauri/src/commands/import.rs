@@ -88,7 +88,8 @@ fn refuse_during_capture(state: &AppState) -> Result<(), CoreError> {
 
 /// Open a file as a new session, whatever kind of file it is: a capture, a
 /// scan result, a neighbour table or an inventory. The core works that out
-/// from its content.
+/// from its content. The session is kept from its first moment, among the
+/// unsaved ones until the user gives it a place.
 #[tauri::command]
 pub async fn import_file(
     path: String,
@@ -97,16 +98,9 @@ pub async fn import_file(
 ) -> Result<Imported, CoreError> {
     let _lifecycle = state.lifecycle.lock().await;
     refuse_during_capture(&state)?;
-    // Drop the previous session (its temp DB goes with it) and the spool of
-    // a capture that fed it.
-    state.drop_capture();
-    {
-        let mut lock = state
-            .session
-            .lock()
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-        *lock = None;
-    }
+    // Whatever was open is saved and let go, with the spool of a capture
+    // that fed it.
+    state.leave(false, false)?;
 
     let file_path = PathBuf::from(&path);
     let parse_path = file_path.clone();
@@ -115,12 +109,10 @@ pub async fn import_file(
     })
     .await?;
 
-    let mut lock = state
-        .session
-        .lock()
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
-    *lock = Some(session);
-
+    state.install(session, state.places.unsaved_home())?;
+    state.places.prune_unsaved(None);
+    state.changed();
+    crate::sync_title(&app, state.project()?.as_ref());
     Ok(imported)
 }
 
@@ -139,7 +131,7 @@ pub async fn add_file(
     let parse_path = file_path.clone();
     // Hand a clone of the shared session to the blocking parse task.
     let session_arc = Arc::clone(&state.session);
-    run_import(&app, &file_path, move |progress, on_stage| {
+    let imported = run_import(&app, &file_path, move |progress, on_stage| {
         let guard = session_arc
             .lock()
             .map_err(|e| CoreError::Internal(e.to_string()))?;
@@ -148,7 +140,9 @@ pub async fn add_file(
             .ok_or_else(|| CoreError::Internal("no capture loaded".into()))?;
         session.add(&parse_path, progress, on_stage)
     })
-    .await
+    .await?;
+    state.changed();
+    Ok(imported)
 }
 
 /// Work out what the user handed over: files are identified by content, and

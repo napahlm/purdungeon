@@ -126,6 +126,11 @@ pub async fn start_capture(
     let status = handle.status();
     // Replacing the finished capture drops it, which removes its spool.
     *slot = Some(handle);
+    drop(slot);
+    // A session made for this capture is kept like any other, among the
+    // unsaved ones until the user gives it a place.
+    state.adopt()?;
+    crate::sync_title(&app, state.project()?.as_ref());
     Ok(status)
 }
 
@@ -135,15 +140,17 @@ pub async fn start_capture(
 pub async fn stop_capture(state: State<'_, AppState>) -> Result<CaptureStatus, CaptureFailure> {
     let _lifecycle = state.lifecycle.lock().await;
     let capture = std::sync::Arc::clone(&state.capture);
-    tauri::async_runtime::spawn_blocking(move || {
+    let status = tauri::async_runtime::spawn_blocking(move || {
         let mut lock = capture.lock().map_err(internal)?;
         let handle = lock
             .as_mut()
             .ok_or_else(|| CaptureFailure::new("no-capture", "no capture has been started"))?;
-        Ok(handle.stop()?)
+        Ok::<_, CaptureFailure>(handle.stop()?)
     })
     .await
-    .map_err(internal)?
+    .map_err(internal)??;
+    state.changed();
+    Ok(status)
 }
 
 #[tauri::command]
@@ -190,20 +197,19 @@ pub async fn save_capture(path: String, state: State<'_, AppState>) -> Result<u6
     })
 }
 
-/// Close whatever is loaded: stop a running capture, remove its spool, and
-/// drop the session with its temp database. In that order, so the writer's
-/// connection is gone before the database file is deleted.
+/// Close the project: stop any capture (dropping its handle joins its
+/// thread, which commits what it read, and removes its spool), write what
+/// changed to the project file, then drop the session with its working
+/// database. A project whose last changes cannot be written stays open and
+/// says why, unless `discard` lets them go.
 #[tauri::command]
-pub async fn close_session(state: State<'_, AppState>) -> Result<(), CaptureFailure> {
+pub async fn close_session(
+    discard: Option<bool>,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<(), CoreError> {
     let _lifecycle = state.lifecycle.lock().await;
-    let capture = std::sync::Arc::clone(&state.capture);
-    let session = std::sync::Arc::clone(&state.session);
-    tauri::async_runtime::spawn_blocking(move || {
-        let taken = capture.lock().map_err(internal)?.take();
-        drop(taken);
-        *session.lock().map_err(internal)? = None;
-        Ok(())
-    })
-    .await
-    .map_err(internal)?
+    state.leave(discard.unwrap_or(false), false)?;
+    crate::sync_title(&app, None);
+    Ok(())
 }
