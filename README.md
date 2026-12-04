@@ -30,6 +30,7 @@ It is a modern, open-source take on [GrassMarlin](https://github.com/nsacyber/GR
    Nothing is coloured by level there, and nothing about levels is flagged.
    Switch to the Purdue levels view and the same devices sit in bands by level, process at the bottom and enterprise at the top, with the IT/OT boundary marked, node colour as the level, and conversations that skip a level or cross the control/IT boundary in the alert colour.
    In both, the shape and glyph are the role, link colour is the protocol family and link width is volume.
+   A link is a straight line; it bows only as far as it takes to pass a device that sits in its way, or to part from another link that leaves the same device on top of it.
    Each view keeps its own arrangement, exactly as you left it, and the project remembers which view that was.
    On a trackpad two fingers pan and a pinch zooms; a mouse wheel zooms.
 5. **Surfaces findings.** A list of what a consultant checks first: cross-zone conduits, who writes to controllers, external addresses on OT segments, scan-like behaviour, cleartext control protocols.
@@ -202,6 +203,8 @@ A few decisions worth knowing:
 - **Frame accounting reconciles.** `frames_read == packet_count + skipped` always holds, and the header shows what was skipped and why.
 - **Roles are guesses, labelled as such.** Traffic outranks self-description, self-description outranks fingerprints, and each role quotes its reason. Overrides are stored, never inferred away.
 - **Colour means one thing.** In the Purdue view node colour is the level (in the network view every node is the one neutral colour), link colour is the protocol family, and amber and coral are reserved for findings and cross-zone traffic. `src/style.css` is the single source of colour; the canvas reads the same tokens at runtime.
+- **A line bows for a reason.** How far each link bows is worked out for the whole picture by a pure module (`src/canvas/bows.ts`): the bow nearest to none that runs through no device, kept on the side it already has while devices drift, and where nothing clears a crowded bubble, the one that keeps furthest from what it passes.
+  What is in a line's way changes when any device moves, so the lines whose bow changed are redrawn, not only those of the device that moved.
 - **The canvas is reconciled, not rebuilt.** Filter, search and timeline changes touch only the delta of the Konva scene, so scrubbing stays smooth on large captures.
   A live capture merges into the graph the same way: nodes and edges keep their objects, new devices land beside their neighbours, and nothing re-fits the view.
 - **Live frames take the file path.** An interface feeds the same ingester a file does, in short transactions committed every half second, with roles and findings re-derived when a batch brought something they depend on.
