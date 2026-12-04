@@ -467,6 +467,79 @@ fn a_busy_network_is_one_link_with_one_way_out() {
     assert!(outside.len() > 20, "{}", outside.len());
 }
 
+/// A tap on the link between two routers sees no device's own MAC, only the
+/// routers': every frame from the plant side carries one, every frame from
+/// the office side and from the Internet carries the other. Each address is
+/// placed behind the router it arrived through. It is the rule a capture
+/// taken at a workstation follows, so nobody has to say where a capture was
+/// taken for it to be read right.
+#[test]
+fn a_tap_between_two_routers_puts_each_side_behind_its_router() {
+    let plant_router = ([172, 16, 0, 1], ROUTER_MAC);
+    let office_router = ([172, 16, 0, 2], LAPTOP_MAC);
+    let plc = [10, 1, 1, 10];
+    let drive = [10, 1, 1, 11];
+    let historian = [10, 2, 2, 20];
+    let desk = [10, 2, 2, 21];
+    let vendor = [203, 0, 113, 9];
+    // Plant side to office side and back, as the tap sees both.
+    let east = |from: [u8; 4], to: [u8; 4], port: u16| {
+        tcp_packet(plant_router.1, office_router.1, from, to, port, 502, &[1])
+    };
+    let west = |from: [u8; 4], to: [u8; 4], port: u16| {
+        tcp_packet(office_router.1, plant_router.1, from, to, 502, port, &[2])
+    };
+    let frames: Vec<(f64, Vec<u8>)> = vec![
+        arp_frame(true, plant_router, office_router, None),
+        arp_frame(true, office_router, plant_router, None),
+        east(plc, historian, 50_000),
+        west(historian, plc, 50_000),
+        east(drive, vendor, 50_001),
+        west(vendor, drive, 50_001),
+        west(desk, plc, 50_002),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, frame)| (BASE_TS + i as f64, frame))
+    .collect();
+    let (session, _) = import_bytes("transit", &write_pcap(&frames)).unwrap();
+    let devices = devices(&session);
+
+    let plant = &devices["172.16.0.1"];
+    let office = &devices["172.16.0.2"];
+    assert_eq!(plant.networks, ["172.16.0.0/24"]);
+    assert_eq!(plant.gateway_to, ["10.1.1.0/24"]);
+    assert_eq!(office.networks, ["172.16.0.0/24"]);
+    assert_eq!(office.gateway_to, ["10.2.2.0/24", "external"]);
+
+    for (address, network, router) in [
+        ("10.1.1.10", Some("10.1.1.0/24"), plant.id),
+        ("10.1.1.11", Some("10.1.1.0/24"), plant.id),
+        ("10.2.2.20", Some("10.2.2.0/24"), office.id),
+        ("10.2.2.21", Some("10.2.2.0/24"), office.id),
+        ("203.0.113.9", None, office.id),
+    ] {
+        let device = &devices[address];
+        assert_eq!(device.network.as_deref(), network, "{address}");
+        assert_eq!(device.via, Some(router), "{address}");
+        assert_eq!(device.gateway_to.len(), 0, "{address}");
+    }
+    let networks: Vec<(String, i64)> = session
+        .networks()
+        .unwrap()
+        .into_iter()
+        .map(|n| (n.cidr, n.devices))
+        .collect();
+    assert_eq!(
+        networks,
+        [
+            ("10.1.1.0/24".to_string(), 2),
+            ("10.2.2.0/24".to_string(), 2),
+            ("172.16.0.0/24".to_string(), 2)
+        ]
+    );
+}
+
 /// The same network before anything says which IPv6 range is on the link:
 /// no router advertisement, no neighbour advertisement.
 fn capture_without_neighbour_discovery() -> Vec<(f64, Vec<u8>)> {
